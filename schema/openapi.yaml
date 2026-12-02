@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.2.4
+  version: 0.2.5
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1445,12 +1445,13 @@ components:
         difficulty:
           type: [string, "null"]
           description: OSM piste:difficulty of the matched run.
-        vertical_m: { type: number, description: "Descent for runs, climb for lifts." }
+        vertical_m: { type: number, description: "Descent for runs, climb for lifts (about 0 for a ride down), 0 for idle." }
         distance_m: { type: number }
         top_speed_mps: { type: number }
 
     DayStats:
       type: object
+      description: Day totals for one rider. `vertical_m`, `distance_m` and `top_speed_mps` count runs only (not lifts or idle time); `biggest_air_ms` counts jumps during runs.
       required: [rider_id, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms]
       properties:
         rider_id: { $ref: "#/components/schemas/Id" }
