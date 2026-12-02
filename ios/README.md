@@ -103,8 +103,10 @@ iOS suspends apps it thinks are idle. The tracker never gives it the chance:
   and the blue location indicator, so the rider can always see it is on. On iOS 17 and later a
   background activity session is held, and on iOS 18 and later a location service session.
 - **Paused:** this is the hard part, because motion updates do not wake a suspended app. Instead of
-  turning location off, the app drops it to cell-tower accuracy (no GPS, near-zero power). That keeps
-  iOS from suspending the app, so its timer, the motion chip and the GPS checks keep running:
+  turning location off, the app drops it to about 100 m accuracy (Wi-Fi and cell towers, GPS only
+  now and then). That keeps iOS from suspending the app, so its timer, the motion chip and the GPS
+  checks keep running. (Not 3 km accuracy, which would cost even less: since iOS 16.4 an app at that
+  accuracy with significant-change monitoring on may be suspended.)
   - the motion chip seeing walking, running or a vehicle triggers a short best-accuracy check;
   - checks also run on a timer, starting 30 s after pausing and doubling to every 5 min during a long
     lunch, so a smooth chairlift ride that the motion chip misses is still caught;
@@ -145,10 +147,13 @@ Estimates from typical figures for GPS trackers on recent iPhones, not measured 
 | --- | --- | --- |
 | Riding | about 4 to 7% | GPS at 1 Hz, a live ping every 45 s |
 | Riding, battery saver (under 20%) | about 1.5 to 3% | GPS on a few seconds per fix, every 30 s |
-| Paused | under 1% | cell-tower location only, a short GPS check every 30 s to 5 min, no pings |
+| Paused | about 1 to 2%, **measure on the test day** | coarse 100 m location, a short GPS check every 30 s to 5 min, a ping after each check |
 | Stopped, Off | about 0% | nothing runs |
 
-A typical day (6 hours riding, a long lunch) uses roughly 30 to 45% on top of normal use. Cold
+A typical day (6 hours riding, a long lunch) uses roughly 30 to 45% on top of normal use. The Paused
+number is the least certain: how often iOS uses GPS for 100 m accuracy depends on Wi-Fi around the
+lodge, so measure it on the test day (sit Paused for an hour and compare the battery levels on the
+ping lines in the log). Cold
 batteries drain faster: an inside pocket helps. The test day should replace these guesses with real
 numbers: every live ping line in the log carries the battery level.
 

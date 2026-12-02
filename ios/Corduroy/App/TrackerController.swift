@@ -7,8 +7,10 @@ import UIKit
 ///
 /// Staying alive in a pocket all day:
 /// - Riding: best-accuracy location, background updates on, automatic pausing off, blue indicator on.
-/// - Paused: location stays on at cell-tower accuracy (near-zero power), which keeps iOS from
-///   suspending the app; the motion chip, a timer and short best-accuracy checks decide when to ride.
+/// - Paused: location stays on at about 100 m accuracy (Wi-Fi and cell, GPS only now and then), which
+///   keeps iOS from suspending the app; the motion chip, a timer and short best-accuracy checks decide
+///   when to ride. (Not 3 km accuracy: since iOS 16.4 an app at that accuracy with significant-change
+///   monitoring on may be suspended.)
 /// - If iOS still ends the app, significant-change monitoring and a region around the pause spot
 ///   relaunch it (needs Always), it restores its state and carries on. A notification scheduled ten
 ///   minutes ahead and pushed back every minute fires if the app ever goes quiet.
@@ -480,7 +482,9 @@ final class TrackerController: NSObject, ObservableObject {
                 manager.allowsBackgroundLocationUpdates = true
                 backgroundUpdates = true
             }
-            let acc = mode == .high ? kCLLocationAccuracyBest : kCLLocationAccuracyThreeKilometers
+            // Keep-alive at 100 m, not 3 km: iOS 16.4+ may suspend an app at 3 km accuracy that also
+            // has significant-change monitoring on. Its rough fixes are ignored while Paused anyway.
+            let acc = mode == .high ? kCLLocationAccuracyBest : kCLLocationAccuracyHundredMeters
             if !updating || currentAccuracy != acc {
                 manager.desiredAccuracy = acc
                 currentAccuracy = acc
