@@ -813,6 +813,13 @@ export interface components {
          *       event with the same state and a live ping.
          *     - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
          *       tells the rider tracking stopped.
+         *     - **Photos and videos:** a tracker uploads only items the rider took
+         *       with this phone's camera while tracking. Items saved from other
+         *       apps or synced from other people are skipped. An item whose own
+         *       location is outside boundary plus buffer is skipped entirely; an
+         *       item without a location is sent without one. Originals are copied
+         *       for upload only when they may be sent (wifi, or the cell toggle),
+         *       one at a time, never filling the phone.
          */
         Tunables: {
             /**
