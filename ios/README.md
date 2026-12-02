@@ -11,22 +11,24 @@ Everything it does follows `schema/openapi.yaml`. All timings and thresholds com
 
 You need a Mac with Xcode, the iPhone, a cable, and your Apple ID. No paid developer account.
 
-1. On the iPhone: **Settings > Privacy & Security > Developer Mode**, turn it on, let the phone
-   restart, and confirm. (Only needed once per phone.)
-2. Plug the iPhone into the Mac, unlock it, and tap **Trust** if it asks.
-3. Open `ios/Corduroy.xcodeproj` in Xcode.
-4. If Xcode has never seen your Apple ID: **Xcode > Settings > Accounts > +**, choose Apple ID and
+1. Plug the iPhone into the Mac, unlock it, and tap **Trust** if it asks.
+2. Open `ios/Corduroy.xcodeproj` in Xcode.
+3. If Xcode has never seen your Apple ID: **Xcode > Settings > Accounts > +**, choose Apple ID and
    sign in.
-5. In the left sidebar click the blue **Corduroy** project, then the **Corduroy** target, then the
+4. In the left sidebar click the blue **Corduroy** project, then the **Corduroy** target, then the
    **Signing & Capabilities** tab. Leave **Automatically manage signing** checked and set **Team**
    to your name with "(Personal Team)".
    - If Xcode says the bundle identifier is not available, change `cc.aaro.corduroy` there to
      something of your own, like `cc.aaro.corduroy.family`.
-6. At the top of the window, pick your iPhone as the run destination (next to the Corduroy scheme).
-7. Press **Run** (the play button, or Cmd+R). The first time, the iPhone will not open the app yet.
-8. On the iPhone: **Settings > General > VPN & Device Management**, tap your Apple ID under
-   Developer App, then **Trust**.
-9. Open Corduroy on the iPhone (or press Run again).
+5. At the top of the window, pick your iPhone as the run destination (next to the Corduroy scheme).
+   The first time, Xcode may spend a few minutes preparing the phone.
+6. Press **Run** (the play button, or Cmd+R).
+7. The first time on each phone, two one-off steps on the iPhone:
+   - If Xcode says Developer Mode is off: **Settings > Privacy & Security > Developer Mode**, turn
+     it on, let the phone restart, tap **Turn On**, then press Run again.
+   - If the iPhone says "Untrusted Developer": **Settings > General > VPN & Device Management**,
+     tap your Apple ID under Developer App, then **Trust**, and press Run again.
+8. Corduroy opens on the iPhone. Unplug it whenever you like.
 
 **Every week:** a free build stops opening after 7 days. Before the trip, and any time it stops
 opening, plug the phone in and press Run again. The app keeps everything (who you are, any points
