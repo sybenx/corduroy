@@ -144,6 +144,14 @@ def prepare(fresh=False):
     geo(LAT0, LON0)
 
     step("open the app and join")
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    time.sleep(1.5)
+    if "isKeyguardShowing=true" in adb("shell", "dumpsys", "window", check=False):
+        adb("shell", "wm", "dismiss-keyguard", check=False)
+        time.sleep(1)
+        adb("shell", "input", "text", "1234")  # the shared AVD's PIN
+        adb("shell", "input", "keyevent", "66")
+        time.sleep(2)
     adb("shell", "am", "start", "-n", f"{PKG}/.ui.MainActivity")
     time.sleep(3)
     nodes = ui_nodes()

@@ -332,6 +332,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                         prefs.cellUpload = it
                         DebugLog.log("Cell upload ${if (it) "on" else "off"}")
                         Uploads.kickPoints(context, replace = true)
+                        Uploads.kickMediaOriginals(context, replace = true)
                         Uploads.schedulePeriodic(context, update = true)
                     })
                 }
