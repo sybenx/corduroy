@@ -269,5 +269,13 @@ describe('media position', () => {
     const byId = new Map(day.media.map((x: { id: string }) => [x.id, x]));
     expect(byId.get(later.id)).toMatchObject({ position_source: 'track', lat: pts[5].lat });
     expect(byId.get(exif.id)).toMatchObject({ position_source: 'exif', lat: 45.001 });
+
+    // EXIF from outside the boundary is not used: the track places it instead, or nothing.
+    const away = await photo(a, { taken_at: pts[5].t, lat: 45.5, lon: -30.5 });
+    const awayNoTrack = await photo(a, { taken_at: pts[0].t - 3_600_000, lat: 45.5, lon: -30.5 });
+    const day2 = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json();
+    const byId2 = new Map(day2.media.map((x: { id: string }) => [x.id, x]));
+    expect(byId2.get(away.id)).toMatchObject({ position_source: 'track', lat: pts[5].lat });
+    expect(byId2.get(awayNoTrack.id)).toMatchObject({ position_source: 'none', lat: null, lon: null });
   });
 });

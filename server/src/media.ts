@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { DB, Seq } from './db.js';
 import type { S, StreamEvent } from './contract.js';
 import type { Hub } from './hub.js';
+import { insideWithBuffer } from './geo.js';
 import { place, type Store } from './store.js';
 
 export type Media = S['Media'];
@@ -173,7 +174,9 @@ export class MediaService {
     if (!at) throw new MediaError(422, 'outside_trip', 'This was taken outside every trip.');
     let lat: number | null = null, lon: number | null = null;
     let source: MediaRow['position_source'] = 'none';
-    if (typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180) {
+    // EXIF counts only inside boundary plus buffer, the same rule as points.
+    if (typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180 &&
+        insideWithBuffer(body.lon, body.lat, at.span.boundary, at.span.resort.buffer_m)) {
       lat = body.lat; lon = body.lon; source = 'exif';
     } else {
       const pos = this.fromTrack(riderId, at.span.trip.id, at.day, body.taken_at);
