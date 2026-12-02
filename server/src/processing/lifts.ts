@@ -400,10 +400,12 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
   const lifts = ctx.F?.lifts.length ?? 0;
   const latAllow = (base: number) => base + 0.5 * Math.min(m.medAcc, P.LIFT_LAT_ACC_CAP);
   // Steadiness is measured over 30 s; at carpet speed GPS noise alone spreads it.
-  const cvNoise = (P.CV_NOISE_K * Math.min(m.medAcc, P.LIFT_LAT_ACC_CAP)) / (30 * Math.max(0.2, m.vMed));
+  const cvNoise = Math.min(P.CV_NOISE_MAX, (P.CV_NOISE_K * Math.min(m.medAcc, P.LIFT_LAT_ACC_CAP)) / (30 * Math.max(0.2, m.vMed)));
   const fail = (cond: boolean, why: string) => {
     if (cond) reasons.push(why);
   };
+  // Whatever the kind of lift, the ride must get further along than GPS wander could.
+  fail(Math.abs(m.progress) < P.LIFT_PROG_ACC_K * m.medAcc && !m.open, `progress ${m.progress.toFixed(0)} m is within GPS error (${m.medAcc.toFixed(0)} m)`);
   if (c.line && !(hasAlt && Math.abs(m.climb) >= noise)) {
     // Altitude cannot say up or down: only the drawing does, and a few OSM
     // lifts are drawn backwards. With no climb as evidence, the ride has to
@@ -432,7 +434,8 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
       reasons.push('no altitude and no lift line');
       return 0;
     }
-    const minClimb = byQ(lifts ? R.minClimbWithLifts : R.minClimb, m.q);
+    // GPS altitude wanders more the worse the fix: a climb must beat that (a barometer does not care).
+    const minClimb = Math.max(byQ(lifts ? R.minClimbWithLifts : R.minClimb, m.q), m.q === 2 ? 0 : P.CLIMB_ACC_K * m.medAcc);
     fail(m.climb < (m.open ? minClimb / 2 : minClimb), `climb ${m.climb.toFixed(0)} m < ${minClimb} (${QNAME[m.q]})`);
     fail(m.vMed < R.vMin || m.vMed > R.vMax, `speed ${m.vMed.toFixed(2)}`);
     fail(m.cv > (lifts ? R.cvWithLifts : R.cv) + cvNoise, `unsteady cv ${m.cv.toFixed(2)}`);

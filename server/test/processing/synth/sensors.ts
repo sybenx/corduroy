@@ -8,7 +8,11 @@ import type { ProcEvent, ProcPoint } from '../../../src/processing/index.js';
 import { Rng, type Env, type Rider, type Sample } from './rider.js';
 import { toLatLon } from './world.js';
 
-const ENV_SIGMA: Record<Env, number> = { open: 1, trees: 1.7, cabin: 2.3, indoor: 5 };
+// Horizontal error by place, times the open-sky sigma (3.5 m): indoors a
+// phone that keeps tracking wanders by ~22 m and reports 26-48 m accuracy.
+const ENV_SIGMA: Record<Env, number> = { open: 1, trees: 1.7, cabin: 2.3, indoor: 6.3 };
+// GPS altitude error by place, times 8 m: indoors it wanders by ~65 m.
+const ENV_ALT: Record<Env, number> = { open: 1, trees: 1.3, cabin: 1.3, indoor: 8 };
 
 class GaussMarkov {
   v = 0;
@@ -65,6 +69,12 @@ export interface PhoneOpts {
   until?: number;
   /** Start recording at this time. */
   from?: number;
+  /** Share of indoor fixes lost (phones lose most fixes inside). */
+  indoorDrop?: number;
+  /** The tracker never decides it is still (indoor GPS rarely looks still to it). */
+  noPause?: boolean;
+  /** Multiplier on every horizontal and altitude error. */
+  noise?: number;
 }
 
 export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: ProcEvent[] } {
@@ -84,13 +94,14 @@ export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: Pr
   let spikeUntil = -1;
   let spikeDx = 0;
   let spikeDy = 0;
+  const k = o.noise ?? 1;
   for (const s of r.samples) {
     if (o.from !== undefined && s.t < o.from) continue;
     if (o.until !== undefined && s.t > o.until) break;
-    const sig = sigma * ENV_SIGMA[s.env];
+    const sig = sigma * ENV_SIGMA[s.env] * k;
     const nx = ex.step(1, sig);
     const ny = ey.step(1, sig);
-    const nz = ez.step(1);
+    const nz = ez.step(1, 8 * ENV_ALT[s.env] * k);
     // Spikes last 1-3 seconds of GPS time, whatever the fix rate.
     let spike: [number, number] = [0, 0];
     if (s.t < spikeUntil) spike = [spikeDx, spikeDy];
@@ -110,7 +121,7 @@ export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: Pr
     if (s.v < 0.5) {
       if (stillSince < 0) stillSince = s.t;
     } else stillSince = -1;
-    const wantPause = s.off || (stillSince >= 0 && s.t - stillSince >= pauseAfter);
+    const wantPause = s.off || (!o.noPause && stillSince >= 0 && s.t - stillSince >= pauseAfter);
     if (wantPause && !paused) {
       paused = true;
       events.push({ t: s.t, type: 'state', state: 'paused' });
@@ -124,6 +135,7 @@ export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: Pr
       if (s.t < nextCoarse) continue;
       nextCoarse = s.t + Math.round(rng.range(41, 49)) * 1000;
     } else if (s.t - lastFix < (low ? 30_000 : 1000)) continue;
+    if (s.env === 'indoor' && rng.chance(o.indoorDrop ?? 0)) continue;
     lastFix = s.t;
     points.push(...phoneFix(rng, s, o, nx, ny, nz, sig, weather, spike));
   }
@@ -142,7 +154,7 @@ function phoneFix(
   spike: [number, number],
 ): ProcPoint[] {
   let [dx, dy] = spike;
-  let acc = Math.min(45, Math.max(3, 1.5 * sig * Math.exp(0.2 * rng.normal())));
+  let acc = Math.min(120, Math.max(3, 1.5 * sig * Math.exp(0.2 * rng.normal())));
   if (dx || dy) {
     if (rng.chance(0.5)) acc *= 3;
   } else if (rng.chance(o.badAccRate ?? 0.002)) {

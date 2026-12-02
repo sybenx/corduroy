@@ -44,7 +44,7 @@
 import { alignSources, fuseSourceAltitude } from './altitude.js';
 import { bySource, despike, mergeSources, sanitize, type CleanStats, type Fix } from './clean.js';
 import { loadFeatures, matchRun, type Features } from './features.js';
-import { buildGrid, hysteresisSum, type Grid } from './grid.js';
+import { buildGrid, HOLE, hysteresisSum, type Grid } from './grid.js';
 import { detectLifts, type Explain, type Ride } from './lifts.js';
 import { P } from './params.js';
 import { segmentDay, type CellSeg } from './runs.js';
@@ -128,8 +128,8 @@ function run(points: ProcPoint[], events: ProcEvent[], features: ResortFeatures 
   const F = loadFeatures(features, proj);
   const rides = detectLifts(g, F, merged, explain);
   const paused = pausedIntervals(events);
-  const cellSegs = segmentDay(g, rides, paused);
-  const segments = toSegments(g, merged, alts, cellSegs, F);
+  const { segs: cellSegs, real } = segmentDay(g, rides, paused);
+  const segments = toSegments(g, merged, alts, cellSegs, F, real);
   const stats = dayStats(segments, events);
   return {
     result: { merged: merged.map((f, i) => outPoint(f, alts[i])), segments, stats },
@@ -191,7 +191,7 @@ function snap(fixes: Fix[], t: number): number {
   return t - fixes[i - 1].t <= fixes[i].t - t ? fixes[i - 1].t : fixes[i].t;
 }
 
-function toSegments(g: Grid, fixes: Fix[], alts: Float64Array, segs: CellSeg[], F: Features | null): ProcSegment[] {
+function toSegments(g: Grid, fixes: Fix[], alts: Float64Array, segs: CellSeg[], F: Features | null, real: Uint8Array): ProcSegment[] {
   const first = fixes[0].t;
   const last = fixes[fixes.length - 1].t;
   // Cell edges snapped to fix times, kept contiguous.
@@ -252,10 +252,45 @@ function toSegments(g: Grid, fixes: Fix[], alts: Float64Array, segs: CellSeg[], 
       name,
       difficulty,
       vertical_m: round1(vertical),
-      distance_m: round1(pathDistance(fixes, alts, i0, i1)),
-      top_speed_mps: round2(topSpeed(fixes, i0, i1)),
+      // Idle: only where the rider really moved (a walk, a bus), never GPS wander at a table.
+      distance_m: round1(s.type === 'idle' ? realDistance(g, s.a, s.b, real) : pathDistance(fixes, alts, i0, i1)),
+      top_speed_mps: round2(s.type === 'idle' ? realTopSpeed(g, fixes, s.a, s.b, real) : topSpeed(fixes, i0, i1)),
     };
   });
+}
+
+/** 3D distance over grid cells where the rider really moved. */
+function realDistance(g: Grid, a: number, b: number, real: Uint8Array): number {
+  let d = 0;
+  for (let k = a; k < b; k++) {
+    if (!real[k] || !real[k + 1] || g.kind[k] === HOLE || g.kind[k + 1] === HOLE) continue;
+    const dz = Number.isFinite(g.z[k]) && Number.isFinite(g.z[k + 1]) ? g.z[k + 1] - g.z[k] : 0;
+    d += Math.hypot(g.x[k + 1] - g.x[k], g.y[k + 1] - g.y[k], dz);
+  }
+  return d;
+}
+
+/** Top speed over the fixes of each stretch of cells where the rider really moved. */
+function realTopSpeed(g: Grid, fixes: Fix[], a: number, b: number, real: Uint8Array): number {
+  let best = 0;
+  for (let k = a; k <= b; ) {
+    if (!real[k]) {
+      k++;
+      continue;
+    }
+    let e = k;
+    while (e + 1 <= b && real[e + 1]) e++;
+    let i0 = -1;
+    let i1 = -1;
+    for (let j = k; j <= e; j++) {
+      if (g.f0[j] < 0) continue;
+      if (i0 < 0) i0 = g.f0[j];
+      i1 = g.f1[j] - 1;
+    }
+    if (i0 >= 0 && i1 > i0) best = Math.max(best, topSpeed(fixes, i0, i1));
+    k = e + 1;
+  }
+  return best;
 }
 
 function dayStats(segments: ProcSegment[], events: ProcEvent[]): ProcStats {

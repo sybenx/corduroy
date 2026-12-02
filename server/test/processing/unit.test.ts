@@ -5,7 +5,7 @@ import { despike, sanitize, type CleanStats } from '../../src/processing/clean.j
 import { explainRiderDay, processRiderDay, type ProcPoint, type ProcResult, type ResortFeatures } from '../../src/processing/index.js';
 import { topSpeed } from '../../src/processing/stats.js';
 import { Rng } from './synth/rider.js';
-import { marathonDay, scenarios } from './synth/scenarios.js';
+import { marathonDay, phoneInLodge, scenarios } from './synth/scenarios.js';
 import { featureCollections, toLatLon } from './synth/world.js';
 
 const all = scenarios();
@@ -83,6 +83,23 @@ describe('odd input', () => {
     expect(fixes).toHaveLength(2);
     expect(fixes.find((f) => f.src === 'phone')!.acc).toBe(5);
     expect(s.duplicates).toBe(1);
+  });
+
+  it('keeps a phone left tracking on a lodge table all day idle (review fix 1)', () => {
+    for (const [tag, o] of [
+      ['GPS altitude only', {}],
+      ['steady barometer', { baro: true }],
+      ['11 m wander', { noise: 0.5 }],
+      ['44 m wander', { noise: 2 }],
+    ] as const) {
+      const sc = phoneInLodge(o);
+      expect(sc.points.length, tag).toBeGreaterThan(25_000);
+      const r = processRiderDay(sc.points, sc.events, sc.features);
+      expect(r.segments.map((s) => s.type), tag).toEqual(['idle']);
+      expect(r.stats.run_count, tag).toBe(0);
+      expect(r.stats.distance_m, tag).toBe(0);
+      expect(r.segments[0].distance_m, tag).toBeLessThan(200);
+    }
   });
 
   it('handles a whole day spent indoors as one idle stretch', () => {

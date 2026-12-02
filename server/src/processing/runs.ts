@@ -21,17 +21,25 @@ const S = 0; // still
 const M = 1; // moving
 const V = 2; // vehicle (moving, but not on skis)
 
-export function segmentDay(g: Grid, rides: Ride[], paused: Array<[number, number]>): CellSeg[] {
+export interface DayLabels {
+  segs: CellSeg[];
+  /** Cells where the rider really moved (skiing, walking, a vehicle), as opposed to GPS wander. */
+  real: Uint8Array;
+}
+
+export function segmentDay(g: Grid, rides: Ride[], paused: Array<[number, number]>): DayLabels {
   const out: CellSeg[] = [];
+  const real = new Uint8Array(g.n);
   let k = 0;
   let prev: Ride | null = null;
   for (const r of rides) {
-    if (r.kb > k) out.push(...labelBlock(g, k, r.kb - 1, prev, paused));
+    if (r.kb > k) out.push(...labelBlock(g, k, r.kb - 1, prev, paused, real));
     out.push({ type: 'lift', a: r.kb, b: r.ku, ride: r });
+    for (let j = r.kb; j <= r.ku; j++) real[j] = 1;
     k = r.ku + 1;
     prev = r;
   }
-  if (k <= g.n - 1) out.push(...labelBlock(g, k, g.n - 1, prev, paused));
+  if (k <= g.n - 1) out.push(...labelBlock(g, k, g.n - 1, prev, paused, real));
   // Merge neighbouring idle stretches.
   const merged: CellSeg[] = [];
   for (const s of out) {
@@ -39,7 +47,7 @@ export function segmentDay(g: Grid, rides: Ride[], paused: Array<[number, number
     if (last && last.type === 'idle' && s.type === 'idle') last.b = s.b;
     else merged.push({ ...s });
   }
-  return merged;
+  return { segs: merged, real };
 }
 
 function inPaused(t0: number, t1: number, paused: Array<[number, number]>): boolean {
@@ -60,11 +68,12 @@ function runsOf(st: Uint8Array): Array<[number, number, number]> {
   return out;
 }
 
-function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused: Array<[number, number]>): CellSeg[] {
+function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused: Array<[number, number]>, real: Uint8Array): CellSeg[] {
   const n = b - a + 1;
   const step = g.stepS;
   const st = new Uint8Array(n);
   for (let i = 0; i < n; i++) st[i] = g.kind[a + i] !== HOLE && g.moving[a + i] ? M : S;
+  dropWander(g, a, b, st);
 
   // Silences: still unless the rider clearly moved across one.
   for (let i = 0; i < n; ) {
@@ -104,6 +113,8 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused
   }
 
   markVehicles(g, a, st);
+  dropGoNowhere(g, a, st);
+  for (let i = 0; i < n; i++) if (st[i] !== S) real[a + i] = 1;
 
   // Candidate runs: moving stretches joined across stops shorter than IDLE_SPLIT_S.
   const pieces = runsOf(st);
@@ -120,14 +131,29 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused
     let s = s0;
     let e = e0;
     // Walking at either end is not skiing: skiing is fast, or slow but going downhill.
-    const skiLike = (i: number) =>
-      st[i] === M && (g.vh[a + i] >= P.V_SKI || (g.vh[a + i] >= P.V_MOVE && g.vz[a + i] <= -byQ(P.VZ_SKI, g.zq[a + i] as AltQ)));
+    // Speed goes by the phone's reported speed where there is one: it is far
+    // steadier than position differences, and a kid's curvy slide nets little
+    // ground per 20 s while walking reports a plain 1.2 m/s.
+    const skiLike = (i: number) => {
+      const k = a + i;
+      if (st[i] !== M) return false;
+      const v = Number.isFinite(g.dop[k]) ? g.dop[k] : g.vh[k];
+      if (v >= P.V_SKI) return true;
+      return v >= P.V_SKI_SLOW && g.vz[k] <= -byQ(P.VZ_SKI, g.zq[k] as AltQ);
+    };
+    // Skiing that lasts: one noisy cell inside a walk is not where a run starts.
+    const sustained = (i: number, dir: 1 | -1) => {
+      if (!skiLike(i)) return false;
+      let c = 0;
+      for (let j = 1; j <= 3; j++) if (i + dir * j >= s0 && i + dir * j <= e0 && skiLike(i + dir * j)) c++;
+      return c >= 2 || (dir > 0 ? e0 - i : i - s0) < 3;
+    };
     let i = s;
-    while (i <= e && !skiLike(i)) i++;
+    while (i <= e && !sustained(i, 1)) i++;
     if (i > e) continue;
     if ((i - s) * step >= P.TRIM_MIN_S) s = i;
     i = e;
-    while (i >= s && !skiLike(i)) i--;
+    while (i >= s && !sustained(i, -1)) i--;
     if ((e - i) * step >= P.TRIM_MIN_S) e = i;
     // "Moving" looks 20 s wide; the 10 s speed says more exactly when the rider set off and stopped.
     while (s < e && g.kind[a + s] !== HOLE && g.v10[a + s] < P.V_MOVE) s++;
@@ -152,6 +178,52 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused
     }
   }
   return segs;
+}
+
+/**
+ * GPS wander is not movement. Indoors a phone that keeps tracking wanders
+ * by tens of meters and fast enough to look like walking or skiing, but it
+ * goes nowhere. A moving cell must (1) have covered, over the minute around
+ * it, more ground than its accuracy alone could explain, and (2) not
+ * contradict the phone's own reported speed of almost nothing.
+ */
+function dropWander(g: Grid, a: number, b: number, st: Uint8Array): void {
+  const h = Math.max(1, Math.round(P.PROG_HALF_S / g.stepS));
+  for (let i = 0; i < st.length; i++) {
+    if (st[i] !== M) continue;
+    const k = a + i;
+    if (Number.isFinite(g.dop[k]) && g.dop[k] < P.WANDER_DOP_MAX && g.vh[k] >= P.WANDER_VH_MIN) {
+      st[i] = S;
+      continue;
+    }
+    // The window stays inside this stretch between rides, so the lift before
+    // or after (going the other way) cannot cancel out a run's progress.
+    let lo = Math.max(a, k - h);
+    let hi = Math.min(b, k + h);
+    while (lo < k && g.kind[lo] === HOLE) lo++;
+    while (hi > k && g.kind[hi] === HOLE) hi--;
+    const span = (g.tc[hi] - g.tc[lo]) / 1000;
+    if (span < P.PROG_MIN_SPAN_S) continue;
+    const disp = Math.hypot(g.x[hi] - g.x[lo], g.y[hi] - g.y[lo]);
+    if (disp < Math.max(P.PROG_MIN_SPEED * span, P.PROG_ACC_K * g.accMed[k])) st[i] = S;
+  }
+}
+
+/** A burst of movement that never gets further from where it began than GPS error can carry it is wander. */
+function dropGoNowhere(g: Grid, a: number, st: Uint8Array): void {
+  const accs: number[] = [];
+  for (const [s, e, v] of runsOf(st)) {
+    if (v !== M) continue;
+    const k0 = a + s;
+    let reach = 0;
+    accs.length = 0;
+    for (let k = k0; k <= a + e; k++) {
+      if (g.kind[k] === HOLE) continue;
+      reach = Math.max(reach, Math.hypot(g.x[k] - g.x[k0], g.y[k] - g.y[k0]));
+      accs.push(g.accMed[k]);
+    }
+    if (reach < Math.max(P.PIECE_MIN_REACH, P.PIECE_ACC_K * median(accs))) for (let i = s; i <= e; i++) st[i] = S;
+  }
 }
 
 function hasVehicleBetween(st: Uint8Array, from: number, to: number): boolean {

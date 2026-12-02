@@ -16,11 +16,13 @@ export interface Scenario {
   track: Sample[];
   /** Boundary tolerance, seconds. */
   tolS: number;
-  truthStats: { runs: number; vertical: number; topSpeed: number; biggestAir: number | null };
+  truthStats: { runs: number; vertical: number; distance: number; topSpeed: number; biggestAir: number | null };
   /** Vertical is checked within this share (null: not checked, e.g. no altitude). */
   vertTol: number | null;
   /** Top speed is checked within this share (null: not checked). */
   speedTol: number | null;
+  /** Distance skied is checked within this share (null: not checked). */
+  distTol: number | null;
 }
 
 /** 2026-12-08 09:00 at a resort on UTC-7. */
@@ -44,6 +46,7 @@ function finish(
     tolS?: number;
     vertTol?: number | null;
     speedTol?: number | null;
+    distTol?: number | null;
     events?: ProcEvent[];
     clip?: [number, number];
   } = {},
@@ -77,11 +80,13 @@ function finish(
     truthStats: {
       runs: runs.length,
       vertical: r.runVertical(truth),
+      distance: r.runDistance(truth),
       topSpeed: r.topRunSpeed(o.clip),
       biggestAir: airs.length ? Math.max(...airs) : null,
     },
     vertTol: o.vertTol === undefined ? 0.05 : o.vertTol,
     speedTol: o.speedTol === undefined ? 0.12 : o.speedTol,
+    distTol: o.distTol === undefined ? 0.1 : o.distTol,
   };
 }
 
@@ -308,7 +313,7 @@ export function scenarios(k = 0): Scenario[] {
 
   {
     const r = chairDay(28 + K);
-    out.push(finish('coarse-pings', 'Only the live-ping fixes (every ~45 s) before the detailed batch arrives.', r, { phone: { seed: 10 + K, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
+    out.push(finish('coarse-pings', 'Only the live-ping fixes (every ~45 s) before the detailed batch arrives.', r, { phone: { seed: 10 + K, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null, distTol: 0.2 }));
   }
 
   {
@@ -321,7 +326,7 @@ export function scenarios(k = 0): Scenario[] {
     r.ride(L.gondola);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
     r.stand(60);
-    out.push(finish('coarse-gondola', 'Coarse live pings only, gondola laps.', r, { phone: { seed: 11 + K, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
+    out.push(finish('coarse-gondola', 'Coarse live pings only, gondola laps.', r, { phone: { seed: 11 + K, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null, distTol: 0.2 }));
   }
 
   {
@@ -349,12 +354,12 @@ export function scenarios(k = 0): Scenario[] {
 
   {
     const r = chairDay(32 + K);
-    out.push(finish('owntracks', 'Stock OwnTracks only: sparse, irregular, no altitude, speed mostly 0.', r, { phone: false, extra: owntracks(r, { seed: 6 + K, withAlt: false }), tolS: 90, vertTol: null, speedTol: null }));
+    out.push(finish('owntracks', 'Stock OwnTracks only: sparse, irregular, no altitude, speed mostly 0.', r, { phone: false, extra: owntracks(r, { seed: 6 + K, withAlt: false }), tolS: 90, vertTol: null, speedTol: null, distTol: 0.25 }));
   }
 
   {
     const r = chairDay(33 + K);
-    out.push(finish('owntracks-alt', 'OwnTracks with GPS altitude.', r, { phone: false, extra: owntracks(r, { seed: 6 + K, withAlt: true }), tolS: 90, vertTol: 0.2, speedTol: null }));
+    out.push(finish('owntracks-alt', 'OwnTracks with GPS altitude.', r, { phone: false, extra: owntracks(r, { seed: 6 + K, withAlt: true }), tolS: 90, vertTol: 0.2, speedTol: null, distTol: 0.25 }));
   }
 
   {
@@ -447,8 +452,51 @@ export function scenarios(k = 0): Scenario[] {
     );
   }
 
+  // Lunch in a lodge with the tracker still recording: indoor GPS wanders by
+  // ~22 m and rarely looks still, so the phone never pauses (review fix 1).
+  for (const [tag, o, about] of [
+    ['lodge-lunch', { indoorDrop: 0.6 }, 'barometer, most indoor fixes lost'],
+    ['lodge-lunch-all-fixes', { indoorDrop: 0 }, 'barometer, every indoor fix arrives'],
+    ['lodge-lunch-no-baro', { indoorDrop: 0.6, baro: false }, 'GPS altitude only (it wanders ~65 m indoors)'],
+    ['lodge-lunch-no-baro-all-fixes', { indoorDrop: 0, baro: false }, 'GPS altitude only, every indoor fix'],
+    ['lodge-lunch-2x-noise', { indoorDrop: 0, noise: 2 }, 'barometer, twice the GPS error everywhere'],
+    ['lodge-lunch-2x-noise-no-baro', { indoorDrop: 0, noise: 2, baro: false }, 'GPS altitude only, twice the error'],
+  ] as Array<[string, Partial<PhoneOpts>, string]>) {
+    const r = lodgeDay(43 + K);
+    const noisy = (o.noise ?? 1) > 1;
+    out.push(
+      finish(tag, `A lap, 40 min lunch in a lodge with the phone tracking, a run down: ${about}.`, r, {
+        phone: { seed: 22 + K, noPause: true, ...o },
+        vertTol: o.baro === false ? (noisy ? 0.15 : 0.1) : 0.05,
+        speedTol: noisy ? 0.2 : 0.12,
+        distTol: noisy ? 0.2 : 0.1,
+      }),
+    );
+  }
+
   out.push(fullDay(40 + K));
   return out;
+}
+
+/** One lap, lunch in a lodge 60 m from the Eagle Express top, then Juniper down. */
+function lodgeDay(seed: number): Rider {
+  const r = new Rider(DAY0, [-905, 1320], seed);
+  eagleLap(r, { queue: 60, topStand: 30 });
+  r.queue(60, bottom(L.eagle));
+  r.ride(L.eagle);
+  r.walk([[-1000, 3300], [-950, 3330]]);
+  r.lodge(40 * 60);
+  r.walk([[-950, 3330], [-990, 3283]]);
+  r.ski(PISTES.juniper.pts, { name: 'Juniper' });
+  r.stand(60);
+  return r;
+}
+
+/** A phone left in a lodge all day, tracking, GPS altitude only. */
+export function phoneInLodge(o: Partial<PhoneOpts> = {}): Scenario {
+  const r = new Rider(DAY0, [-950, 3330], 44);
+  r.lodge(Math.round(8.3 * 3600));
+  return finish('phone-in-lodge', 'A phone left on a lodge table for 8.3 h, tracking: nothing but idle.', r, { phone: { seed: 23, noPause: true, baro: false, ...o } });
 }
 
 /** A long day of laps with no pauses: about 30k fixes, for timing. */

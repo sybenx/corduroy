@@ -29,6 +29,7 @@ export interface Score {
   names: { checked: number; ok: number; wrong: string[] };
   runs: { truth: number; pred: number };
   vertical: { truth: number; pred: number };
+  distance: { truth: number; pred: number };
   top: { truth: number; pred: number };
   air: { truth: number | null; pred: number | null };
   checks: SegCheck[];
@@ -116,6 +117,7 @@ export function score(sc: Scenario, res: ProcResult, ms: number): Score {
     },
     runs: { truth: sc.truthStats.runs, pred: res.stats.run_count },
     vertical: { truth: sc.truthStats.vertical, pred: res.stats.vertical_m },
+    distance: { truth: sc.truthStats.distance, pred: res.stats.distance_m },
     top: { truth: sc.truthStats.topSpeed, pred: res.stats.top_speed_mps },
     air: { truth: sc.truthStats.biggestAir, pred: res.stats.biggest_air_ms },
     checks,
@@ -126,7 +128,7 @@ export function score(sc: Scenario, res: ProcResult, ms: number): Score {
 const pct = (pred: number, truth: number) => (truth ? `${(((pred - truth) / truth) * 100).toFixed(1)}%` : '-');
 
 export function formatTable(scores: Score[]): string {
-  const head = ['scenario', 'fixes', 'segs', 'matched', 'bounds', 'FP', 'time', 'names', 'runs', 'vertical m (err)', 'top m/s (err)', 'air', 'ms'];
+  const head = ['scenario', 'fixes', 'segs', 'matched', 'bounds', 'FP', 'time', 'names', 'runs', 'vertical m (err)', 'distance m (err)', 'top m/s (err)', 'air', 'ms'];
   const rows = scores.map((s) => [
     s.name,
     String(s.points),
@@ -138,6 +140,7 @@ export function formatTable(scores: Score[]): string {
     s.names.checked ? `${s.names.ok}/${s.names.checked}` : '-',
     `${s.runs.pred}/${s.runs.truth}`,
     `${s.vertical.pred.toFixed(0)}/${s.vertical.truth.toFixed(0)} (${pct(s.vertical.pred, s.vertical.truth)})`,
+    `${s.distance.pred.toFixed(0)}/${s.distance.truth.toFixed(0)} (${pct(s.distance.pred, s.distance.truth)})`,
     `${s.top.pred.toFixed(1)}/${s.top.truth.toFixed(1)} (${pct(s.top.pred, s.top.truth)})`,
     `${s.air.pred ?? '-'}/${s.air.truth ?? '-'}`,
     String(s.ms),

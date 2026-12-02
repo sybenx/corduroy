@@ -127,6 +127,11 @@ export class Rider {
     return this.stand(durS, { env: 'indoor', off: true });
   }
 
+  /** Indoors with the phone still tracking (lunch in a lodge): GPS wanders around the table. */
+  lodge(durS: number): this {
+    return this.stand(durS, { env: 'indoor' });
+  }
+
   /** Move along a path at a steady pace (walking, skating, hiking). */
   move(path: XY[], speed: number, o: { type?: SegType; env?: Env; wobble?: number; z?: (x: number, y: number) => number; pauseEvery?: number; pauseS?: number } = {}): this {
     const type = o.type ?? 'idle';
@@ -362,6 +367,21 @@ export class Rider {
       best = Math.max(best, Math.min(a.v, b.v));
     }
     return best;
+  }
+
+  /** Truth distance skied: 3D path over runs. */
+  runDistance(segs: TruthSeg[] = this.truth): number {
+    let total = 0;
+    for (const seg of segs) {
+      if (seg.type !== 'run') continue;
+      let prev: Sample | null = null;
+      for (const s of this.samples) {
+        if (s.t < seg.start || s.t > seg.end) continue;
+        if (prev) total += Math.hypot(s.x - prev.x, s.y - prev.y, s.z - prev.z);
+        prev = s;
+      }
+    }
+    return total;
   }
 
   /** Truth descent over runs: sum of drops, ignoring wiggles under 1 m. */

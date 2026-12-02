@@ -41,6 +41,7 @@ describe('scenarios', () => {
       expect(s.names.wrong).toEqual([]);
       if (sc.vertTol !== null) expect(Math.abs(s.vertical.pred - s.vertical.truth)).toBeLessThanOrEqual(sc.vertTol * s.vertical.truth + 5);
       if (sc.speedTol !== null) expect(Math.abs(s.top.pred - s.top.truth)).toBeLessThanOrEqual(sc.speedTol * s.top.truth);
+      if (sc.distTol !== null) expect(Math.abs(s.distance.pred - s.distance.truth), "distance").toBeLessThanOrEqual(sc.distTol * s.distance.truth + 20);
       expect(s.air.pred).toBe(s.air.truth);
 
       // Shape of the output.

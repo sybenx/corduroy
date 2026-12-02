@@ -108,6 +108,8 @@ export const P = {
   STALL_MAX_S: 900,
   /** Cells slower than this ratio of the ride speed (or 0.6 m/s) count as stopped. */
   STALL_SPEED_RATIO: 0.3,
+  /** A ride must progress along its line at least this many times the fixes' accuracy (indoor wander is no carpet ride). */
+  LIFT_PROG_ACC_K: 3,
   /** Consecutive cells that fit neither riding nor stopped (GPS noise) the walk steps over. */
   WALK_MAX_BLIPS: 2,
   /** A lift-like cell on an up ride may not descend faster than this (m/s, by altitude quality). */
@@ -118,6 +120,10 @@ export const P = {
    * error is a fifth of that).
    */
   CV_NOISE_K: 1.5,
+  /** ...but never by more than this: with indoor accuracy it would wave anything through. */
+  CV_NOISE_MAX: 0.3,
+  /** Unmatched rides on GPS altitude must climb at least this times the fixes' accuracy. */
+  CLIMB_ACC_K: 4,
   /** Feature-matched lift: mean lateral distance and share of cells near the line. */
   MATCH_LIFT_MEAN: 35,
   MATCH_LIFT_NEAR: 50,
@@ -188,6 +194,23 @@ export const P = {
   JOIN_MAX_BACK_SHARE: 0.3,
 
   // ---------------------------------------------------------------- runs and idle
+  /**
+   * GPS wander (a phone tracking indoors wanders ~22 m and reports 26-48 m
+   * accuracy) is not movement. A moving cell must cover, over the PROG_HALF_S
+   * either side of it, at least PROG_MIN_SPEED times the span and PROG_ACC_K
+   * times its fixes' median accuracy (wander over a minute reaches about one
+   * accuracy, rarely three).
+   */
+  PROG_HALF_S: 30,
+  PROG_MIN_SPAN_S: 20,
+  PROG_MIN_SPEED: 0.4,
+  PROG_ACC_K: 3,
+  /** Moving by position but reporting under this speed (m/s) while the position says at least WANDER_VH_MIN: wander. */
+  WANDER_DOP_MAX: 0.5,
+  WANDER_VH_MIN: 1,
+  /** A burst of movement must get this far from where it began (m), or this times its median accuracy. */
+  PIECE_MIN_REACH: 30,
+  PIECE_ACC_K: 2,
   /** Moving bursts this short with this little displacement inside a stop are shuffling. */
   SHUFFLE_MAX_S: 25,
   SHUFFLE_MAX_DISP: 30,
@@ -210,8 +233,10 @@ export const P = {
   RUN_NOALT_MIN_SPEED: 2,
   /** Ski-like speed; slower movement at the start or end of a run is walking... */
   V_SKI: 2,
-  /** ...unless it is going downhill at least this fast (m/s, by altitude quality): kids ski slowly. */
+  /** ...unless it is going downhill at least this fast (m/s, by altitude quality)... */
   VZ_SKI: { baro: 0.1, gps: 0.35 } as Record<string, number>,
+  /** ...at no less than this (kids slide at 1.8-2.2 m/s; walking downhill is 1-1.4). */
+  V_SKI_SLOW: 1.5,
   /** Walking at a run's edge longer than this is trimmed off into idle. */
   TRIM_MIN_S: 20,
   /** A data hole is part of a run only if the rider clearly moved across it. */

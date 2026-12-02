@@ -22,7 +22,12 @@ export interface Grid {
   /** Smoothed best altitude, NaN where unknown. */
   z: Float64Array;
   zq: Uint8Array;
+  /** Best accuracy among the cell's fixes. */
   acc: Float64Array;
+  /** Median accuracy of the cell's fixes: how far GPS wander alone can carry it. */
+  accMed: Float64Array;
+  /** Median reported (Doppler) speed of the cell's fixes, NaN without any. */
+  dop: Float64Array;
   kind: Uint8Array;
   /** Merged fix index range [f0, f1) of an observed cell; -1 otherwise. */
   f0: Int32Array;
@@ -55,6 +60,8 @@ export function buildGrid(fixes: Fix[]): Grid {
     z: new Float64Array(n).fill(NaN),
     zq: new Uint8Array(n),
     acc: new Float64Array(n),
+    accMed: new Float64Array(n),
+    dop: new Float64Array(n).fill(NaN),
     kind: new Uint8Array(n).fill(HOLE),
     f0: new Int32Array(n).fill(-1),
     f1: new Int32Array(n).fill(-1),
@@ -72,6 +79,8 @@ export function buildGrid(fixes: Fix[]): Grid {
   const zRaw = new Float64Array(n).fill(NaN);
   let i = 0;
   const alts: number[] = [];
+  const accs: number[] = [];
+  const spds: number[] = [];
   for (let k = 0; k < n; k++) {
     const end = t0 + (k + 1) * step;
     const start = i;
@@ -82,6 +91,8 @@ export function buildGrid(fixes: Fix[]): Grid {
     let sy = 0;
     let bestAcc = Infinity;
     let q: AltQ = 0;
+    accs.length = 0;
+    spds.length = 0;
     for (let j = start; j < i; j++) {
       const f = fixes[j];
       const w = 1 / (f.accEff * f.accEff);
@@ -90,6 +101,8 @@ export function buildGrid(fixes: Fix[]): Grid {
       sy += w * f.y;
       if (f.accEff < bestAcc) bestAcc = f.accEff;
       if (f.altQ > q) q = f.altQ;
+      accs.push(f.accEff);
+      if (Number.isFinite(f.spd)) spds.push(f.spd);
     }
     alts.length = 0;
     if (q) for (let j = start; j < i; j++) if (fixes[j].altQ === q) alts.push(fixes[j].alt);
@@ -99,6 +112,8 @@ export function buildGrid(fixes: Fix[]): Grid {
     g.x[k] = sx / sw;
     g.y[k] = sy / sw;
     g.acc[k] = bestAcc;
+    g.accMed[k] = median(accs);
+    if (spds.length) g.dop[k] = median(spds);
     g.zq[k] = q;
     if (q) zRaw[k] = median(alts);
   }
@@ -120,6 +135,7 @@ export function buildGrid(fixes: Fix[]): Grid {
         g.x[m] = fa.x + u * (fb.x - fa.x);
         g.y[m] = fa.y + u * (fb.y - fa.y);
         g.acc[m] = Math.max(g.acc[prev], g.acc[k]);
+        g.accMed[m] = Math.max(g.accMed[prev], g.accMed[k]);
         if (kind === INTERP && !Number.isNaN(g.z[prev]) && !Number.isNaN(g.z[k])) {
           const uz = (g.tc[m] - g.tc[prev]) / (g.tc[k] - g.tc[prev]);
           g.z[m] = g.z[prev] + uz * (g.z[k] - g.z[prev]);
