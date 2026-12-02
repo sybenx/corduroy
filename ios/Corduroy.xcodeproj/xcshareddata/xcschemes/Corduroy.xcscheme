@@ -40,6 +40,17 @@
                ReferencedContainer = "container:Corduroy.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "C0DD00000000000000000040"
+               BuildableName = "CorduroyUITests.xctest"
+               BlueprintName = "CorduroyUITests"
+               ReferencedContainer = "container:Corduroy.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

@@ -14,11 +14,19 @@
 			remoteGlobalIDString = C0DD00000000000000000010;
 			remoteInfo = Corduroy;
 		};
+		C0DD00000000000000000044 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C0DD00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C0DD00000000000000000010;
+			remoteInfo = Corduroy;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		C0DD00000000000000000004 /* Corduroy.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Corduroy.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C0DD00000000000000000005 /* CorduroyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CorduroyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C0DD00000000000000000009 /* CorduroyUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CorduroyUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -45,6 +53,11 @@
 			path = CorduroyTests;
 			sourceTree = "<group>";
 		};
+		C0DD0000000000000000000A /* CorduroyUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CorduroyUITests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -62,6 +75,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C0DD00000000000000000042 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -70,6 +90,7 @@
 			children = (
 				C0DD00000000000000000006 /* Corduroy */,
 				C0DD00000000000000000007 /* CorduroyTests */,
+				C0DD0000000000000000000A /* CorduroyUITests */,
 				C0DD00000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -79,6 +100,7 @@
 			children = (
 				C0DD00000000000000000004 /* Corduroy.app */,
 				C0DD00000000000000000005 /* CorduroyTests.xctest */,
+				C0DD00000000000000000009 /* CorduroyUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -131,6 +153,29 @@
 			productReference = C0DD00000000000000000005 /* CorduroyTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		C0DD00000000000000000040 /* CorduroyUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C0DD00000000000000000046 /* Build configuration list for PBXNativeTarget "CorduroyUITests" */;
+			buildPhases = (
+				C0DD00000000000000000041 /* Sources */,
+				C0DD00000000000000000042 /* Frameworks */,
+				C0DD00000000000000000043 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C0DD00000000000000000045 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				C0DD0000000000000000000A /* CorduroyUITests */,
+			);
+			name = CorduroyUITests;
+			packageProductDependencies = (
+			);
+			productName = CorduroyUITests;
+			productReference = C0DD00000000000000000009 /* CorduroyUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -145,6 +190,10 @@
 						CreatedOnToolsVersion = 16.0;
 					};
 					C0DD00000000000000000020 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = C0DD00000000000000000010;
+					};
+					C0DD00000000000000000040 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = C0DD00000000000000000010;
 					};
@@ -166,6 +215,7 @@
 			targets = (
 				C0DD00000000000000000010 /* Corduroy */,
 				C0DD00000000000000000020 /* CorduroyTests */,
+				C0DD00000000000000000040 /* CorduroyUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -179,6 +229,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		C0DD00000000000000000023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0DD00000000000000000043 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -202,6 +259,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C0DD00000000000000000041 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -209,6 +273,11 @@
 			isa = PBXTargetDependency;
 			target = C0DD00000000000000000010 /* Corduroy */;
 			targetProxy = C0DD00000000000000000024 /* PBXContainerItemProxy */;
+		};
+		C0DD00000000000000000045 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C0DD00000000000000000010 /* Corduroy */;
+			targetProxy = C0DD00000000000000000044 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -414,6 +483,40 @@
 			};
 			name = Release;
 		};
+		C0DD00000000000000000047 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.aaro.corduroy.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Corduroy;
+			};
+			name = Debug;
+		};
+		C0DD00000000000000000048 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.aaro.corduroy.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Corduroy;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -440,6 +543,15 @@
 			buildConfigurations = (
 				C0DD00000000000000000037 /* Debug */,
 				C0DD00000000000000000038 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C0DD00000000000000000046 /* Build configuration list for PBXNativeTarget "CorduroyUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C0DD00000000000000000047 /* Debug */,
+				C0DD00000000000000000048 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

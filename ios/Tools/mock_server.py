@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """A stand-in for the Corduroy server, for testing the iPhone tracker in the simulator.
 
-Speaks just the calls the tracker makes (schema/openapi.yaml 0.2.1): group/riders, join,
-tracker/config, live, events, points/batch. Every request is logged as one JSON line, and anything
-that breaks the contract's tracker rules is logged with a "violation" field:
+Speaks just the calls the tracker makes (schema/openapi.yaml 0.3.2): group/riders, join,
+tracker/config, live, events, points/batch, and the chunked media upload (POST /api/media, HEAD and
+PATCH /api/media/{id}/{variant}). Every request is logged as one JSON line, and anything that breaks
+the contract's rules is logged with a "violation" field:
 
 - a riding ping without a fix, a reason on a non-stopped ping, a stopped ping without a reason
 - any fix or point outside the boundary plus buffer
 - a batch that is not gzip NDJSON, or a line that is not a valid Point
+- a media chunk larger than max_chunk_bytes, an original sent before its preview is complete, a
+  preview or original declared differently for the same id
 
 The resort is made up: a 2 km square in the North Pacific (30.0 N, 140.0 W) with a 500 m buffer.
 Tunables are fast so a full day plays out in minutes.
@@ -16,7 +19,9 @@ Tunables are fast so a full day plays out in minutes.
 """
 import argparse
 import gzip
+import hashlib
 import json
+import re
 import math
 import sys
 import threading
@@ -51,14 +56,17 @@ TUNABLES = {
 FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
           "restart_blocked", "app_closed")
 
-lock = threading.Lock()
+lock = threading.RLock()  # reentrant: handlers log while holding it
 riders = {}       # rider_id -> rider
 devices = {}      # device_id -> (rider_id, token)
 tokens = {}       # token -> rider_id
 batches = {}      # batch_id -> result
 events_seen = set()
 points_keys = set()
+media = {}        # media id -> {"rider", "spec": {variant: spec}, "data": {variant: bytearray}, ...}
 log_file = None
+CHUNK_DELAY_S = 0.0
+MEDIA_PATH = re.compile(r"^/api/media/([0-9a-f-]{36})/(preview|original)$")
 
 
 def m_per_deg_lon(lat):
@@ -334,7 +342,168 @@ class Handler(BaseHTTPRequestHandler):
             write_log(entry)
             return self.reply(200, result)
 
+        if u.path == "/api/media":
+            return self.media_create(rid, raw)
+
         return self.error(404, "not_found")
+
+    # ------------------------------------------------------------------ media
+
+    def media_status(self, m):
+        out = {"media": {"id": m["id"], "rider_id": m["rider"], "trip_id": TRIP_ID, "kind": m["kind"],
+                         "taken_at": m["taken_at"], "lat": m.get("lat"), "lon": m.get("lon"),
+                         "position_source": "exif" if m.get("lat") is not None else "track",
+                         "public": True, "preview_url": None, "original_url": None}}
+        for v in ("preview", "original"):
+            spec = m["spec"].get(v)
+            if spec:
+                have = len(m["data"][v])
+                out[v] = {"offset": have, "bytes": spec["bytes"], "complete": m["done"][v]}
+                if m["done"][v]:
+                    out["media"][f"{v}_url"] = f"/api/media/{m['id']}/{v}"
+        return out
+
+    def media_create(self, rid, raw):
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return self.error(422, "invalid")
+        problems = []
+        mid = str(body.get("id", "")).lower()
+        if not re.match(r"^[0-9a-f-]{36}$", mid) or body.get("kind") not in ("photo", "video"):
+            return self.error(422, "invalid", where=body)
+        if not isinstance(body.get("taken_at"), int):
+            return self.error(422, "invalid", "taken_at", where=body)
+        for v in ("preview", "original"):
+            spec = body.get(v)
+            if spec is None:
+                continue
+            if not (isinstance(spec.get("bytes"), int) and spec["bytes"] >= 1 and isinstance(spec.get("mime"), str)
+                    and re.match(r"^[0-9a-f]{64}$", str(spec.get("sha256", "")))):
+                return self.error(422, "invalid", f"bad {v} spec", where=body)
+        if "preview" not in body:
+            return self.error(422, "invalid", "preview required", where=body)
+        for k in ("lat", "lon", "duration_ms", "width", "height", "file_name"):
+            if k in body and body[k] is None:
+                problems.append(f"null {k} (omit instead)")
+        day_start = datetime.combine(today() - timedelta(days=1), datetime.min.time(), ZoneInfo(TZ)).timestamp() * 1000
+        day_end = datetime.combine(today() + timedelta(days=3), datetime.min.time(), ZoneInfo(TZ)).timestamp() * 1000
+        if not day_start <= body["taken_at"] < day_end:
+            write_log({"method": "POST", "path": "/api/media", "status": 422, "error": "outside_trip", "media": mid})
+            return self.reply(422, {"error": "outside_trip", "message": "taken outside every trip"})
+        with lock:
+            m = media.get(mid)
+            if m is None:
+                m = {"id": mid, "rider": rid, "kind": body["kind"], "taken_at": body["taken_at"],
+                     "lat": body.get("lat"), "lon": body.get("lon"), "spec": {}, "data": {}, "done": {},
+                     "sha_resets": 0}
+                for v in ("preview", "original"):
+                    if v in body:
+                        m["spec"][v] = body[v]
+                        m["data"][v] = bytearray()
+                        m["done"][v] = False
+                media[mid] = m
+                first = True
+            else:
+                first = False
+                if m["rider"] != rid:
+                    return self.error(409, "spec_conflict", "id used by someone else")
+                for v in ("preview", "original"):
+                    if v in body:
+                        if v in m["spec"] and m["spec"][v] != body[v]:
+                            write_log({"method": "POST", "path": "/api/media", "status": 409, "media": mid,
+                                       "violation": [f"{v} declared differently for the same id"]})
+                            return self.reply(409, {"error": "spec_conflict", "message": f"{v} differs"})
+                        if v not in m["spec"]:
+                            m["spec"][v] = body[v]
+                            m["data"][v] = bytearray()
+                            m["done"][v] = False
+            out = self.media_status(m)
+        entry = {"method": "POST", "path": "/api/media", "status": 200, "media": mid, "first": first,
+                 "kind": body["kind"], "taken_at": body["taken_at"], "lat": body.get("lat"), "lon": body.get("lon"),
+                 "duration_ms": body.get("duration_ms"), "width": body.get("width"), "height": body.get("height"),
+                 "file_name": body.get("file_name"), "declares": [v for v in ("preview", "original") if v in body],
+                 "preview_spec": body.get("preview"), "original_spec": body.get("original")}
+        if problems:
+            entry["violation"] = problems
+        write_log(entry)
+        return self.reply(200, out)
+
+    def media_target(self):
+        u = urlparse(self.path)
+        mt = MEDIA_PATH.match(u.path)
+        if not mt:
+            return None, None
+        return mt.group(1), mt.group(2)
+
+    def do_HEAD(self):
+        rid = self.rider_for_token()
+        mid, v = self.media_target()
+        if not rid:
+            return self.error(401, "unauthorized")
+        with lock:
+            m = media.get(mid or "")
+            if not m or m["rider"] != rid or v not in m["spec"]:
+                return self.reply(404, None)
+            have = len(m["data"][v])
+        write_log({"method": "HEAD", "path": self.path, "status": 200, "offset": have})
+        return self.reply(200, None, {"Upload-Offset": str(have)})
+
+    def do_PATCH(self):
+        raw = self.body()
+        rid = self.rider_for_token()
+        if not rid:
+            return self.error(401, "unauthorized")
+        mid, v = self.media_target()
+        if not mid:
+            return self.error(404, "not_found")
+        if CHUNK_DELAY_S:
+            time.sleep(CHUNK_DELAY_S)
+        header = self.headers.get("Upload-Offset", "")
+        if not header.isdigit():
+            return self.error(422, "invalid", "Upload-Offset header is required")
+        offset = int(header)
+        problems = []
+        with lock:
+            m = media.get(mid)
+            if not m or m["rider"] != rid or v not in m["spec"]:
+                write_log({"method": "PATCH", "path": self.path, "status": 404, "media": mid, "variant": v})
+                return self.reply(404, {"error": "not_found", "message": "not declared"})
+            have = len(m["data"][v])
+            spec = m["spec"][v]
+            if v == "original" and not m["done"].get("preview"):
+                problems.append("original sent before its preview was complete")
+            if offset != have:
+                write_log({"method": "PATCH", "path": self.path, "status": 409, "media": mid, "variant": v,
+                           "offset": offset, "have": have})
+                return self.reply(409, {"error": "offset_mismatch", "message": "offset"}, {"Upload-Offset": str(have)})
+            if len(raw) > TUNABLES["max_chunk_bytes"]:
+                write_log({"method": "PATCH", "path": self.path, "status": 413, "media": mid, "variant": v,
+                           "len": len(raw), "violation": [f"chunk of {len(raw)} bytes over max_chunk_bytes"]})
+                return self.reply(413, {"error": "too_large", "message": "chunk too large"})
+            if have + len(raw) > spec["bytes"]:
+                write_log({"method": "PATCH", "path": self.path, "status": 413, "media": mid, "variant": v,
+                           "violation": ["chunk past the declared size"]})
+                return self.reply(413, {"error": "too_large", "message": "past the declared size"})
+            m["data"][v].extend(raw)
+            have = len(m["data"][v])
+            status = 200
+            if have == spec["bytes"] and not m["done"][v]:
+                if hashlib.sha256(bytes(m["data"][v])).hexdigest() != spec["sha256"]:
+                    m["data"][v] = bytearray()
+                    m["sha_resets"] += 1
+                    write_log({"method": "PATCH", "path": self.path, "status": 422, "media": mid, "variant": v,
+                               "error": "checksum_mismatch"})
+                    return self.reply(422, {"error": "checksum_mismatch", "message": "start again"}, {"Upload-Offset": "0"})
+                m["done"][v] = True
+            out = self.media_status(m)
+            complete = m["done"][v]
+        entry = {"method": "PATCH", "path": self.path, "status": status, "media": mid, "variant": v,
+                 "offset": offset, "len": len(raw), "have": have, "complete": complete}
+        if problems:
+            entry["violation"] = problems
+        write_log(entry)
+        return self.reply(200, out, {"Upload-Offset": str(have)})
 
 
 def main():
@@ -343,7 +512,13 @@ def main():
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--log", default=None)
+    ap.add_argument("--max-chunk", type=int, default=None, help="max_chunk_bytes to hand out (default 8 MiB)")
+    ap.add_argument("--chunk-delay", type=float, default=0.0, help="seconds to wait on each media chunk")
     args = ap.parse_args()
+    global CHUNK_DELAY_S
+    CHUNK_DELAY_S = args.chunk_delay
+    if args.max_chunk:
+        TUNABLES["max_chunk_bytes"] = args.max_chunk
     if args.log:
         log_file = open(args.log, "a", encoding="utf-8")
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
