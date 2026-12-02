@@ -188,6 +188,7 @@ try {
 
   if (want('join')) {
     await session('phone', PHONE, '/', async (page, shot) => {
+      const pinsBefore = await page.locator('.mpin').count();
       await page.locator('.join-btn').click();
       await page.locator('.field input').fill('wrong');
       await page.locator('.dialog .btn.primary').click();
@@ -202,7 +203,22 @@ try {
       await page.locator('.dialog .btn.primary').click();
       await page.waitForSelector('.dialog-head h2:has-text("You\'re in")', { timeout: 8000 });
       ok((await page.evaluate(() => localStorage.getItem('corduroy.token')))?.startsWith('dev-token-'), 'joining stores the token');
+      const more = await page.waitForFunction((n) => document.querySelectorAll('.mpin').length > n, pinsBefore, { timeout: 10_000 }).then(() => true, () => false);
+      ok(more, 'joining brings in photos shared with the group, no reload');
       await shot('joined', 400);
+    });
+  }
+
+  if (want('join')) {
+    // Review fix 3: a token handed over after load (the Android app) also reloads the day.
+    await session('phone', PHONE, '/', async (page) => {
+      await dragTo(page, 0.97);
+      const before = await page.locator('.mpin').count();
+      const tBefore = await page.locator('.tl-time b').textContent();
+      await page.evaluate(() => window.Corduroy.setToken('dev-token'));
+      const more = await page.waitForFunction((n) => document.querySelectorAll('.mpin').length > n, before, { timeout: 10_000 }).then(() => true, () => false);
+      ok(more, 'Corduroy.setToken after load brings in the private photos');
+      ok(await page.locator('.tl-time b').textContent() === tBefore, 'the replay time stays where it was');
     });
   }
 

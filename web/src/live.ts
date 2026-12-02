@@ -321,7 +321,9 @@ export async function loadMe() {
 export async function startLive() {
   const stream = new LiveStream({ onEvent, onStatus: (s) => update({ stream: s }) });
   stream.start();
-  onTokenChange(() => { stream.reconnectNow(); void loadMe(); });
+  // A new token (web join, the app handing one over, Corduroy.setToken) can
+  // show more: reload the shown day whole, keeping the replay time.
+  onTokenChange(() => { stream.reconnectNow(); void loadMe(); void reloadDay(); void loadNewMessages(); });
   window.addEventListener('online', () => update({ online: true }));
   window.addEventListener('offline', () => update({ online: false }));
   void loadMe();
