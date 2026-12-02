@@ -9,7 +9,8 @@ struct CorduroyApp: App {
         WindowGroup {
             RootView(model: AppServices.shared.model,
                      tracker: AppServices.shared.tracker,
-                     uploader: AppServices.shared.uploader)
+                     uploader: AppServices.shared.uploader,
+                     media: AppServices.shared.media)
         }
     }
 }
@@ -23,6 +24,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Location work first: a background launch must re-take its location sessions right away.
         services.tracker.launched(byLocationEvent: byLocation)
         services.uploader.reconcileBackgroundTasks()
+        services.media.launched(tracking: services.tracker.isTracking, sessionStart: services.tracker.snapshot.sessionStart)
         services.applyTestHooks()
         return true
     }

@@ -11,8 +11,10 @@ struct AppPaths {
         dir = base.appendingPathComponent("Corduroy", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        try? FileManager.default.createDirectory(at: batches, withIntermediateDirectories: true,
-                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        for folder in [batches, mediaPreviews, mediaOriginals, mediaPieces] {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        }
         var excluded = dir
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -25,6 +27,18 @@ struct AppPaths {
     var identity: URL { dir.appendingPathComponent("identity.json") }
     var database: URL { dir.appendingPathComponent("track.sqlite") }
     var batches: URL { dir.appendingPathComponent("batches", isDirectory: true) }
+    /// Small JPEGs waiting to go up (kept until the item is done: the server holds us to their bytes).
+    var mediaPreviews: URL { dir.appendingPathComponent("media", isDirectory: true) }
+    /// Full-size copies waiting for Wi-Fi. In Caches: iOS may clear them, and they are copied again.
+    var mediaOriginals: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("corduroy-media", isDirectory: true)
+    }
+    /// Single upload pieces handed to iOS to send with the app closed.
+    var mediaPieces: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("corduroy-pieces", isDirectory: true)
+    }
 }
 
 /// The app's long-lived objects. Built once at launch, before any UI, because iOS may relaunch the
@@ -41,6 +55,7 @@ final class AppServices {
     let notifier: Notifier
     let uploader: Uploader
     let tracker: TrackerController
+    let media: MediaService
     /// When this install stops opening (free signing lasts 7 days), nil when there is no profile.
     let installExpires: Date?
     private var foregroundObserver: NSObjectProtocol?
@@ -61,6 +76,7 @@ final class AppServices {
         uploader = Uploader(store: store, model: model, network: network, paths: paths, log: log)
         tracker = TrackerController(paths: paths, log: log, store: store, model: model,
                                     uploader: uploader, notifier: notifier, network: network)
+        media = MediaService(store: store, model: model, network: network, paths: paths, log: log)
         #if DEBUG
         // Simulator builds have no profile; `-CorduroyTestInstallHours 30` pretends one ends then.
         let testHours = UserDefaults.standard.double(forKey: "CorduroyTestInstallHours")
@@ -83,16 +99,33 @@ final class AppServices {
         foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
             // Notifications may have been allowed since: set the reminder again (it replaces itself).
-            onMain { AppServices.shared.notifier.scheduleInstallReminder(expires: AppServices.shared.installExpires) }
+            onMain {
+                let s = AppServices.shared
+                s.notifier.scheduleInstallReminder(expires: s.installExpires)
+                s.media.refreshAccess()
+                s.media.sweep(reason: "back on screen")
+            }
         }
         model.onConfig = { [weak tracker] c in tracker?.configUpdated(c) }
-        model.onCellChanged = { [weak uploader] in uploader?.cellSettingChanged() }
+        model.onCellChanged = { [weak uploader, weak media] in
+            uploader?.cellSettingChanged()
+            media?.cellSettingChanged()
+        }
+        tracker.onTrackingChanged = { [weak media] tracking, at in
+            if tracking { media?.trackingStarted(at: at) } else { media?.trackingStopped(at: at) }
+        }
+        tracker.onTick = { [weak media] in media?.pump(reason: "periodic") }
+        uploader.media = media
+        media.enqueueBackground = { [weak uploader] request, file, description in
+            uploader?.enqueueBackground(request, file: file, description: description)
+        }
         network.onChange = { [weak self] in
             guard let self else { return }
             self.log.add("net", self.network.summary)
             if self.network.isOnline {
                 Task { await self.model.refreshConfig(reason: "online") }
                 self.uploader.flush(reason: "online")
+                self.media.pump(reason: "online", force: true)
                 self.tracker.resendStatePingIfOwed()
             }
         }
@@ -107,6 +140,7 @@ final class AppServices {
             model.serverText = server
         }
         if d.bool(forKey: "CorduroyTestSkipSetup") { model.setupDone = true }
+        if d.bool(forKey: "CorduroyTestAskPhotos") { Task { await media.requestAccess() } }
         if let join = d.string(forKey: "CorduroyTestJoin"), model.identity == nil {
             let parts = join.split(separator: "|").map(String.init)
             if parts.count == 3 {

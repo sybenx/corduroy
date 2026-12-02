@@ -18,6 +18,8 @@ final class Uploader: ObservableObject {
     @Published private(set) var lastProblem: String?
 
     var backgroundCompletion: (() -> Void)?
+    /// Photos and videos share the background session (pieces described "media:...").
+    weak var media: MediaService?
 
     private let store: TrackStore?
     private let model: AppModel
@@ -141,7 +143,10 @@ final class Uploader: ObservableObject {
         log.add("upload", "upload over cell data \(model.cellUpload ? "on" : "off")")
         // Queued background tasks keep their old network rule: take them back and resend.
         bgSession.getAllTasks { tasks in
-            for t in tasks where (t.taskDescription ?? "").hasPrefix("batch:") { t.cancel() }
+            for t in tasks {
+                let d = t.taskDescription ?? ""
+                if d.hasPrefix("batch:") || d.hasPrefix("media:") { t.cancel() }
+            }
         }
         store?.clearAllBackgroundFlags()
         flush(reason: "cell setting", force: true)
@@ -324,6 +329,14 @@ final class Uploader: ObservableObject {
         if handed > 0 || !evs.isEmpty {
             log.add("upload", "handed \(handed) batches and \(evs.count) events to iOS to finish (\(reason))")
         }
+        media?.handOffToBackground()
+    }
+
+    /// One more upload for the background session (photo and video pieces).
+    func enqueueBackground(_ request: URLRequest, file: URL, description: String) {
+        let t = bgSession.uploadTask(with: request, fromFile: file)
+        t.taskDescription = description
+        t.resume()
     }
 
     /// Make sure the background session exists (iOS relaunched the app for it).
@@ -338,16 +351,26 @@ final class Uploader: ObservableObject {
                 guard let d = t.taskDescription, d.hasPrefix("batch:") else { return nil }
                 return String(d.dropFirst(6))
             })
+            let liveMedia = Set(tasks.compactMap { t -> String? in
+                guard let d = t.taskDescription, d.hasPrefix("media:") else { return nil }
+                return d.split(separator: ":").dropFirst().first.map(String.init)
+            })
             DispatchQueue.main.async {
                 guard let self, let store = self.store else { return }
                 for b in store.openBatches() where b.background && !live.contains(b.id) {
                     store.setBatchBackground(b.id, false)
                 }
+                self.media?.reconcileBackground(live: liveMedia)
             }
         }
     }
 
-    fileprivate func backgroundTaskFinished(description: String, status: Int?, error: String?, body: Data?) {
+    fileprivate func backgroundTaskFinished(description: String, response: HTTPURLResponse?, error: String?, body: Data?) {
+        let status = response?.statusCode
+        if description.hasPrefix("media:") {
+            media?.backgroundPieceFinished(description: description, response: response, body: body, error: error)
+            return
+        }
         if description.hasPrefix("batch:") {
             let id = String(description.dropFirst(6))
             guard let b = store?.openBatches().first(where: { $0.id == id }) else { return }
@@ -405,7 +428,7 @@ final class BackgroundUploadDelegate: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let status = (task.response as? HTTPURLResponse)?.statusCode
+        let response = task.response as? HTTPURLResponse
         let description = task.taskDescription ?? ""
         let body = bodies.removeValue(forKey: task.taskIdentifier)
         let message = error.map { e -> String in
@@ -413,7 +436,7 @@ final class BackgroundUploadDelegate: NSObject, URLSessionDataDelegate {
             return "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
         }
         DispatchQueue.main.async { [weak self] in
-            self?.owner?.backgroundTaskFinished(description: description, status: status, error: message, body: body)
+            self?.owner?.backgroundTaskFinished(description: description, response: response, error: message, body: body)
         }
     }
 

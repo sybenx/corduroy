@@ -38,6 +38,11 @@ final class TrackerController: NSObject, ObservableObject {
     private let manager = CLLocationManager()
     private let activity = CMMotionActivityManager()
     private let jumps = JumpWatcher()
+
+    /// Tracking began (true) or ended (false), with the moment it did. Photos follow it.
+    var onTrackingChanged: ((_ tracking: Bool, _ at: Int64) -> Void)?
+    /// Once a minute or so while tracking.
+    var onTick: (() -> Void)?
     private let altimeter = CMAltimeter()
     private let paths: AppPaths
     private let log: DebugLog
@@ -411,8 +416,10 @@ final class TrackerController: NSObject, ObservableObject {
                 notifier.clearClosedNotices()
                 lastTickAt = nil  // no "asleep" from the time it was off
                 updateFault()
+                onTrackingChanged?(true, machine.s.sessionStart ?? nowMs())
             }
         case .stopped:
+            onTrackingChanged?(false, machine.s.note?.t ?? nowMs())
             endSessions()
             notifier.disarmWatchdog()
             lastWatchdogArm = .distantPast
@@ -440,6 +447,7 @@ final class TrackerController: NSObject, ObservableObject {
         if machine.isTracking {
             uploader.maybePeriodicFlush()
             if uploader.statePingOwed { resendStatePingIfOwed() }
+            onTick?()
         }
     }
 

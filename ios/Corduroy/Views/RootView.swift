@@ -4,14 +4,15 @@ struct RootView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController
     @ObservedObject var uploader: Uploader
+    @ObservedObject var media: MediaService
 
     var body: some View {
         if model.identity == nil {
             JoinView(model: model)
         } else if !model.setupDone {
-            SetupView(model: model, tracker: tracker)
+            SetupView(model: model, tracker: tracker, media: media)
         } else {
-            MainView(model: model, tracker: tracker, uploader: uploader, notifier: AppServices.shared.notifier)
+            MainView(model: model, tracker: tracker, uploader: uploader, notifier: AppServices.shared.notifier, media: media)
         }
     }
 }

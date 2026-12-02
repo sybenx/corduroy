@@ -1,0 +1,242 @@
+import CryptoKit
+import Foundation
+
+// Photos and videos taken while tracking, per schema/openapi.yaml (media tag): register with
+// `POST /api/media`, then send each variant in chunks with `PATCH /api/media/{id}/{variant}`,
+// preview first, original later (it may be declared by a second POST once the file is at hand).
+
+enum MediaKind: String, Codable, Equatable {
+    case photo, video
+}
+
+struct VariantSpec: Codable, Equatable {
+    var bytes: Int64
+    var mime: String
+    var sha256: String
+}
+
+struct VariantStatus: Codable, Equatable {
+    var offset: Int64
+    var bytes: Int64
+    var complete: Bool
+}
+
+/// The part of the server's `Media` the phone reads back.
+struct MediaInfo: Codable, Equatable {
+    var id: String
+    var positionSource: String?
+    var previewUrl: String?
+    var originalUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case positionSource = "position_source"
+        case previewUrl = "preview_url"
+        case originalUrl = "original_url"
+    }
+}
+
+struct MediaUpload: Codable, Equatable {
+    var media: MediaInfo
+    var preview: VariantStatus
+    var original: VariantStatus?
+}
+
+struct MediaCreate: Codable, Equatable {
+    var id: String
+    var kind: MediaKind
+    var takenAt: Int64
+    var lat: Double?
+    var lon: Double?
+    var durationMs: Int?
+    var width: Int?
+    var height: Int?
+    var fileName: String?
+    var preview: VariantSpec
+    var original: VariantSpec?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, lat, lon, width, height, preview, original
+        case takenAt = "taken_at"
+        case durationMs = "duration_ms"
+        case fileName = "file_name"
+    }
+}
+
+enum MediaVariant: String, Codable {
+    case preview, original
+}
+
+/// One photo or video taken while tracking, on its way up. Kept in the track database until both
+/// variants are on the server (or the server refused it for good).
+struct MediaJob: Codable, Equatable {
+    /// Our id for the item (client-generated UUID, lowercased), so every retry is the same item.
+    var id: String
+    /// The photo library's identifier for the asset.
+    var asset: String
+    var kind: MediaKind
+    var takenAt: Int64
+    var lat: Double?
+    var lon: Double?
+    var durationMs: Int?
+    var width: Int?
+    var height: Int?
+    var fileName: String?
+    /// Set once the preview file is written. Never changes after that: the server holds us to it.
+    var preview: VariantSpec?
+    /// Set once the original is copied out of the photo library.
+    var original: VariantSpec?
+    var registered = false
+    var originalDeclared = false
+    var previewSent: Int64 = 0
+    var originalSent: Int64 = 0
+    var previewDone = false
+    var originalDone = false
+    /// Final: the server refused the item (`outside_trip`, `invalid`) or the photo is gone.
+    var dropped: String?
+    /// Times the server reset a variant because the bytes did not match their checksum.
+    var checksumRestarts = 0
+    /// The piece with iOS's background uploader ("original:8388608"); the app waits for its answer.
+    var backgroundPiece: String?
+    var added: Int64
+    var lastError: String?
+
+    init(id: String, asset: String, kind: MediaKind, takenAt: Int64, added: Int64) {
+        self.id = id
+        self.asset = asset
+        self.kind = kind
+        self.takenAt = takenAt
+        self.added = added
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, asset, kind, takenAt, lat, lon, durationMs, width, height, fileName, preview, original
+        case registered, originalDeclared, previewSent, originalSent, previewDone, originalDone, dropped
+        case checksumRestarts, backgroundPiece, added, lastError
+    }
+
+    /// Tolerant: a job saved by an older build still loads (a job that fails to load would never go up,
+    /// since its photo stays known).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        asset = try c.decode(String.self, forKey: .asset)
+        kind = try c.decode(MediaKind.self, forKey: .kind)
+        takenAt = try c.decode(Int64.self, forKey: .takenAt)
+        added = try c.decodeIfPresent(Int64.self, forKey: .added) ?? takenAt
+        lat = try c.decodeIfPresent(Double.self, forKey: .lat)
+        lon = try c.decodeIfPresent(Double.self, forKey: .lon)
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        width = try c.decodeIfPresent(Int.self, forKey: .width)
+        height = try c.decodeIfPresent(Int.self, forKey: .height)
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName)
+        preview = try c.decodeIfPresent(VariantSpec.self, forKey: .preview)
+        original = try c.decodeIfPresent(VariantSpec.self, forKey: .original)
+        registered = try c.decodeIfPresent(Bool.self, forKey: .registered) ?? false
+        originalDeclared = try c.decodeIfPresent(Bool.self, forKey: .originalDeclared) ?? false
+        previewSent = try c.decodeIfPresent(Int64.self, forKey: .previewSent) ?? 0
+        originalSent = try c.decodeIfPresent(Int64.self, forKey: .originalSent) ?? 0
+        previewDone = try c.decodeIfPresent(Bool.self, forKey: .previewDone) ?? false
+        originalDone = try c.decodeIfPresent(Bool.self, forKey: .originalDone) ?? false
+        dropped = try c.decodeIfPresent(String.self, forKey: .dropped)
+        checksumRestarts = try c.decodeIfPresent(Int.self, forKey: .checksumRestarts) ?? 0
+        backgroundPiece = try c.decodeIfPresent(String.self, forKey: .backgroundPiece)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+    }
+
+    var finished: Bool { dropped != nil || (previewDone && originalDone) }
+    var background: Bool { backgroundPiece != nil }
+
+    func createBody(includeOriginal: Bool) -> MediaCreate? {
+        guard let preview else { return nil }
+        return MediaCreate(id: id, kind: kind, takenAt: takenAt, lat: lat, lon: lon, durationMs: durationMs,
+                           width: width, height: height, fileName: fileName, preview: preview,
+                           original: includeOriginal ? original : nil)
+    }
+}
+
+enum MediaStep: Equatable {
+    /// Make the small JPEG (a poster frame for a video). Local work.
+    case makePreview
+    /// `POST /api/media` with the preview declared.
+    case register
+    case sendPreview
+    /// Copy the original out of the photo library (local work; an iCloud download only on Wi-Fi).
+    case exportOriginal
+    /// `POST /api/media` again with the same id, now declaring the original. Small: any network.
+    case declareOriginal
+    case sendOriginal
+
+    var isPreviewStep: Bool { self == .makePreview || self == .register || self == .sendPreview }
+    /// Steps that only move bytes, which iOS can do with the app closed.
+    var isSend: Bool { self == .sendPreview || self == .sendOriginal }
+}
+
+/// What to do next. Previews go on any network; the original's bytes only when bulk uploads are
+/// allowed (Wi-Fi, or cell data with the toggle on). Copying the original out and announcing it
+/// happen earlier, so iOS can send the bytes later even with the app closed. Every preview first.
+enum MediaPlan {
+    static func next(_ j: MediaJob, online: Bool, bulk: Bool) -> MediaStep? {
+        if j.dropped != nil || j.background { return nil }
+        if !j.previewDone {
+            if j.preview == nil { return .makePreview }
+            guard online else { return nil }
+            return j.registered ? .sendPreview : .register
+        }
+        if j.originalDone { return nil }
+        if j.original == nil { return .exportOriginal }
+        guard online else { return nil }
+        if !j.originalDeclared { return .declareOriginal }
+        return bulk ? .sendOriginal : nil
+    }
+
+    /// The job to work on now: the oldest one with preview work, else the oldest with original work.
+    static func pick(_ jobs: [MediaJob], online: Bool, bulk: Bool, skip: Set<String> = []) -> (job: MediaJob, step: MediaStep)? {
+        let sorted = jobs.sorted { ($0.takenAt, $0.id) < ($1.takenAt, $1.id) }
+        var originalWork: (job: MediaJob, step: MediaStep)?
+        for j in sorted where !skip.contains(j.id) {
+            guard let s = next(j, online: online, bulk: bulk) else { continue }
+            if s.isPreviewStep { return (j, s) }
+            if originalWork == nil { originalWork = (j, s) }
+        }
+        return originalWork
+    }
+
+    /// The bytes to send next: from `offset`, at most `maxChunk`, never past `total`.
+    static func chunk(offset: Int64, total: Int64, maxChunk: Int) -> Range<Int64>? {
+        guard offset >= 0, offset < total, maxChunk > 0 else { return nil }
+        return offset..<min(total, offset + Int64(maxChunk))
+    }
+
+    /// Whether a photo taken at `t` falls inside a tracking window (`end` nil: still tracking).
+    static func inWindows(_ t: Int64, _ windows: [(start: Int64, end: Int64?)], now: Int64) -> Bool {
+        windows.contains { t >= $0.start && t <= ($0.end ?? now) }
+    }
+}
+
+enum FileDigest {
+    /// SHA-256 of a file as lowercase hex, read in 1 MiB pieces so a long video never sits in memory.
+    static func sha256(of url: URL) throws -> String {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        var hasher = SHA256()
+        while true {
+            let piece = try h.read(upToCount: 1 << 20) ?? Data()
+            if piece.isEmpty { break }
+            hasher.update(data: piece)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func sha256(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Reads `range` of a file.
+    static func read(_ url: URL, _ range: Range<Int64>) throws -> Data {
+        let h = try FileHandle(forReadingFrom: url)
+        defer { try? h.close() }
+        try h.seek(toOffset: UInt64(range.lowerBound))
+        return try h.read(upToCount: Int(range.count)) ?? Data()
+    }
+}

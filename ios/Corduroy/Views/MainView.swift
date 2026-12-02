@@ -8,6 +8,7 @@ struct MainView: View {
     @ObservedObject var tracker: TrackerController
     @ObservedObject var uploader: Uploader
     @ObservedObject var notifier: Notifier
+    @ObservedObject var media: MediaService
     @State private var showSettings = false
     @State private var confirmStop = false
 
@@ -120,10 +121,11 @@ struct MainView: View {
                 if tracker.isTracking {
                     infoRow("dot.radiowaves.left.and.right", "Live location", liveText(now: context.date))
                 }
+                photosRow
                 Toggle(isOn: $model.cellUpload) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Upload over cell data")
-                        Text("Off: your full track uploads on Wi-Fi. Your live spot always shows.")
+                        Text("Off: your full track and full-size photos upload on Wi-Fi. Your live spot and photo previews always show.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -138,6 +140,40 @@ struct MainView: View {
             .padding()
             .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemGroupedBackground)))
         }
+    }
+
+    @ViewBuilder
+    private var photosRow: some View {
+        let settings = { tracker.openSettings() }
+        switch media.access {
+        case .notDetermined:
+            infoRow("photo.on.rectangle", "Photos", "Photos and videos you take while tracking can show up on the map.",
+                    action: ("Turn on", { Task { await media.requestAccess() } }))
+        case .denied, .restricted:
+            infoRow("photo.on.rectangle", "Photos", "Off. Allow Photos for Corduroy in Settings to put yours on the map.",
+                    action: ("Settings", settings))
+        case .limited:
+            infoRow("photo.on.rectangle", "Photos", "Corduroy only sees the photos you picked. Choose Full Access in Settings so new ones show up.",
+                    action: ("Settings", settings))
+        default:
+            infoRow("photo.on.rectangle", "Photos", photosText)
+        }
+    }
+
+    private var photosText: String {
+        let bulk = AppServices.shared.network.allowsBulk(cell: model.cellUpload)
+        if media.waitingPreviews > 0 {
+            let n = media.waitingPreviews
+            let what = n == 1 ? "1 photo or video" : "\(n) photos and videos"
+            return AppServices.shared.network.isOnline ? "Putting \(what) on the map." : "\(what.prefix(1).uppercased() + what.dropFirst()) waiting for signal."
+        }
+        if media.waitingOriginals > 0 {
+            let n = media.waitingOriginals
+            return bulk ? "On the map. Sending the full size of \(n)." : "On the map. Full size of \(n) waiting for Wi-Fi."
+        }
+        if media.onMap > 0 { return "All on the map." }
+        return tracker.isTracking ? "Photos and videos you take now show up on the map."
+                                  : "Photos and videos you take while tracking show up on the map."
     }
 
     private var batteryText: String {
@@ -168,12 +204,18 @@ struct MainView: View {
         return "Sent \(ago)"
     }
 
-    private func infoRow(_ icon: String, _ title: String, _ value: String) -> some View {
+    private func infoRow(_ icon: String, _ title: String, _ value: String,
+                         action: (String, () -> Void)? = nil) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon).frame(width: 24).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(value).font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let action {
+                Spacer(minLength: 4)
+                Button(action.0, action: action.1).font(.subheadline.weight(.semibold))
             }
         }
     }

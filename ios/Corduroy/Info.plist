@@ -15,6 +15,10 @@
 		<key>Tracking</key>
 		<string>Precise location draws your runs on the map.</string>
 	</dict>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Photos and videos you take while tracking show up on the group map by themselves.</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>NSMotionUsageDescription</key>
 	<string>Corduroy pauses when you stop, picks up again when you move, and measures how far you dropped.</string>
 	<key>NSAppTransportSecurity</key>

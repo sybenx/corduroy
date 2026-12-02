@@ -62,6 +62,14 @@ final class TrackStore {
               id TEXT PRIMARY KEY,
               t INTEGER NOT NULL,
               body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS media(
+              id TEXT PRIMARY KEY,
+              asset TEXT NOT NULL UNIQUE,
+              added INTEGER NOT NULL,
+              body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS media_windows(
+              start INTEGER PRIMARY KEY,
+              end INTEGER);
             """)
         try migrate()
         insertStmt = try prepare("INSERT INTO points(t,lat,lon,alt,p,spd,acc) VALUES(?,?,?,?,?,?,?)")
@@ -260,6 +268,79 @@ final class TrackStore {
             try? exec("ROLLBACK;")
             throw error
         }
+    }
+
+    // MARK: - Media
+
+    /// Adds a job unless its photo is already known. Returns whether it was new.
+    @discardableResult
+    func addMediaJob(_ j: MediaJob) throws -> Bool {
+        let body = String(data: try JSONEncoder().encode(j), encoding: .utf8) ?? "{}"
+        try run("INSERT OR IGNORE INTO media(id, asset, added, body) VALUES(?1, ?2, ?3, ?4)",
+                [j.id, j.asset, String(j.added), body])
+        return sqlite3_changes(db) > 0
+    }
+
+    func updateMediaJob(_ j: MediaJob) throws {
+        let body = String(data: try JSONEncoder().encode(j), encoding: .utf8) ?? "{}"
+        try run("UPDATE media SET body = ?2 WHERE id = ?1", [j.id, body])
+    }
+
+    func deleteMediaJob(_ id: String) throws {
+        try run("DELETE FROM media WHERE id = ?1", [id])
+    }
+
+    func mediaJobs() -> [MediaJob] {
+        guard let st = try? prepare("SELECT body FROM media ORDER BY added, id") else { return [] }
+        defer { sqlite3_finalize(st) }
+        var out: [MediaJob] = []
+        let dec = JSONDecoder()
+        while sqlite3_step(st) == SQLITE_ROW {
+            if let s = text(st, 0), let j = try? dec.decode(MediaJob.self, from: Data(s.utf8)) { out.append(j) }
+        }
+        return out
+    }
+
+    func knownAssets() -> Set<String> {
+        guard let st = try? prepare("SELECT asset FROM media") else { return [] }
+        defer { sqlite3_finalize(st) }
+        var out: Set<String> = []
+        while sqlite3_step(st) == SQLITE_ROW { if let a = text(st, 0) { out.insert(a) } }
+        return out
+    }
+
+    /// Forgets finished jobs added before `before` (the photo windows they belong to are gone by then).
+    func pruneMediaJobs(before: Int64) {
+        let old = mediaJobs().filter { $0.finished && $0.added < before }
+        for j in old { try? run("DELETE FROM media WHERE id = ?1", [j.id]) }
+    }
+
+    /// Tracking started: photos from now on are the rider's to share.
+    func openMediaWindow(at t: Int64) throws {
+        guard scalarInt("SELECT COUNT(*) FROM media_windows WHERE end IS NULL") == 0 else { return }
+        try run("INSERT OR IGNORE INTO media_windows(start, end) VALUES(?1, NULL)", [String(t)])
+    }
+
+    /// Tracking stopped: photos after this are not.
+    func closeMediaWindow(at t: Int64) throws {
+        try run("UPDATE media_windows SET end = MAX(start, ?1) WHERE end IS NULL", [String(t)])
+    }
+
+    /// Windows that end after `since` (or are still open), oldest first.
+    func mediaWindows(since: Int64) -> [(start: Int64, end: Int64?)] {
+        guard let st = try? prepare("SELECT start, end FROM media_windows WHERE end IS NULL OR end >= ?1 ORDER BY start") else { return [] }
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_int64(st, 1, since)
+        var out: [(start: Int64, end: Int64?)] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            let end = sqlite3_column_type(st, 1) == SQLITE_NULL ? nil : sqlite3_column_int64(st, 1)
+            out.append((sqlite3_column_int64(st, 0), end))
+        }
+        return out
+    }
+
+    func pruneMediaWindows(before: Int64) {
+        try? run("DELETE FROM media_windows WHERE end IS NOT NULL AND end < ?1", [String(before)])
     }
 
     // MARK: - SQLite plumbing

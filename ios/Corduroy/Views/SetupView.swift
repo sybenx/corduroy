@@ -4,6 +4,7 @@ import SwiftUI
 struct SetupView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController
+    @ObservedObject var media: MediaService
     @State private var busy = false
 
     var body: some View {
@@ -16,11 +17,13 @@ struct SetupView: View {
             row("location.fill", "Location: Always", "Records your runs with your phone in your pocket.")
             row("figure.walk", "Motion", "Pauses when you stop and picks up when you move.")
             row("bell.fill", "Notifications", "Tells you when tracking ends.")
+            row("photo.on.rectangle", "Photos: Allow Full Access", "Photos and videos you take while tracking show up on the map.")
             Spacer()
             Button {
                 busy = true
                 Task {
                     await tracker.ensurePermissions()
+                    await media.requestAccess()
                     busy = false
                     model.setupDone = true
                 }

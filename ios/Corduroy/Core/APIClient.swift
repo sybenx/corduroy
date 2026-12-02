@@ -117,6 +117,73 @@ struct APIClient {
         return try decode(BatchResult.self, data)
     }
 
+    // MARK: - Media
+
+    func createMedia(_ body: MediaCreate) async throws -> MediaUpload {
+        let r = request("api/media", method: "POST", json: try APIClient.encoder().encode(body), timeout: 30)
+        return try await decode(MediaUpload.self, send(r))
+    }
+
+    /// What `PATCH /api/media/{id}/{variant}` said about one chunk.
+    enum ChunkResult: Equatable {
+        /// Stored; the server now holds `offset` bytes.
+        case stored(offset: Int64, upload: MediaUpload?)
+        /// 409: the server holds a different number of bytes; go on from there.
+        case offsetMismatch(Int64)
+        /// 422 checksum_mismatch: the server threw the variant away; start again from 0.
+        case checksumMismatch
+        /// 404: the item or this variant is not declared (or was cleared): register again.
+        case notDeclared
+        /// 413: the chunk is too big for the server.
+        case tooLarge
+    }
+
+    func mediaChunkRequest(id: String, variant: MediaVariant, offset: Int64, allowCell: Bool) -> URLRequest {
+        var r = request("api/media/\(id)/\(variant.rawValue)", method: "PATCH", timeout: 120)
+        r.setValue(String(offset), forHTTPHeaderField: "Upload-Offset")
+        r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        r.allowsCellularAccess = allowCell
+        r.allowsExpensiveNetworkAccess = allowCell
+        return r
+    }
+
+    func uploadChunk(id: String, variant: MediaVariant, offset: Int64, data: Data, allowCell: Bool) async throws -> ChunkResult {
+        let r = mediaChunkRequest(id: id, variant: variant, offset: offset, allowCell: allowCell)
+        let body: Data
+        let response: URLResponse
+        do {
+            (body, response) = try await session.upload(for: r, from: data)
+        } catch {
+            throw Failure.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else { throw Failure.network("no HTTP response") }
+        return try APIClient.chunkResult(http, body, variant: variant)
+    }
+
+    /// Reads a chunk answer (also used for the background session's answers).
+    static func chunkResult(_ http: HTTPURLResponse, _ body: Data, variant: MediaVariant) throws -> ChunkResult {
+        let header = http.value(forHTTPHeaderField: "Upload-Offset").flatMap { Int64($0) }
+        switch http.statusCode {
+        case 200...299:
+            let upload = try? JSONDecoder().decode(MediaUpload.self, from: body)
+            let status = variant == .preview ? upload?.preview : upload?.original
+            guard let offset = header ?? status?.offset else { throw Failure.badBody("no Upload-Offset") }
+            return .stored(offset: offset, upload: upload)
+        case 409:
+            guard let header else { throw Failure.badBody("409 without Upload-Offset") }
+            return .offsetMismatch(header)
+        case 404:
+            return .notDeclared
+        case 413:
+            return .tooLarge
+        default:
+            let err = try? JSONDecoder().decode(APIErrorBody.self, from: body)
+            if http.statusCode == 422, err?.error == "checksum_mismatch" { return .checksumMismatch }
+            try check(http, body)
+            throw Failure.http(status: http.statusCode, code: err?.error, retryAfter: nil)
+        }
+    }
+
     // MARK: - Plumbing
 
     func send(_ r: URLRequest) async throws -> Data {
