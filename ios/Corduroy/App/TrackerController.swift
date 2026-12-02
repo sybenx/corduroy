@@ -39,6 +39,9 @@ final class TrackerController: NSObject, ObservableObject {
     private let activity = CMMotionActivityManager()
     private let jumps = JumpWatcher()
 
+    private var lastSpeed: Double?
+    private var lastSpeedAt: Int64?
+
     /// Tracking began (true) or ended (false), with the moment it did. Photos follow it.
     var onTrackingChanged: ((_ tracking: Bool, _ at: Int64) -> Void)?
     /// Once a minute or so while tracking.
@@ -389,7 +392,8 @@ final class TrackerController: NSObject, ObservableObject {
                 log.add("state", "\(from.rawValue) -> \(to.rawValue): \(Texts.noteLog(note))")
                 transitionHappened(from: from, to: to)
             case .lowPowerChanged(let on):
-                log.add("battery", on ? "saving battery: one fix every \(machine.effectiveIntervalMs / 1000) s" : "back to full rate")
+                log.add("battery", on ? "saving battery: one fix every \(machine.effectiveIntervalMs / 1000) s; jump detection stays on"
+                                      : "back to full rate")
             case .log(let s):
                 log.add("tracker", s)
             }
@@ -558,20 +562,29 @@ final class TrackerController: NSObject, ObservableObject {
         if tracking { startMotion() } else { stopMotion() }
         if machine.state == .riding || collectingStartFix { startBarometer() } else { stopBarometer() }
 
-        // Jumps only while Riding, and not while saving battery.
-        if machine.state == .riding, !machine.s.lowPower, let minAir = machine.config?.tunables.jumpMinAirtimeMs,
-           jumps.available {
-            if !jumps.running { log.add("motion", "jump detection on (at least \(minAir) ms in the air)") }
-            jumps.start(minAirtimeMs: minAir)
+        // Jumps while Riding, also while saving battery (contract 0.3.3); each one must come while moving.
+        if machine.state == .riding, let settings = machine.config?.tunables.jumpSettings, jumps.available {
+            if !jumps.running {
+                log.add("motion", "jump detection on (\(settings.minAirtimeMs) to \(settings.maxAirtimeMs) ms under \(settings.freefallG) g)"
+                        + (machine.s.lowPower ? ", also while saving battery" : ""))
+            }
+            jumps.start(settings)
         } else if jumps.running {
             jumps.stop()
             log.add("motion", "jump detection off")
         }
     }
 
-    /// A jump while Riding: a contract `jump` event (`t` is takeoff). Goes up with the state events.
+    /// A jump while Riding and moving: a contract `jump` event (`t` is takeoff). Goes up with the
+    /// state events.
     private func jumped(_ j: JumpDetector.Jump) {
-        guard machine.state == .riding else { return }
+        guard machine.state == .riding, let t = machine.config?.tunables else { return }
+        let now = nowMs()
+        guard JumpDetector.whileMoving(speed: lastSpeed, speedAt: lastSpeedAt, now: now, moveSpeed: t.moveSpeed,
+                                       fixIntervalMs: machine.effectiveIntervalMs) else {
+            log.add("jump", String(format: "%.2f s free fall while not moving: not a jump", Double(j.airtimeMs) / 1000))
+            return
+        }
         uploader.queue(event: EventIn(id: UUID().uuidString.lowercased(), t: j.takeoff, type: "jump", airtimeMs: j.airtimeMs))
         log.add("jump", String(format: "%.2f s in the air", Double(j.airtimeMs) / 1000))
     }
@@ -718,6 +731,11 @@ final class TrackerController: NSObject, ObservableObject {
             guard let f = makeFix(l) else { continue }
             lastFixAt = l.timestamp
             lastFixAccuracy = l.horizontalAccuracy
+            if let v = f.spd, f.spdAcc.map({ $0 <= max(v, 0.5) / 2 }) ?? true {
+                // For jumps: only while moving (a phone dropped in the lift line is not a jump).
+                lastSpeed = v
+                lastSpeedAt = f.t
+            }
             if collectingStartFix { considerStartFix(f, now: now) }
             machine.fix(f, now: now)
         }

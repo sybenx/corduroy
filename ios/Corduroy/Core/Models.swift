@@ -1,6 +1,6 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.3.2). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.3.4). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
 /// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
@@ -66,7 +66,7 @@ struct Point: Codable, Equatable {
     var acc: Double?
 }
 
-/// Contract `Tunables`. The 13 contract fields are required. The optional ones (0.3.0) use the
+/// Contract `Tunables`. The 13 contract fields are required. The optional ones (0.3.0, 0.3.3) use the
 /// contract's defaults when the server leaves them out: the app reads them when sent and falls back to the
 /// documented defaults in `TunableDefaults` otherwise, so the server can retune them without a reinstall.
 struct Tunables: Codable, Equatable {
@@ -94,6 +94,10 @@ struct Tunables: Codable, Equatable {
     var gpsWindowS: Int?
     var startFixTimeoutS: Int?
     var watchdogS: Int?
+    // Optional in the contract (0.3.3): the jump detector's thresholds.
+    var jumpFreefallG: Double?
+    var jumpContactG: Double?
+    var jumpMaxAirtimeMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case fixIntervalMs = "fix_interval_ms"
@@ -118,10 +122,13 @@ struct Tunables: Codable, Equatable {
         case gpsWindowS = "gps_window_s"
         case startFixTimeoutS = "start_fix_timeout_s"
         case watchdogS = "watchdog_s"
+        case jumpFreefallG = "jump_freefall_g"
+        case jumpContactG = "jump_contact_g"
+        case jumpMaxAirtimeMs = "jump_max_airtime_ms"
     }
 }
 
-/// The contract's defaults for the optional tunables (0.3.2). Used only while the server leaves them out.
+/// The contract's defaults for the optional tunables (0.3.3). Used only while the server leaves them out.
 enum TunableDefaults {
     static let moveRadiusM = 30.0
     static let moveSpeedMps = 1.5
@@ -132,6 +139,9 @@ enum TunableDefaults {
     static let gpsWindowS = 30
     static let startFixTimeoutS = 20
     static let watchdogS = 600
+    static let jumpFreefallG = 0.35
+    static let jumpContactG = 0.6
+    static let jumpMaxAirtimeMs = 4000
 }
 
 extension Tunables {
@@ -144,6 +154,16 @@ extension Tunables {
     var gpsWindow: Int { max(1, gpsWindowS ?? TunableDefaults.gpsWindowS) }
     var startFixTimeout: Int { max(1, startFixTimeoutS ?? TunableDefaults.startFixTimeoutS) }
     var watchdog: Int { max(60, watchdogS ?? TunableDefaults.watchdogS) }
+
+    /// What the jump detector needs, from the server where it says so.
+    var jumpSettings: JumpDetector.Settings {
+        let freefall = jumpFreefallG ?? TunableDefaults.jumpFreefallG
+        return JumpDetector.Settings(
+            minAirtimeMs: max(1, jumpMinAirtimeMs),
+            freefallG: freefall,
+            contactG: max(freefall, jumpContactG ?? TunableDefaults.jumpContactG),
+            maxAirtimeMs: max(max(1, jumpMinAirtimeMs), jumpMaxAirtimeMs ?? TunableDefaults.jumpMaxAirtimeMs))
+    }
 }
 
 struct ResortSummary: Codable, Equatable {

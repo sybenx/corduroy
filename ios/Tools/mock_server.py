@@ -51,7 +51,7 @@ TUNABLES = {
     "batch_max_points": 50, "max_chunk_bytes": 8388608,
     "move_radius_m": 30, "move_speed_mps": 1.5, "good_fix_accuracy_m": 20, "record_max_accuracy_m": 100,
     "paused_check_min_s": 5, "paused_check_max_s": 20, "gps_window_s": 10, "start_fix_timeout_s": 20,
-    "watchdog_s": 600,
+    "watchdog_s": 600, "jump_freefall_g": 0.35, "jump_contact_g": 0.6, "jump_max_airtime_ms": 4000,
 }
 FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
           "restart_blocked", "app_closed")

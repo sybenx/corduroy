@@ -107,6 +107,61 @@ final class JumpDetectorTests: XCTestCase {
         XCTAssertEqual(run(s), [])
     }
 
+    func testThresholdsComeFromTheServer() {
+        var s = Signal()
+        s.add(1_000, g: 1.0)
+        s.add(500, g: 0.3)  // a light, floaty stretch
+        s.add(1_000, g: 1.0)
+        XCTAssertEqual(run(s).count, 1, "under the default 0.35 g")
+        var strict = JumpDetector.Settings.defaults
+        strict.freefallG = 0.2
+        var d = JumpDetector(settings: strict)
+        XCTAssertEqual(s.samples.compactMap { d.add($0) }, [], "the server lowered jump_freefall_g")
+    }
+
+    func testContactThresholdAndLongestJumpFromTheServer() {
+        var s = Signal()
+        s.add(1_000, g: 1.0)
+        s.add(1_500, g: 0.05)
+        s.add(1_000, g: 0.9)  // a soft landing
+        s.add(500, g: 1.0)
+        XCTAssertEqual(run(s).count, 1)
+        var short = JumpDetector.Settings.defaults
+        short.maxAirtimeMs = 1_000
+        var d1 = JumpDetector(settings: short)
+        XCTAssertEqual(s.samples.compactMap { d1.add($0) }, [], "longer than jump_max_airtime_ms")
+        var firm = JumpDetector.Settings.defaults
+        firm.contactG = 1.2  // a 0.9 g landing no longer counts as contact
+        var d2 = JumpDetector(settings: firm)
+        XCTAssertEqual(s.samples.compactMap { d2.add($0) }, [], "never landed by jump_contact_g, so too long")
+    }
+
+    func testOnlyWhileMoving() {
+        let now: Int64 = 1_000_000
+        XCTAssertFalse(JumpDetector.whileMoving(speed: nil, speedAt: nil, now: now, moveSpeed: 1.5, fixIntervalMs: 1000))
+        XCTAssertTrue(JumpDetector.whileMoving(speed: 9, speedAt: now - 1_000, now: now, moveSpeed: 1.5, fixIntervalMs: 1000))
+        XCTAssertFalse(JumpDetector.whileMoving(speed: 0.4, speedAt: now - 1_000, now: now, moveSpeed: 1.5, fixIntervalMs: 1000),
+                       "standing in the lift line")
+        XCTAssertFalse(JumpDetector.whileMoving(speed: 9, speedAt: now - 20_000, now: now, moveSpeed: 1.5, fixIntervalMs: 1000),
+                       "the speed is too old to say")
+        XCTAssertTrue(JumpDetector.whileMoving(speed: 9, speedAt: now - 50_000, now: now, moveSpeed: 1.5, fixIntervalMs: 30_000),
+                      "saving battery: fixes are 30 s apart")
+    }
+
+    func testTunablesCarryTheJumpSettings() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(TestResort.tunables())) as? [String: Any])
+        var t = try JSONDecoder().decode(Tunables.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(t.jumpSettings, JumpDetector.Settings(minAirtimeMs: t.jumpMinAirtimeMs, freefallG: 0.35, contactG: 0.6, maxAirtimeMs: 4000),
+                       "contract defaults while the server leaves them out")
+        json["jump_freefall_g"] = 0.3
+        json["jump_contact_g"] = 0.2  // nonsense: contact below free fall
+        json["jump_max_airtime_ms"] = 2500
+        t = try JSONDecoder().decode(Tunables.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(t.jumpSettings.freefallG, 0.3)
+        XCTAssertEqual(t.jumpSettings.contactG, 0.3, "never below the free-fall threshold")
+        XCTAssertEqual(t.jumpSettings.maxAirtimeMs, 2500)
+    }
+
     func testAGapInSamplesStartsOver() {
         var s = Signal()
         s.add(1_000, g: 1.0)

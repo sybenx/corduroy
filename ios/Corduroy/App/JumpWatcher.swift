@@ -7,10 +7,10 @@ final class JumpWatcher: @unchecked Sendable {
     private let motion = CMMotionManager()
     private let queue: OperationQueue
     /// Touched only on `queue`.
-    private var detector = JumpDetector(minAirtimeMs: 250)
+    private var detector = JumpDetector(settings: .defaults)
     /// Main thread only.
     private(set) var running = false
-    private var minAirtimeMs = 0
+    private var settings = JumpDetector.Settings.defaults
 
     /// Called on the main thread with each jump.
     var onJump: ((JumpDetector.Jump) -> Void)?
@@ -25,18 +25,18 @@ final class JumpWatcher: @unchecked Sendable {
     var available: Bool { motion.isAccelerometerAvailable }
 
     /// Starts (or retunes) detection. Main thread.
-    func start(minAirtimeMs: Int) {
+    func start(_ settings: JumpDetector.Settings) {
         guard motion.isAccelerometerAvailable else { return }
         if running {
-            if minAirtimeMs != self.minAirtimeMs {
-                self.minAirtimeMs = minAirtimeMs
-                queue.addOperation { [self] in detector.minAirtimeMs = max(1, minAirtimeMs) }
+            if settings != self.settings {
+                self.settings = settings
+                queue.addOperation { [self] in detector.settings = settings }
             }
             return
         }
         running = true
-        self.minAirtimeMs = minAirtimeMs
-        queue.addOperation { [self] in detector = JumpDetector(minAirtimeMs: minAirtimeMs) }
+        self.settings = settings
+        queue.addOperation { [self] in detector = JumpDetector(settings: settings) }
         motion.accelerometerUpdateInterval = 1.0 / 50
         motion.startAccelerometerUpdates(to: queue) { [weak self] data, _ in
             guard let self, let data else { return }

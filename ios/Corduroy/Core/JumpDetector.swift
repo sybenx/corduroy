@@ -5,9 +5,23 @@ import Foundation
 /// Fed at about 50 Hz while Riding. Samples never leave the phone; only the jump does (contract
 /// `jump` event: `t` is takeoff, `airtime_ms` the time in the air).
 ///
-/// Only `jump_min_airtime_ms` comes from the server. The thresholds below are starting values for
-/// the test day (see CONTRACT-REQUESTS.md).
+/// All thresholds come from the server (`jump_min_airtime_ms`, and since contract 0.3.3
+/// `jump_freefall_g`, `jump_contact_g`, `jump_max_airtime_ms`), so the test day can retune them.
+/// Jumps only count while Riding and moving at least `move_speed_mps` (see `whileMoving`).
 struct JumpDetector {
+    struct Settings: Equatable {
+        var minAirtimeMs: Int
+        /// Below this (smoothed) the phone is in free fall.
+        var freefallG: Double
+        /// Back above this for `blipMs` means the rider is on the snow again.
+        var contactG: Double
+        /// Longer than this is not a jump (a dropped phone, a sensor glitch).
+        var maxAirtimeMs: Int
+
+        static let defaults = Settings(minAirtimeMs: 250, freefallG: TunableDefaults.jumpFreefallG,
+                                       contactG: TunableDefaults.jumpContactG, maxAirtimeMs: TunableDefaults.jumpMaxAirtimeMs)
+    }
+
     struct Sample: Equatable {
         /// UTC milliseconds.
         var t: Int64
@@ -20,19 +34,20 @@ struct JumpDetector {
         var airtimeMs: Int
     }
 
-    /// Below this (smoothed) the phone is in free fall.
-    static let freeFallG = 0.35
-    /// Back above this means the rider is on the snow again.
-    static let contactG = 0.6
     /// Spikes above `contactG` shorter than this inside one flight (a knee knocking the pocket)
-    /// don't end it.
+    /// don't end it. The contract fixes it at 60 ms.
     static let blipMs: Int64 = 60
-    /// Longer than this is not a jump (a dropped phone, a sensor glitch).
-    static let maxAirtimeMs = 4000
     /// Samples further apart than this mean updates stopped for a while: start over.
     static let maxGapMs: Int64 = 250
+    /// The speed that says "moving" must come from a fix at most this old (longer when fixes are
+    /// spaced out to save battery).
+    static let speedFreshMs: Int64 = 15_000
 
-    var minAirtimeMs: Int
+    var settings: Settings
+    var minAirtimeMs: Int {
+        get { settings.minAirtimeMs }
+        set { settings.minAirtimeMs = max(1, newValue) }
+    }
 
     private var recent: [Double] = []
     private var lastT: Int64?
@@ -41,8 +56,22 @@ struct JumpDetector {
     /// After a flight that was too long, wait for solid contact before looking again.
     private var needContact = false
 
+    init(settings: Settings) {
+        self.settings = settings
+    }
+
     init(minAirtimeMs: Int) {
-        self.minAirtimeMs = max(1, minAirtimeMs)
+        var s = Settings.defaults
+        s.minAirtimeMs = max(1, minAirtimeMs)
+        settings = s
+    }
+
+    /// Contract 0.3.3: a jump counts only while moving at least `move_speed_mps`, judged by the
+    /// latest fix's speed, which must be recent (`fixIntervalMs`: the current spacing of fixes).
+    static func whileMoving(speed: Double?, speedAt: Int64?, now: Int64, moveSpeed: Double, fixIntervalMs: Int64) -> Bool {
+        guard let speed, let speedAt, speed >= 0 else { return false }
+        let fresh = max(speedFreshMs, 2 * fixIntervalMs)
+        return now - speedAt <= fresh && speed >= moveSpeed
     }
 
     mutating func reset() {
@@ -66,8 +95,8 @@ struct JumpDetector {
         let g = recent.reduce(0, +) / Double(recent.count)
 
         guard let start = takeoff else {
-            if g >= JumpDetector.contactG { needContact = false }
-            if !needContact && recent.count == 3 && g < JumpDetector.freeFallG {
+            if g >= settings.contactG { needContact = false }
+            if !needContact && recent.count == 3 && g < settings.freefallG {
                 // The average lags by about a sample: the takeoff was one sample earlier.
                 takeoff = previous ?? s.t
                 aboveSince = nil
@@ -75,14 +104,14 @@ struct JumpDetector {
             return nil
         }
 
-        if s.t - start > Int64(JumpDetector.maxAirtimeMs) + JumpDetector.blipMs {
+        if s.t - start > Int64(settings.maxAirtimeMs) + JumpDetector.blipMs {
             // Far too long in "free fall" to be a jump.
             takeoff = nil
             aboveSince = nil
             needContact = true
             return nil
         }
-        if g < JumpDetector.contactG {
+        if g < settings.contactG {
             aboveSince = nil
             return nil
         }
@@ -93,7 +122,7 @@ struct JumpDetector {
         takeoff = nil
         aboveSince = nil
         let airtime = Int(since - start)
-        guard airtime >= minAirtimeMs, airtime <= JumpDetector.maxAirtimeMs else { return nil }
+        guard airtime >= settings.minAirtimeMs, airtime <= settings.maxAirtimeMs else { return nil }
         return Jump(takeoff: start, airtimeMs: airtime)
     }
 }
