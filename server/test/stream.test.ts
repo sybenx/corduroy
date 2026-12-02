@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_PALETTE } from '../src/store.js';
+import { IN, join, ndjson, setup, track, type T } from './helpers.js';
+
+let t: T;
+let base: string;
+beforeEach(async () => {
+  t = await setup({ keepaliveMs: 150, processDebounceMs: 50, processMaxWaitMs: 200 });
+  await t.app.listen({ port: 0, host: '127.0.0.1' });
+  const addr = t.app.server.address() as { port: number };
+  base = `http://127.0.0.1:${addr.port}`;
+});
+afterEach(async () => { await t.close(); });
+
+/** Reads SSE frames until `until` matches or the time runs out. */
+async function readStream(url: string, until: (frames: string[]) => boolean, act?: () => Promise<void>, ms = 3000): Promise<string[]> {
+  const ctrl = new AbortController();
+  const res = await fetch(url, { signal: ctrl.signal });
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-type')).toContain('text/event-stream');
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  const frames: string[] = [];
+  let buf = '';
+  const deadline = Date.now() + ms;
+  let acted = false;
+  try {
+    while (Date.now() < deadline) {
+      const { value, done } = await Promise.race([
+        reader.read(),
+        new Promise<{ value: undefined; done: true }>((r) => setTimeout(() => r({ value: undefined, done: true }), deadline - Date.now())),
+      ]);
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        frames.push(buf.slice(0, i));
+        buf = buf.slice(i + 2);
+      }
+      if (!acted && frames.length && act) { acted = true; await act(); }
+      if (until(frames)) break;
+    }
+  } finally {
+    ctrl.abort();
+  }
+  return frames;
+}
+
+const data = (frame: string) => JSON.parse(frame.split('\n').find((l) => l.startsWith('data: '))!.slice(6));
+const eventName = (frame: string) => frame.split('\n').find((l) => l.startsWith('event: '))?.slice(7);
+
+describe('stream', () => {
+  it('sends a snapshot, keepalives, pings, events, riders and day updates', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 77, state: 'paused' } });
+    const frames = await readStream(`${base}/api/stream`, (f) => f.some((x) => eventName(x) === 'day_updated') && f.some((x) => x === ': keepalive') && f.some((x) => eventName(x) === 'rider'), async () => {
+      await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 76, state: 'riding', fix: { t: Date.now() - 500, lat: IN.lat, lon: IN.lon } } });
+      await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [{ id: randomUUID(), t: Date.now() - 100, type: 'jump', airtime_ms: 700 }] } });
+      await join(t, 'Bob', DEFAULT_PALETTE[1]);
+      await t.app.inject({
+        method: 'POST', url: '/api/points/batch', payload: ndjson(track(5)),
+        headers: { ...a.auth, 'content-encoding': 'gzip', 'content-type': 'application/x-ndjson', 'x-batch-id': randomUUID() },
+      });
+    });
+    expect(eventName(frames[0])).toBe('snapshot');
+    const snap = data(frames[0]);
+    expect(snap.type).toBe('snapshot');
+    expect(snap.trip.id).toBe(t.trip.id);
+    expect(snap.riders.map((r: { name: string }) => r.name)).toEqual(['Ann']);
+    expect(snap.last_seen).toEqual([expect.objectContaining({ rider_id: a.rider.id, state: 'paused', batt: 77, stale: false })]);
+    const ping = frames.find((f) => eventName(f) === 'ping');
+    expect(data(ping!).ping).toMatchObject({ rider_id: a.rider.id, state: 'riding', batt: 76, fix: { lat: IN.lat } });
+    const ev = frames.find((f) => eventName(f) === 'event');
+    expect(data(ev!).event).toMatchObject({ type: 'jump', airtime_ms: 700, rider_id: a.rider.id });
+    expect(data(frames.find((f) => eventName(f) === 'rider')!).rider.name).toBe('Bob');
+    expect(data(frames.find((f) => eventName(f) === 'day_updated')!)).toMatchObject({ type: 'day_updated', trip_id: t.trip.id, date: t.today, rider_id: a.rider.id });
+    expect(frames).toContain(': keepalive');
+  });
+
+  it('runs track processing after the debounce and says so', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 70, state: 'riding', fix: { t: Date.now() - 500, lat: IN.lat, lon: IN.lon } } });
+    const frames = await readStream(`${base}/api/stream`, (f) => f.some((x) => eventName(x) === 'day_updated'));
+    expect(frames.some((x) => eventName(x) === 'day_updated')).toBe(true);
+    const stats = t.ctx.db.prepare('SELECT processed_until FROM day_stats WHERE rider_id = ?').get(a.rider.id) as { processed_until: number };
+    expect(stats.processed_until).toBeGreaterThan(0);
+  });
+
+  it('404s for an unknown group and sends an empty snapshot without a current trip', async () => {
+    expect((await fetch(`${base}/api/stream?group=${randomUUID()}`)).status).toBe(404);
+    t.ctx.db.prepare('DELETE FROM trips').run();
+    const frames = await readStream(`${base}/api/stream`, (f) => f.length > 0);
+    const snap = data(frames[0]);
+    expect(snap.trip).toBeUndefined();
+    expect(snap.last_seen).toEqual([]);
+  });
+});
+
+describe('processing catch-up', () => {
+  it('queues days whose points are newer than their processing', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await t.app.inject({
+      method: 'POST', url: '/api/points/batch', payload: ndjson(track(5)),
+      headers: { ...a.auth, 'content-encoding': 'gzip', 'x-batch-id': randomUUID() },
+    });
+    t.ctx.processor.flush();
+    expect(t.ctx.processor.catchUp()).toBe(0);
+    await t.app.inject({
+      method: 'POST', url: '/api/points/batch', payload: ndjson(track(3, Date.now() - 1000)),
+      headers: { ...a.auth, 'content-encoding': 'gzip', 'x-batch-id': randomUUID() },
+    });
+    expect(t.ctx.processor.catchUp()).toBe(1);
+    t.ctx.processor.flush();
+    expect(t.ctx.processor.catchUp()).toBe(0);
+  });
+});

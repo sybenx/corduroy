@@ -95,6 +95,10 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
   }, cfg.staleCheckMs);
   staleTimer.unref();
 
+  // End open streams first so closing never waits on them.
+  app.addHook('preClose', async () => {
+    hub.close();
+  });
   app.addHook('onClose', async () => {
     clearInterval(staleTimer);
     ctx.processor.close();
