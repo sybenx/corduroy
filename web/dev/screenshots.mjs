@@ -48,8 +48,9 @@ const DESKTOP = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }
 const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${what}`); if (!cond) process.exitCode = 1; };
 
 /** Open a page, run fn(page, shot), close the context. */
-async function session(name, ctxOpts, path, fn, { map = true } = {}) {
+async function session(name, ctxOpts, path, fn, { map = true, setup } = {}) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: 'en-US', timezoneId: 'America/Denver' });
+  if (setup) await setup(ctx);
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -208,6 +209,33 @@ try {
   if (want('welcome')) {
     await session('phone', PHONE, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
     await session('desktop', DESKTOP, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
+  }
+
+  if (want('retry')) {
+    // Review fix 1: every first-load request fails once; the map still fills in.
+    const failOnce = (ctx, glob, test = () => true) => {
+      let n = 0;
+      return ctx.route(glob, (route) => (test(route.request().url()) && n++ === 0 ? route.abort('connectionreset') : route.continue()));
+    };
+    await session('phone', PHONE, '/', async (page) => {
+      const ready = await page.waitForFunction(() => {
+        const m = window.corduroyMap;
+        return document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge'
+          && m?.querySourceFeatures('runs').length > 0 && m?.querySourceFeatures('tracks').length > 0;
+      }, null, { timeout: 30_000, polling: 500 }).then(() => true, () => false);
+      ok(ready, 'first-load failures (trips, package, boundary, day, stream) retry until the map is full');
+      const topUp = await page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}\?since=/.test(r.url()), { timeout: 20_000 }).catch(() => null);
+      ok(!!topUp, 'top-ups run after a failed first day load');
+    }, {
+      map: false,
+      setup: async (ctx) => {
+        await failOnce(ctx, '**/api/trips');
+        await failOnce(ctx, '**/api/stream*');
+        await failOnce(ctx, '**/api/resorts/*/package');
+        await failOnce(ctx, '**/boundary.geojson*');
+        await failOnce(ctx, '**/api/trips/*/days/*', (u) => !u.includes('since='));
+      },
+    });
   }
 
   if (want('offline')) {

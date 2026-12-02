@@ -7,6 +7,7 @@ import { LiveStream } from './stream';
 import { changed, mergeTrack, serverNow, state, update, type ChatItem } from './store';
 import { refitIfUntouched, showResort } from './map/map';
 import { cachePackage } from './offline';
+import { keepTrying } from './retry';
 import { localDate, tripDays } from './time';
 
 export { localDate };
@@ -38,16 +39,16 @@ async function useTrip(trip: Trip) {
   update({ trip, phase: 'ready' });
   refreshDays();
   if (resortShown !== trip.resort.id) {
-    resortShown = trip.resort.id;
-    try {
-      const pkg = await api.pkg(trip.resort.id);
+    const id = trip.resort.id;
+    resortShown = id;
+    // Retried until it works: a failed first load must not leave a blank map.
+    void keepTrying(async () => {
+      const pkg = await api.pkg(id);
+      if (resortShown !== id) return;
       update({ pkg });
       await showResort(pkg);
       cachePackage(pkg);
-    } catch (e) {
-      console.warn('resort package', e);
-      resortShown = null;
-    }
+    }, { label: 'resort package', stillWanted: () => resortShown === id });
   }
   if (!same || !state.date) {
     // Today when it is a trip day, else the trip's last day so far.
@@ -127,8 +128,8 @@ export async function showDay(date: string) {
   }
   const run = async () => {
     try {
-      const d = await api.day(trip.id, date);
-      if (req !== dayReq) return;
+      const d = await keepTrying(() => api.day(trip.id, date), { label: 'day', stillWanted: () => req === dayReq });
+      if (!d || req !== dayReq) return;
       applyDay(d, true);
       refitIfUntouched();
       if (!isToday) {
@@ -148,6 +149,15 @@ export async function showDay(date: string) {
   return dayLoading;
 }
 
+/** Load the shown day again in full, keeping the replay time. */
+export async function reloadDay() {
+  const { trip, date } = state;
+  if (!trip || !date) return;
+  const req = dayReq;
+  const d = await keepTrying(() => api.day(trip.id, date), { label: 'day', stillWanted: () => req === dayReq });
+  if (d && req === dayReq) applyDay(d, true);
+}
+
 /** Back to the right-hand end of today. */
 export function goLive() {
   if (state.today && state.date !== state.today && state.days.includes(state.today)) void showDay(state.today);
@@ -165,10 +175,14 @@ function topUpSoon(delay = 1200) {
     if (dayLoading) await dayLoading;
     const { trip, date, cursor } = state;
     if (!trip || !date) return;
-    if (!cursor) return;
     toppingUp = true;
     const req = dayReq;
     try {
+      if (!cursor) {
+        // The day never loaded (or was dropped): load it whole.
+        await reloadDay();
+        return;
+      }
       const d = await api.day(trip.id, date, cursor);
       if (req === dayReq) applyDay(d, false);
     } catch (e) {
@@ -305,16 +319,15 @@ export async function startLive() {
 
   // The stream's snapshot names the current trip; the trip list covers the
   // time before it arrives and days with no current trip.
-  try {
-    const { trips } = await api.trips();
-    if (!state.trip) {
-      const t = pickTrip(trips);
-      if (t) await useTrip(t);
-      else if (!state.trip) update({ phase: 'no-trip' });
-    }
-  } catch (e) {
-    console.warn('trips', e);
-    if (!state.trip) update({ phase: 'error' });
+  const res = await keepTrying(() => api.trips(), {
+    label: 'trips',
+    stillWanted: () => !state.trip,
+    onFail: () => { if (!state.trip) update({ phase: 'error' }); },
+  });
+  if (res && !state.trip) {
+    const t = pickTrip(res.trips);
+    if (t) await useTrip(t);
+    else update({ phase: 'no-trip' });
   }
 
   // Roll over to the next day at local midnight; refresh "x min ago" labels.
