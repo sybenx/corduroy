@@ -1,0 +1,828 @@
+#!/usr/bin/env python3
+"""Fake Corduroy server for testing the Android app.
+
+It speaks the tracker side of schema/openapi.yaml (0.2.1), keeps everything in
+memory and uses only the Python 3 standard library.
+
+    python3 android/tools/fake_server.py [--config PATH] [--port N]
+
+The config is fake-config.json next to this file unless --config says
+otherwise. The server binds 0.0.0.0.
+
+    GET  /               test page: riders, last ping, WebView bridge check
+    GET  /debug/state    JSON for test assertions
+    POST /debug/reset    clear pings, points, events, batches and injected
+                         failures (riders and their tokens stay)
+    POST /debug/fail?path=/api/points/batch&count=2&status=503
+                         the next N requests to that path answer with that
+                         status (count=0 removes the rule)
+"""
+
+import argparse
+import gzip
+import html
+import json
+import math
+import os
+import re
+import secrets
+import signal
+import sys
+import threading
+import time
+import traceback
+import uuid
+from collections import Counter, deque
+from datetime import datetime, timedelta
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
+
+VERSION = "0.2.1"
+PACKAGE_VERSION = "test-1"
+MAX_BODY = 100 * 1024 * 1024  # the proxy limit from the project notes
+STATES = ("riding", "paused", "stopped")
+REASONS = ("boundary", "day_over", "user", "low_battery")
+PLATFORMS = ("android", "ios", "web")
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+COLOR_RE = re.compile(r"#[0-9a-f]{6}")
+HHMM_RE = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+ERROR_FOR_STATUS = {
+    401: "unauthorized", 403: "forbidden", 404: "not_found",
+    413: "too_large", 422: "invalid", 429: "rate_limited",
+}
+TUNABLE_KEYS = (
+    "fix_interval_ms", "pause_after_still_s", "outside_stop_s", "outside_min_accuracy_m",
+    "day_over_after_min", "live_interval_s", "stale_after_s", "battery_low_pct",
+    "battery_low_fix_interval_ms", "battery_stop_pct", "jump_min_airtime_ms",
+    "batch_max_points", "max_chunk_bytes",
+)
+
+S = None  # the State, built in main()
+LOG_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------- helpers
+
+def log(line):
+    with LOG_LOCK:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def is_int(v):
+    """JSON Schema integer: 5 and 5.0 pass, true and 5.5 do not."""
+    if isinstance(v, bool):
+        return False
+    return isinstance(v, int) or (isinstance(v, float) and math.isfinite(v) and v.is_integer())
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def is_time(v):
+    return is_int(v) and v >= 0
+
+
+def norm_uuid(v):
+    """Lowercase canonical UUID, or None."""
+    return v.lower() if isinstance(v, str) and UUID_RE.fullmatch(v) else None
+
+
+def no_constant(name):
+    raise ValueError(name)  # json.loads would otherwise accept NaN and Infinity
+
+
+def jr(obj, status=200, headers=None, indent=None):
+    """A JSON response: (status, content type, body bytes, extra headers)."""
+    body = json.dumps(obj, separators=None if indent else (",", ":"), indent=indent)
+    return status, "application/json", body.encode("utf-8"), headers or {}
+
+
+def no_content():
+    return 204, "", b"", {}
+
+
+class ApiError(Exception):
+    """Becomes an Error body. `note` goes to the log, `close` drops the connection."""
+
+    def __init__(self, status, code, message, details=None, headers=None, note="", close=False):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+        self.details, self.headers, self.note, self.close = details, headers or {}, note, close
+
+
+def invalid(details, message="body failed validation"):
+    return ApiError(422, "invalid", message, details)
+
+
+def error_response(e):
+    body = {"error": e.code, "message": e.message}
+    if e.details:
+        body["details"] = e.details
+    return jr(body, e.status, e.headers)
+
+
+def bearer_token(headers):
+    scheme, _, value = (headers.get("Authorization") or "").partition(" ")
+    return value.strip() or None if scheme.lower() == "bearer" else None
+
+
+# ---------------------------------------------------------------- config + state
+
+def load_config(path):
+    def need(ok, what):
+        if not ok:
+            raise ValueError(f"{what} is missing or wrong")
+
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        need(is_int(cfg["port"]) and 0 < cfg["port"] < 65536, "port")
+        need(isinstance(cfg["group_code"], str) and cfg["group_code"].strip(), "group_code")
+        need(isinstance(cfg["group_name"], str), "group_name")
+        need(isinstance(cfg["palette"], list) and cfg["palette"]
+             and all(isinstance(c, str) and COLOR_RE.fullmatch(c.lower()) for c in cfg["palette"]), "palette")
+        r = cfg["resort"]
+        need(isinstance(r["name"], str) and isinstance(r["lifts_close"], str)
+             and HHMM_RE.fullmatch(r["lifts_close"]) and is_num(r["buffer_m"]) and r["buffer_m"] >= 0, "resort")
+        ZoneInfo(r["timezone"])
+        need(is_int(cfg["trip"]["start_offset_days"]) and is_int(cfg["trip"]["end_offset_days"]), "trip")
+        need(cfg["boundary"]["type"] in ("Polygon", "MultiPolygon")
+             and isinstance(cfg["boundary"]["coordinates"], list), "boundary")
+        need(isinstance(cfg["tunables"], dict), "tunables")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        sys.exit(f"fake_server: bad config {path}: {type(e).__name__}: {e}")
+    missing = [k for k in TUNABLE_KEYS if k not in cfg["tunables"]]
+    if missing:
+        print(f"fake_server: warning: tunables lack {', '.join(missing)} (sent as they are)", file=sys.stderr)
+    return cfg
+
+
+class State:
+    """All server state. Handlers run under `lock`, so none of this needs its own."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.lock = threading.RLock()
+        self.tz = ZoneInfo(cfg["resort"]["timezone"])
+        today = datetime.now(self.tz).date()
+        self.trip_start = today + timedelta(days=int(cfg["trip"]["start_offset_days"]))
+        self.trip_end = today + timedelta(days=int(cfg["trip"]["end_offset_days"]))
+        # Ids derived from the config: the same for the whole run and across restarts.
+        def make_id(kind, name):
+            return str(uuid.uuid5(uuid.NAMESPACE_URL, f"corduroy-fake/{kind}/{name}"))
+        resort = cfg["resort"]
+        self.group_id = make_id("group", cfg["group_code"])
+        self.trip_id = make_id("trip", cfg["group_code"] + "/" + resort["name"])
+        self.resort = {
+            "id": make_id("resort", resort["name"]),
+            "name": resort["name"],
+            "timezone": resort["timezone"],
+            "lifts_close": resort["lifts_close"],
+            "buffer_m": resort["buffer_m"],
+            "package_version": PACKAGE_VERSION,
+        }
+        self.code_key = cfg["group_code"].strip().casefold()
+        self.palette = [c.lower() for c in cfg["palette"]]
+        self.riders = {}   # rider id -> Rider body, in join order
+        self.devices = {}  # device id -> {device_id, token, rider_id, platform, device_name}
+        self.tokens = {}   # token -> device
+        self.clear()
+
+    def clear(self):
+        """Everything /debug/reset drops. Riders, devices and tokens stay."""
+        self.pings = deque(maxlen=500)  # last 500 live pings, oldest first
+        self.ping_total = 0             # every ping accepted since the last reset
+        self.last_ping = {}             # rider id -> latest ping
+        self.points = {}                # (rider id, t) -> stored point
+        self.recent_points = deque(maxlen=20)
+        self.point_sources = Counter()  # "live" / "batch" -> stored points
+        self.rider_points = Counter()
+        self.events = {}                # (rider id, event id) -> Event
+        self.batches = {}               # (rider id, batch id) -> first result
+        self.batch_requests = 0         # every batch request, repeats included
+        self.batch_log = deque(maxlen=5)
+        self.failures = {}              # path -> {"count": n, "status": s}
+
+    def trip(self):
+        today = datetime.now(self.tz).date()
+        status = "upcoming" if today < self.trip_start else "past" if today > self.trip_end else "current"
+        return {
+            "id": self.trip_id, "group_id": self.group_id, "resort": self.resort,
+            "start_date": self.trip_start.isoformat(), "end_date": self.trip_end.isoformat(),
+            "status": status,
+        }
+
+    def group(self):
+        return {"id": self.group_id, "name": self.cfg["group_name"], "riders": list(self.riders.values())}
+
+    def store_point(self, rider_id, point, source):
+        """True when stored, False when this rider already has a point at that t."""
+        key = (rider_id, point["t"])
+        if key in self.points:
+            return False
+        rec = {"rider_id": rider_id, "source": source, **point}
+        self.points[key] = rec
+        self.recent_points.append(rec)
+        self.point_sources[source] += 1
+        self.rider_points[rider_id] += 1
+        return True
+
+
+class Req:
+    """What a route handler sees."""
+
+    def __init__(self, method, path, query, headers, body):
+        self.method, self.path, self.query, self.headers, self.body = method, path, query, headers, body
+        self.dev = None  # the calling device, for token routes and after a join
+        self.who = ""    # that rider's name, for the log
+        self.log = ""    # extra words for the log line
+
+    def set_dev(self, dev):
+        self.dev = dev
+        self.who = S.riders[dev["rider_id"]]["name"]
+
+    def q(self, name):
+        values = self.query.get(name)
+        return values[0] if values else None
+
+    def json_object(self):
+        try:
+            obj = json.loads(self.body.decode("utf-8"), parse_constant=no_constant)
+        except (ValueError, RecursionError):  # also covers UnicodeDecodeError
+            raise invalid({"body": "not valid JSON"}, "body is not valid JSON")
+        if not isinstance(obj, dict):
+            raise invalid({"body": "must be a JSON object"}, "body must be a JSON object")
+        return obj
+
+
+# ---------------------------------------------------------------- validation
+
+def parse_point(obj, prefix=""):
+    """Validate a Point. Returns (clean point or None, details)."""
+    if not isinstance(obj, dict):
+        return None, {(prefix.rstrip(".") or "point"): "must be an object"}
+    d = {}
+    if not is_time(obj.get("t")):
+        d[prefix + "t"] = "required integer >= 0, UTC milliseconds"
+    if not (is_num(obj.get("lat")) and -90 <= obj["lat"] <= 90):
+        d[prefix + "lat"] = "required number from -90 to 90"
+    if not (is_num(obj.get("lon")) and -180 <= obj["lon"] <= 180):
+        d[prefix + "lon"] = "required number from -180 to 180"
+    for key, ok, rule in (
+        ("alt", lambda v: True, "must be a number"),
+        ("p", lambda v: v > 0, "must be a number > 0"),
+        ("spd", lambda v: v >= 0, "must be a number >= 0"),
+        ("acc", lambda v: v >= 0, "must be a number >= 0"),
+    ):
+        if key in obj and not (is_num(obj[key]) and ok(obj[key])):
+            d[prefix + key] = rule + " (omit it when unknown)"
+    if d:
+        return None, d
+    point = {"t": int(obj["t"]), "lat": obj["lat"], "lon": obj["lon"]}
+    for key in ("alt", "p", "spd", "acc"):
+        if key in obj:
+            point[key] = obj[key]
+    return point, {}
+
+
+def parse_point_line(raw):
+    try:
+        obj = json.loads(raw.decode("utf-8"), parse_constant=no_constant)
+    except (ValueError, RecursionError):
+        return None
+    return parse_point(obj)[0]
+
+
+def parse_event(obj, rider_id):
+    """Validate an EventIn. Returns the stored Event, or None when it is invalid."""
+    if not isinstance(obj, dict):
+        return None
+    event_id = norm_uuid(obj.get("id"))
+    kind = obj.get("type")
+    if event_id is None or not is_time(obj.get("t")) or kind not in ("jump", "state"):
+        return None
+    ev = {"id": event_id, "rider_id": rider_id, "t": int(obj["t"]), "type": kind}
+    if kind == "jump":
+        if not (is_int(obj.get("airtime_ms")) and obj["airtime_ms"] >= 0):
+            return None
+        ev["airtime_ms"] = int(obj["airtime_ms"])
+    else:
+        if obj.get("state") not in STATES:
+            return None
+        ev["state"] = obj["state"]
+        if "reason" in obj:
+            if obj["reason"] not in REASONS:
+                return None
+            ev["reason"] = obj["reason"]
+        if "low_power" in obj:
+            if not isinstance(obj["low_power"], bool):
+                return None
+            ev["low_power"] = obj["low_power"]
+    return ev
+
+
+def check_code(code):
+    if not isinstance(code, str) or code.strip().casefold() != S.code_key:
+        raise ApiError(403, "bad_code", "wrong group code")
+
+
+# ---------------------------------------------------------------- handlers
+
+def h_health(req):
+    return jr({"ok": True, "version": VERSION})
+
+
+def h_group_riders(req):
+    check_code(req.q("code"))
+    holder = {r["color"]: r["id"] for r in S.riders.values()}
+    return jr({
+        "group": S.group(),
+        "palette": [{"color": c, "taken_by": holder.get(c)} for c in S.palette],
+    })
+
+
+def join_response(dev):
+    return jr({
+        "token": dev["token"],
+        "rider": S.riders[dev["rider_id"]],
+        "device_id": dev["device_id"],
+        "group": S.group(),
+    })
+
+
+def h_join(req):
+    b = req.json_object()
+    if not isinstance(b.get("code"), str):
+        raise invalid({"code": "required string"})
+    check_code(b["code"])
+    d = {}
+    platform = b.get("platform")
+    if platform not in PLATFORMS:
+        d["platform"] = "required: android, ios or web"
+    device_id = norm_uuid(b.get("device_id"))
+    if device_id is None:
+        d["device_id"] = "required UUID"
+    device_name = b.get("device_name")
+    if "device_name" in b and not (isinstance(device_name, str) and len(device_name) <= 64):
+        d["device_name"] = "must be a string of at most 64 characters"
+    existing = "rider_id" in b
+    name = color = rider_id = None
+    if existing:
+        rider_id = norm_uuid(b["rider_id"])
+        if "name" in b or "color" in b:
+            d["rider_id"] = "send rider_id alone, or name and color, not both"
+        elif rider_id is None:
+            d["rider_id"] = "must be a UUID"
+    else:
+        name, color = b.get("name"), b.get("color")
+        if not (isinstance(name, str) and 1 <= len(name.strip()) <= 32):
+            d["name"] = "required string, 1 to 32 characters (or send rider_id)"
+        if not (isinstance(color, str) and COLOR_RE.fullmatch(color)):
+            d["color"] = "required lowercase hex color like #e6194b (or send rider_id)"
+        elif color not in S.palette:
+            d["color"] = "not one of the group's palette colors"
+    if d:
+        raise invalid(d)
+
+    dev = S.devices.get(device_id)
+    if dev:  # a retry from the same device: same rider, same token
+        req.set_dev(dev)
+        req.log = "same device again"
+        return join_response(dev)
+
+    if existing:
+        if rider_id not in S.riders:
+            raise invalid({"rider_id": "no such rider"})
+        rider = S.riders[rider_id]
+        req.log = "new device for existing rider"
+    else:
+        name = name.strip()
+        if any(r["name"].casefold() == name.casefold() for r in S.riders.values()):
+            raise ApiError(409, "name_taken", "another rider already has that name")
+        if any(r["color"] == color for r in S.riders.values()):
+            raise ApiError(409, "color_taken", "another rider already has that color")
+        rider = {"id": str(uuid.uuid4()), "name": name, "color": color, "avatar_url": None, "media_public": False}
+        S.riders[rider["id"]] = rider
+        req.log = "new rider"
+    dev = {
+        "device_id": device_id, "token": secrets.token_urlsafe(32), "rider_id": rider["id"],
+        "platform": platform, "device_name": device_name,
+    }
+    S.devices[device_id] = dev
+    S.tokens[dev["token"]] = dev
+    req.set_dev(dev)
+    return join_response(dev)
+
+
+def h_me(req):
+    return jr({
+        "rider": S.riders[req.dev["rider_id"]],
+        "device_id": req.dev["device_id"],
+        "platform": req.dev["platform"],
+        "group": S.group(),
+    })
+
+
+def h_config(req):
+    out = {"rider_id": req.dev["rider_id"], "server_time": now_ms()}
+    trip = S.trip()
+    if trip["status"] != "past":  # contract: no current or upcoming trip means no trip and no boundary
+        out["trip"] = trip
+        out["boundary"] = S.cfg["boundary"]
+    out["tunables"] = S.cfg["tunables"]
+    return jr(out)
+
+
+def h_live(req):
+    b = req.json_object()
+    req.log = f"state={str(b.get('state'))[:12]} fix={'yes' if 'fix' in b else 'no'}"
+    d = {}
+    if not is_time(b.get("t")):
+        d["t"] = "required integer >= 0, UTC milliseconds"
+    if not (is_int(b.get("batt")) and 0 <= b["batt"] <= 100):
+        d["batt"] = "required integer from 0 to 100"
+    state = b.get("state")
+    if state not in STATES:
+        d["state"] = "required: riding, paused or stopped"
+    if "reason" in b:
+        if state != "stopped":
+            d["reason"] = "only allowed when state is stopped"
+        elif b["reason"] not in REASONS:
+            d["reason"] = "must be boundary, day_over, user or low_battery"
+    if "low_power" in b and not isinstance(b["low_power"], bool):
+        d["low_power"] = "must be a boolean"
+    fix = None
+    if "fix" in b:
+        fix, fix_problems = parse_point(b["fix"], "fix.")
+        d.update(fix_problems)
+    elif state == "riding":
+        d["fix"] = "required while state is riding"
+    if d:
+        raise invalid(d)
+    rider_id = req.dev["rider_id"]
+    ping = {"rider_id": rider_id, "received_at": now_ms(), "t": int(b["t"]), "batt": int(b["batt"]), "state": state}
+    for key in ("reason", "low_power"):
+        if key in b:
+            ping[key] = b[key]
+    if fix:
+        ping["fix"] = fix
+        S.store_point(rider_id, fix, "live")  # a later batch repeating it counts as a duplicate
+    S.pings.append(ping)
+    S.ping_total += 1
+    S.last_ping[rider_id] = ping
+    return no_content()
+
+
+def h_batch(req):
+    batch_id = norm_uuid(req.headers.get("X-Batch-Id"))
+    if batch_id is None:
+        raise invalid({"X-Batch-Id": "required UUID header"})
+    if (req.headers.get("Content-Encoding") or "").strip().lower() != "gzip":
+        raise invalid({"Content-Encoding": "must be gzip"})
+    try:
+        if not req.body:
+            raise ValueError("empty body")
+        text = gzip.decompress(req.body)
+    except Exception:
+        raise invalid({"body": "not a gzip stream"}, "body is not gzip")
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    rider_id = req.dev["rider_id"]
+    result = {"accepted": 0, "duplicates": 0, "dropped": 0, "rejected": 0}
+    key = (rider_id, batch_id)
+    repeat = key in S.batches
+    if repeat:  # same X-Batch-Id again: store nothing, every line is a duplicate
+        result["duplicates"] = len(lines)
+    else:
+        for ln in lines:
+            point = parse_point_line(ln)
+            if point is None:
+                result["rejected"] += 1
+            elif S.store_point(rider_id, point, "batch"):
+                result["accepted"] += 1
+            else:
+                result["duplicates"] += 1
+        S.batches[key] = dict(result)
+    S.batch_requests += 1
+    S.batch_log.append({
+        "batch_id": batch_id, "rider_id": rider_id, "received_at": now_ms(),
+        "repeat": repeat, "lines": len(lines), **result,
+    })
+    req.log = (f"lines={len(lines)} accepted={result['accepted']} duplicates={result['duplicates']} "
+               f"rejected={result['rejected']}" + (" repeat" if repeat else ""))
+    return jr(result)
+
+
+def h_events(req):
+    b = req.json_object()
+    events = b.get("events")
+    if not (isinstance(events, list) and 1 <= len(events) <= 1000):
+        raise invalid({"events": "required array of 1 to 1000 events"})
+    rider_id = req.dev["rider_id"]
+    result = {"accepted": 0, "duplicates": 0, "dropped": 0, "rejected": 0}
+    for raw in events:
+        ev = parse_event(raw, rider_id)
+        if ev is None:
+            result["rejected"] += 1
+        elif (rider_id, ev["id"]) in S.events:
+            result["duplicates"] += 1
+        else:
+            S.events[(rider_id, ev["id"])] = ev
+            result["accepted"] += 1
+    req.log = f"accepted={result['accepted']} duplicates={result['duplicates']} rejected={result['rejected']}"
+    return jr(result)
+
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="5">
+<title>Corduroy test map</title>
+<style>
+body { font: 16px/1.4 system-ui, sans-serif; margin: 16px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ccc; }
+.sw { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
+</style>
+</head>
+<body>
+<h1>Corduroy test map</h1>
+<p>@SUMMARY@ This page reloads every 5 s.</p>
+<p>App bridge: <strong id="app">checking</strong></p>
+<table>
+<tr><th>Rider</th><th>State</th><th>Position</th><th>Battery</th><th>Last ping</th></tr>
+@ROWS@
+</table>
+<script>
+(function () {
+  var found = false;
+  try { found = !!(window.CorduroyApp && window.CorduroyApp.token()); } catch (e) {}
+  document.getElementById("app").textContent = found ? "app token present" : "no app token";
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def h_index(req):
+    esc = html.escape
+    now = now_ms()
+    rows = []
+    for r in S.riders.values():
+        p = S.last_ping.get(r["id"])
+        if p:
+            state = p["state"] + (f" ({p['reason']})" if "reason" in p else "") + (", low power" if p.get("low_power") else "")
+            fix = p.get("fix")
+            pos = f"{fix['lat']:.5f}, {fix['lon']:.5f}" if fix else "no fix"
+            tail = f"{p['batt']}%", f"{(now - p['received_at']) // 1000} s ago"
+        else:
+            state, pos, tail = "no ping yet", "", ("", "")
+        rows.append(
+            f'<tr><td><span class="sw" style="background:{esc(r["color"])}"></span>{esc(r["name"])}</td>'
+            f"<td>{esc(state)}</td><td>{esc(pos)}</td><td>{esc(tail[0])}</td><td>{esc(tail[1])}</td></tr>"
+        )
+    if not rows:
+        rows.append('<tr><td colspan="5">no riders yet</td></tr>')
+    trip = S.trip()
+    summary = (f"{esc(S.cfg['group_name'])} at {esc(S.resort['name'])}, trip {trip['start_date']} to "
+               f"{trip['end_date']} ({trip['status']}).")
+    page = PAGE.replace("@SUMMARY@", summary).replace("@ROWS@", "\n".join(rows))
+    return 200, "text/html; charset=utf-8", page.encode("utf-8"), {}
+
+
+def h_debug_state(req):
+    riders = []
+    for r in S.riders.values():
+        devices = [
+            {"device_id": x["device_id"], "platform": x["platform"], "device_name": x["device_name"]}
+            for x in S.devices.values() if x["rider_id"] == r["id"]
+        ]
+        riders.append({**r, "devices": devices, "points": S.rider_points[r["id"]],
+                       "last_ping": S.last_ping.get(r["id"])})
+    return jr({
+        "server_time": now_ms(),
+        "group": {"id": S.group_id, "name": S.cfg["group_name"], "code": S.cfg["group_code"]},
+        "trip": S.trip(),
+        "riders": riders,
+        "counts": {
+            "live_pings": S.ping_total,  # accepted since the last reset (only the last 500 are kept)
+            "points": len(S.points),
+            "points_by_source": {"live": S.point_sources["live"], "batch": S.point_sources["batch"]},
+            "events": len(S.events),
+            "batches": len(S.batches),  # distinct X-Batch-Id values
+            "batch_requests": S.batch_requests,  # every batch request, repeats included
+        },
+        "last_live_pings": list(S.pings)[-20:],  # oldest first, newest last
+        "last_points": list(S.recent_points),
+        "events": list(S.events.values()),       # arrival order
+        "last_batches": list(S.batch_log),       # oldest first, repeats included
+        "failing": S.failures,
+    }, indent=2)
+
+
+def h_debug_reset(req):
+    S.clear()
+    req.log = "cleared pings, points, events, batches, injected failures"
+    return jr({"ok": True})
+
+
+def h_debug_fail(req):
+    path = req.q("path") or ""
+    d = {}
+    try:
+        count = int(req.q("count") or 1)
+    except ValueError:
+        count = -1
+    try:
+        status = int(req.q("status") or 503)
+    except ValueError:
+        status = 0
+    if not path.startswith("/") or path.startswith("/debug/"):
+        d["path"] = "required, an API path such as /api/live"
+    if count < 0:
+        d["count"] = "must be an integer >= 0 (0 removes the rule)"
+    if not 400 <= status <= 599:
+        d["status"] = "must be an integer from 400 to 599"
+    if d:
+        raise invalid(d)
+    if count == 0:
+        S.failures.pop(path, None)
+    else:
+        S.failures[path] = {"count": count, "status": status}
+    req.log = f"{path} count={count} status={status}"
+    return jr({"failing": S.failures})
+
+
+ROUTES = {  # (method, path) -> (handler, needs a rider token)
+    ("GET", "/api/health"): (h_health, False),
+    ("GET", "/api/group/riders"): (h_group_riders, False),
+    ("POST", "/api/join"): (h_join, False),
+    ("GET", "/api/me"): (h_me, True),
+    ("GET", "/api/tracker/config"): (h_config, True),
+    ("POST", "/api/live"): (h_live, True),
+    ("POST", "/api/points/batch"): (h_batch, True),
+    ("POST", "/api/events"): (h_events, True),
+    ("GET", "/"): (h_index, False),
+    ("GET", "/debug/state"): (h_debug_state, False),
+    ("POST", "/debug/reset"): (h_debug_reset, False),
+    ("POST", "/debug/fail"): (h_debug_fail, False),
+}
+
+
+# ---------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 300  # drops idle keep-alive connections (and stalled uploads)
+
+    def log_message(self, fmt, *args):
+        # Only the base class's own complaints land here (a bad request line, say an
+        # https:// client on this plain http port). Normal requests are logged by handle_any.
+        if not fmt.startswith("Request timed out"):  # an idle connection closing is normal
+            log("fake_server: " + fmt % args)
+
+    def read_body(self):
+        """The whole request body, whether it came with Content-Length or chunked."""
+        try:
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                parts, total = [], 0
+                while True:
+                    size = int(self.rfile.readline(1024).split(b";", 1)[0].strip(), 16)
+                    if size == 0:
+                        while self.rfile.readline(1024).strip():  # trailers, then the blank line
+                            pass
+                        return b"".join(parts)
+                    total += size
+                    if total > MAX_BODY:
+                        raise ApiError(413, "too_large", "body too large", close=True)
+                    parts.append(self.rfile.read(size))
+                    self.rfile.readline(1024)  # CRLF after the chunk
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(422, "invalid", "bad Content-Length or chunk size", close=True)
+        if length < 0 or length > MAX_BODY:
+            raise ApiError(413, "too_large", "body too large", close=True)
+        return self.rfile.read(length) if length else b""
+
+    def route(self, req):
+        with S.lock:
+            rule = None if req.path.startswith("/debug/") else S.failures.get(req.path)
+            if rule:  # injected failure: answer before anything else looks at the request
+                rule["count"] -= 1
+                if rule["count"] <= 0:
+                    del S.failures[req.path]
+                raise ApiError(
+                    rule["status"], ERROR_FOR_STATUS.get(rule["status"], "server_error"), "injected failure",
+                    headers={"Retry-After": "1"} if rule["status"] == 429 else None,
+                    note=f"(injected, {max(rule['count'], 0)} left)",
+                )
+            entry = ROUTES.get(("GET" if req.method == "HEAD" else req.method, req.path))
+            if entry is None:
+                raise ApiError(404, "not_found", f"the fake server has no {req.method} {req.path}")
+            handler, needs_token = entry
+            if needs_token:
+                dev = S.tokens.get(bearer_token(req.headers))
+                if dev is None:
+                    raise ApiError(401, "unauthorized", "missing or unknown token",
+                                   headers={"WWW-Authenticate": "Bearer"})
+                req.set_dev(dev)
+            return handler(req)
+
+    def respond(self, status, ctype, payload, headers):
+        try:
+            reason = HTTPStatus(status).phrase
+        except ValueError:
+            reason = "Status"
+        head = [f"HTTP/1.1 {status} {reason}", f"Date: {self.date_time_string()}", "Cache-Control: no-store"]
+        if status != 204:
+            head += [f"Content-Type: {ctype}", f"Content-Length: {len(payload)}"]
+        head += [f"{k}: {v}" for k, v in headers.items()]
+        if self.close_connection:
+            head.append("Connection: close")
+        data = ("\r\n".join(head) + "\r\n\r\n").encode("latin-1")
+        if status != 204 and self.command != "HEAD":
+            data += payload
+        self.wfile.write(data)  # headers and body in one write
+
+    def handle_any(self):
+        req, note = None, ""
+        try:
+            parts = urlsplit(self.path)
+            body = self.read_body()
+            req = Req(self.command, parts.path, parse_qs(parts.query, keep_blank_values=True), self.headers, body)
+            result = self.route(req)
+        except ApiError as e:
+            result = error_response(e)
+            more = f" ({'; '.join(f'{k}: {v}' for k, v in e.details.items())})" if e.details else ""
+            note = e.code + more + (" " + e.note if e.note else "")
+            self.close_connection = self.close_connection or e.close
+        except (ConnectionError, TimeoutError):  # the client went quiet or dropped mid-request
+            self.close_connection = True
+            log(f"{self.command} {self.path} no response (client went away or stalled)")
+            return
+        except Exception:
+            traceback.print_exc()
+            self.close_connection = True
+            result = error_response(ApiError(500, "server_error", "bug in the fake server, see its stderr"))
+            note = "server_error"
+        try:
+            self.respond(*result)
+        except OSError:
+            self.close_connection = True
+            note = (note + " (client went away)").strip()
+        words = [f"{self.command} {self.path} {result[0]}", note, req.log if req else "",
+                 f"rider={req.who}" if req and req.who else ""]
+        log(" ".join(w for w in words if w))
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return  # a phone that dropped off mid-request is not worth a traceback
+        super().handle_error(request, client_address)
+
+
+def main():
+    global S
+    here = os.path.dirname(os.path.abspath(__file__))
+    ap = argparse.ArgumentParser(description="Fake Corduroy server for Android app tests.")
+    ap.add_argument("--config", default=os.path.join(here, "fake-config.json"), help="default: fake-config.json next to this file")
+    ap.add_argument("--port", type=int, help="overrides the port in the config")
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+    S = State(cfg)
+    port = args.port if args.port is not None else int(cfg["port"])
+    try:
+        srv = Server(("0.0.0.0", port), Handler)
+    except OSError as e:
+        sys.exit(f"fake_server: cannot listen on port {port}: {e}")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    trip = S.trip()
+    log(f"fake_server {VERSION}: http://0.0.0.0:{port}/  group code {cfg['group_code']!r}  "
+        f"trip {trip['start_date']} to {trip['end_date']} ({trip['status']})  config {args.config}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        log("fake_server: stopped")
+
+
+if __name__ == "__main__":
+    main()
