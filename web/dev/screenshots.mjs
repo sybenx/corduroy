@@ -254,6 +254,28 @@ try {
     });
   }
 
+  if (want('stream')) {
+    // Review fix 5: a dead stream that still looks open is noticed, token or not.
+    const control = (b) => fetch(BASE + '/dev/control', { method: 'POST', body: JSON.stringify(b) });
+    const isStream = (r) => r.url().includes('/api/stream');
+    await session('phone', PHONE, '/?silence_ms=5000', async (page) => {
+      await page.waitForSelector('.pill.live', { timeout: 15_000 });
+      const reopened = page.waitForRequest(isStream, { timeout: 15_000 }).then(() => true, () => false);
+      await control({ freeze: true });
+      ok(await reopened, 'a silent stream is reopened (viewer without a token)');
+      ok(await page.waitForSelector('.pill.live', { timeout: 15_000 }).then(() => true, () => false), 'and the map is Live again');
+      const setVis = (v) => page.evaluate((v) => {
+        Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, v);
+      await setVis('hidden');
+      await page.waitForTimeout(21_000);
+      const back = page.waitForRequest(isStream, { timeout: 2500 }).then(() => true, () => false);
+      await setVis('visible');
+      ok(await back, 'back after 20 s in the background: reconnects at once');
+    });
+  }
+
   if (want('offline')) {
     // Review fix 2: after one visit, "Map saved" means a reload with no signal works.
     await session('phone', PHONE, '/', async (page, shot, ctx) => {

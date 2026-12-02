@@ -1,6 +1,7 @@
-// Live stream client. Without a token: EventSource. With a token: fetch
-// streaming so the Authorization header can be sent. Reconnects with backoff;
-// every reconnect gets a fresh snapshot from the server.
+// Live stream client. Always read with fetch streaming (with the
+// Authorization header only when there is a token), so the keepalive
+// comments are visible and a silent, dead connection is noticed for
+// everyone. Reconnects with backoff; every reconnect gets a fresh snapshot.
 import type { StreamEvent } from './api';
 import { withGroup } from './api';
 import { getToken } from './auth';
@@ -14,20 +15,30 @@ export interface StreamHandlers {
 
 const TYPES: StreamEvent['type'][] = ['snapshot', 'ping', 'event', 'media', 'media_removed', 'message', 'rider', 'day_updated'];
 // The server sends a keepalive every 20 s; silence this long means a dead line.
-const SILENCE_MS = 50_000;
+// (`?silence_ms=` shortens it for the headless checks.)
+const SILENCE_MS = (() => {
+  const v = Number(new URLSearchParams(location.search).get('silence_ms'));
+  return v >= 1000 ? v : 50_000;
+})();
+// Back from the background after this long: reconnect without waiting.
+const HIDDEN_MS = 20_000;
 
 export class LiveStream {
-  private es: EventSource | null = null;
   private abort: AbortController | null = null;
   private retryTimer: number | null = null;
   private silenceTimer: number | null = null;
   private attempt = 0;
   private stopped = false;
   private tokenRejected = false;
+  private hiddenAt: number | null = null;
 
   constructor(private h: StreamHandlers) {
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && this.retryTimer !== null) this.reconnectNow();
+      if (document.visibilityState === 'hidden') { this.hiddenAt = Date.now(); return; }
+      const away = this.hiddenAt !== null ? Date.now() - this.hiddenAt : 0;
+      this.hiddenAt = null;
+      // Phones freeze background pages; a connection that looks open may be dead.
+      if (away > HIDDEN_MS || this.retryTimer !== null) this.reconnectNow();
     });
     window.addEventListener('online', () => this.reconnectNow());
   }
@@ -54,8 +65,6 @@ export class LiveStream {
   private teardown() {
     if (this.retryTimer !== null) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     if (this.silenceTimer !== null) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
-    this.es?.close();
-    this.es = null;
     this.abort?.abort();
     this.abort = null;
   }
@@ -85,15 +94,7 @@ export class LiveStream {
     if (this.stopped) return;
     this.h.onStatus(this.attempt === 0 ? 'connecting' : 'retrying');
     const token = this.tokenRejected ? null : getToken();
-    const url = withGroup('/api/stream');
-    if (!token) {
-      const es = new EventSource(url);
-      this.es = es;
-      for (const t of TYPES) es.addEventListener(t, (m) => this.dispatch(t, (m as MessageEvent).data));
-      es.onerror = () => this.scheduleRetry();
-      return;
-    }
-    void this.connectFetch(url, token);
+    void this.read(withGroup('/api/stream'), token);
   }
 
   private armSilence() {
@@ -101,16 +102,15 @@ export class LiveStream {
     this.silenceTimer = window.setTimeout(() => this.scheduleRetry(), SILENCE_MS);
   }
 
-  private async connectFetch(url: string, token: string) {
+  private async read(url: string, token: string | null) {
     const ctrl = new AbortController();
     this.abort = ctrl;
     try {
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
-        signal: ctrl.signal,
-        cache: 'no-store',
-      });
-      if (res.status === 401) {
+      const headers: Record<string, string> = { Accept: 'text/event-stream' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      this.armSilence();
+      const res = await fetch(url, { headers, signal: ctrl.signal, cache: 'no-store' });
+      if (res.status === 401 && token) {
         // Watching works without a token; carry on without it.
         this.tokenRejected = true;
         this.teardown();
@@ -118,7 +118,6 @@ export class LiveStream {
         return;
       }
       if (!res.ok || !res.body) throw new Error('stream ' + res.status);
-      this.armSilence();
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buf = '';
       for (;;) {
