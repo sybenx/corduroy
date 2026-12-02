@@ -10,6 +10,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,7 +31,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        takeMapPath(intent)
         setContent { CorduroyTheme { App() } }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        takeMapPath(intent)
+    }
+
+    /** A chat alert was tapped: open the map where it points. */
+    private fun takeMapPath(i: android.content.Intent?) {
+        i?.getStringExtra(cc.aaro.corduroy.tracker.Notifications.EXTRA_MAP_PATH)?.let { ConfigHub.mapPath.value = it }
     }
 
     override fun onResume() {
@@ -37,6 +50,9 @@ class MainActivity : ComponentActivity() {
         val prefs = Prefs(this)
         if (!prefs.joined) return
         Uploads.schedulePeriodic(this)
+        Uploads.kickMedia(this)
+        cc.aaro.corduroy.push.Push.register(this)
+        cc.aaro.corduroy.tracker.WatchdogWorker.schedule(this)
         // A day that was cut short by the phone (killed, rebooted, permission back)
         // picks up again the moment the app is opened.
         val s = prefs.session()
@@ -71,6 +87,9 @@ class MainActivity : ComponentActivity() {
 
 object ConfigHub {
     val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** Where a tapped chat alert wants the map to open. */
+    val mapPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 }
 
 @Composable
@@ -78,13 +97,23 @@ fun App() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { Prefs(context) }
     var screen by remember { mutableStateOf(if (prefs.joined) "home" else "join") }
+    val askedPath by ConfigHub.mapPath.collectAsState()
+    var mapPath by remember { mutableStateOf("/") }
+    androidx.compose.runtime.LaunchedEffect(askedPath) {
+        val p = askedPath ?: return@LaunchedEffect
+        if (prefs.joined) {
+            mapPath = p
+            screen = "map"
+        }
+        ConfigHub.mapPath.value = null
+    }
     when (screen) {
         "join" -> JoinScreen(onJoined = { screen = "home" })
         "map" -> {
             BackHandler { screen = "home" }
-            MapScreen(onClose = { screen = "home" })
+            key(mapPath) { MapScreen(path = mapPath, onClose = { screen = "home" }) }
         }
-        else -> HomeScreen(onMaps = { screen = "map" }, onLeave = { screen = "join" })
+        else -> HomeScreen(onMaps = { mapPath = "/"; screen = "map" }, onLeave = { screen = "join" })
     }
 }
 

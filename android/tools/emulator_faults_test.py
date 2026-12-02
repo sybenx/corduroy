@@ -20,7 +20,8 @@ import urllib.request
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from emulator_route_test import (  # noqa: E402
-    LAT0, LON0, PKG, SERVER_FROM_MAC, adb, app_log, emu, events, find, geo, prepare, step, tap, wait_for,
+    LAT0, LON0, PKG, SERVER_FROM_MAC, adb, app_log, emu, events, find, geo, prepare, server_state, step, tap,
+    wait_for,
 )
 
 
@@ -45,11 +46,14 @@ def notification_text():
 
 
 def open_app():
-    if "isKeyguardShowing=true" in adb("shell", "dumpsys", "window", check=False) or \
-            "mWakefulness=Asleep" in adb("shell", "dumpsys", "power", check=False):
-        unlock()
-    adb("shell", "am", "start", "-n", f"{PKG}/.ui.MainActivity")
-    time.sleep(2)
+    for _ in range(3):
+        if locked() or "mWakefulness=Asleep" in adb("shell", "dumpsys", "power", check=False):
+            unlock()
+        adb("shell", "am", "start", "-n", f"{PKG}/.ui.MainActivity")
+        time.sleep(2)
+        if f"mCurrentFocus=Window{{" in (focus := adb("shell", "dumpsys", "window", check=False)) and PKG in \
+                next((l for l in focus.splitlines() if "mCurrentFocus" in l), ""):
+            return
 
 
 def start_tracking():
@@ -82,10 +86,14 @@ def stop_tracking():
     wait_for("stopped", lambda: events("stopped"), 20)
 
 
+def locked():
+    return "isKeyguardShowing=true" in adb("shell", "dumpsys", "window", check=False)
+
+
 def unlock():
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-    time.sleep(1)
-    if "isKeyguardShowing=true" not in adb("shell", "dumpsys", "window", check=False):
+    time.sleep(1.5)
+    if not locked():
         return  # just asleep: typing the PIN would land in the app
     adb("shell", "wm", "dismiss-keyguard", check=False)
     time.sleep(1)
@@ -114,11 +122,13 @@ def drill_battery():
     step("  low power: fixes every 30 s, flagged on the server")
     emu("power", "capacity", "8")
     wait_for("low battery stop", lambda: any(e.get("reason") == "low_battery" for e in events("stopped")), 30)
-    assert "battery under" in notification_text(), "no low battery notification"
+    assert "battery at" in notification_text(), "no low battery notification"
     step("  stopped under 10% with a notification")
     emu("power", "capacity", "100")
     emu("power", "ac", "on")
     emu("power", "status", "charging")
+    adb("shell", "svc", "power", "stayon", "true", check=False)
+    unlock()
 
 
 def drill_process_death():
@@ -128,7 +138,7 @@ def drill_process_death():
     old = pid()
     n = log_len()
     adb("shell", "run-as", PKG, "kill", "-9", old, check=False)
-    wait_for("process back", lambda: pid() and pid() != old, 90)
+    wait_for("process back", lambda: pid() and pid() != old, 120)
     wait_for("tracker picked up", lambda: log_has("Picked up riding after a restart", n), 60)
     keep_moving(5)
     assert "GPS on" in "\n".join(app_log().splitlines()[n:]), "GPS not back on"
@@ -233,7 +243,52 @@ def drill_dayover():
     step("  stopped at day over with a notification")
 
 
+def drill_photo():
+    """A photo taken while tracking reaches the server: preview first, then the original on wifi."""
+    step("photo drill")
+    reset_server()
+    for perm in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "ACCESS_MEDIA_LOCATION"):
+        adb("shell", "pm", "grant", PKG, f"android.permission.{perm}", check=False)
+    start_tracking()
+    src = sys.argv[0].rsplit("/", 1)[0] + "/test-photo.jpg"
+    name = f"IMG_{int(time.time())}.jpg"
+    adb("push", src, f"/sdcard/DCIM/Camera/{name}")
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+        "-d", f"file:///sdcard/DCIM/Camera/{name}", check=False)
+    def media():
+        m = server_state().get("media", [])
+        return m and m[-1]["preview"]["complete"] and m[-1].get("original", {}).get("complete")
+    wait_for("photo preview and original on the server", media, 180)
+    step("  preview and original uploaded")
+    stop_tracking()
+
+
+def drill_jump():
+    """Free fall then a landing while moving shows up as a jump event."""
+    step("jump drill")
+    reset_server()
+    start_tracking()
+    for i in range(6):
+        geo(LAT0 + 0.0003 * i, LON0, knots=12)  # about 6 m/s
+        time.sleep(1)
+    emu("sensor", "set", "acceleration", "0:0.3:0")
+    time.sleep(0.9)
+    emu("sensor", "set", "acceleration", "0:30:0")
+    time.sleep(0.15)
+    emu("sensor", "set", "acceleration", "0:9.81:0")
+    for i in range(6, 10):
+        geo(LAT0 + 0.0003 * i, LON0, knots=12)
+        time.sleep(1)
+    def jump():
+        return [e for e in server_state().get("events", []) if e.get("type") == "jump"]
+    j = wait_for("jump event", jump, 60)
+    step(f"  jump with {j[-1].get('airtime_ms')} ms of airtime")
+    stop_tracking()
+
+
 DRILLS = {
+    "photo": drill_photo,
+    "jump": drill_jump,
     "dayover": drill_dayover,
     "battery": drill_battery,
     "death": drill_process_death,

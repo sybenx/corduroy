@@ -3,6 +3,7 @@ package cc.aaro.corduroy.core
 /**
  * Pure Kotlin model of the tracker. Nothing in `core` touches Android, so the
  * whole state machine runs in plain JVM unit tests with a fake clock.
+ * Rules follow the `Tunables` description in contract 0.3.2.
  */
 
 enum class TrackerState(val wire: String?) {
@@ -26,6 +27,20 @@ enum class StopReason(val wire: String) {
     }
 }
 
+/** Contract `TrackerFault`: the phone cannot record right now although the rider did not stop. */
+enum class TrackerFault(val wire: String) {
+    LOCATION_OFF("location_off"),
+    NO_PERMISSION("no_permission"),
+    APPROXIMATE_LOCATION("approximate_location"),
+    BACKGROUND_RESTRICTED("background_restricted"),
+    RESTART_BLOCKED("restart_blocked"),
+    APP_CLOSED("app_closed");
+
+    companion object {
+        fun fromWire(s: String?): TrackerFault? = entries.firstOrNull { it.wire == s }
+    }
+}
+
 /** One location fix. `t` is UTC ms. Optional values are null when the phone has none. */
 data class Fix(
     val t: Long,
@@ -36,13 +51,14 @@ data class Fix(
     val acc: Double? = null,
     /** Barometric pressure in hPa, when the phone has a barometer. */
     val p: Double? = null,
+    /** Speed accuracy in m/s, when the phone reports it. Used locally, never sent. */
+    val spdAcc: Double? = null,
 )
 
 /**
- * Every timing and threshold the tracker uses. The first block mirrors the
- * contract's `Tunables` and always comes from the server. The second block is
- * not in contract 0.2.1 yet (see android/CONTRACT-REQUESTS.md): the server may
- * send them under the same names, otherwise these defaults apply.
+ * Every timing and threshold the tracker uses, from `/api/tracker/config`.
+ * Defaults are the contract's defaults, used only when the server leaves an
+ * optional one out (or before the first config arrives).
  */
 data class Tunables(
     val fixIntervalMs: Long = 1000,
@@ -58,14 +74,31 @@ data class Tunables(
     val jumpMinAirtimeMs: Long = 250,
     val batchMaxPoints: Int = 3600,
     val maxChunkBytes: Long = 8388608,
-    // Not in the contract yet: local defaults, overridable by the server.
-    /** Moving less than this (or the two fixes' accuracy, if larger) counts as still. */
-    val stillRadiusM: Double = 25.0,
-    /** While Paused, look with GPS this often in case the motion sensor missed a start. */
-    val pausedProbeS: Long = 600,
-    /** How long one Paused look may keep GPS on. */
-    val probeWindowS: Long = 45,
+    val moveRadiusM: Double = 30.0,
+    val moveSpeedMps: Double = 1.5,
+    val goodFixAccuracyM: Double = 20.0,
+    val recordMaxAccuracyM: Double = 100.0,
+    val pausedCheckMinS: Long = 30,
+    val pausedCheckMaxS: Long = 300,
+    val gpsWindowS: Long = 30,
+    val startFixTimeoutS: Long = 20,
+    val watchdogS: Long = 600,
 )
+
+/**
+ * Android-side constants that are not tunables yet (see CONTRACT-REQUESTS.md).
+ * Kept in one place so they are easy to find and to promote to the contract.
+ */
+object Rules {
+    /** Movement by distance needs this many good fixes in a row beyond the radius (review fix: indoor wander). */
+    const val MOVE_CONFIRM_FIXES = 3
+
+    /** A barometer change this big between paused checks counts as a motion signal (lifts and gondolas climb). */
+    const val PRESSURE_MOTION_HPA = 0.4
+
+    /** An outside timer stops tracking only after a second good outside fix this long after the first (capped at half of outside_stop_s). */
+    const val OUTSIDE_CONFIRM_MS = 60_000L
+}
 
 /** The trip and resort the tracker runs against, from `/api/tracker/config`. */
 data class TripInfo(
@@ -97,6 +130,7 @@ data class LivePing(
     val reason: StopReason?,
     val lowPower: Boolean,
     val fix: Fix?,
+    val fault: TrackerFault? = null,
 )
 
 /** A `state` event as the contract's `EventIn`. */
@@ -106,6 +140,7 @@ data class StateEvent(
     val state: TrackerState,
     val reason: StopReason?,
     val lowPower: Boolean,
+    val fault: TrackerFault? = null,
 )
 
 data class Battery(val percent: Int, val charging: Boolean)

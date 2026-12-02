@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Fake Corduroy server for testing the Android app.
 
-It speaks the tracker side of schema/openapi.yaml (0.2.1), keeps everything in
-memory and uses only the Python 3 standard library.
+It speaks the tracker side of schema/openapi.yaml (0.3.0): join, config, live
+pings, point batches and events, plus resumable media uploads and push
+targets. It keeps everything in memory (media bytes go to a temp folder that is
+deleted on exit) and uses only the Python 3 standard library.
 
     python3 android/tools/fake_server.py [--config PATH] [--port N]
 
@@ -11,8 +13,9 @@ otherwise. The server binds 0.0.0.0.
 
     GET  /               test page: riders, last ping, WebView bridge check
     GET  /debug/state    JSON for test assertions
-    POST /debug/reset    clear pings, points, events, batches and injected
-                         failures (riders and their tokens stay)
+    POST /debug/reset    clear pings, points, events, batches, media, push
+                         targets and injected failures (riders and their
+                         tokens stay)
     POST /debug/fail?path=/api/points/batch&count=2&status=503
                          the next N requests to that path answer with that
                          status (count=0 removes the rule)
@@ -20,14 +23,17 @@ otherwise. The server binds 0.0.0.0.
 
 import argparse
 import gzip
+import hashlib
 import html
 import json
 import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -39,15 +45,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 PACKAGE_VERSION = "test-1"
 MAX_BODY = 100 * 1024 * 1024  # the proxy limit from the project notes
+DEFAULT_MAX_CHUNK = 8 * 1024 * 1024  # max_chunk_bytes when the config has no usable one
 STATES = ("riding", "paused", "stopped")
 REASONS = ("boundary", "day_over", "user", "low_battery")
+FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
+          "restart_blocked", "app_closed")
 PLATFORMS = ("android", "ios", "web")
+MEDIA_KINDS = ("photo", "video")
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 COLOR_RE = re.compile(r"#[0-9a-f]{6}")
 HHMM_RE = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+# type/subtype with optional parameters, printable ASCII only (it goes into a Content-Type header)
+MIME_RE = re.compile(r"[\w.+-]+/[\w.+-]+(?:[ ]*;[\x20-\x7e]*)?", re.ASCII)
+MEDIA_FILE_RE = re.compile(r"/api/media/([^/]+)/([^/]+)")
+MEDIA_ID_IN_PATH = re.compile(r"(?<=/api/media/)([0-9a-fA-F]{8})(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 ERROR_FOR_STATUS = {
     401: "unauthorized", 403: "forbidden", 404: "not_found",
     413: "too_large", 422: "invalid", 429: "rate_limited",
@@ -134,6 +149,11 @@ def bearer_token(headers):
     return value.strip() or None if scheme.lower() == "bearer" else None
 
 
+def short_path(path):
+    """A request path for the log: a media id is cut to its first 8 characters."""
+    return MEDIA_ID_IN_PATH.sub(r"\1", path)
+
+
 # ---------------------------------------------------------------- config + state
 
 def load_config(path):
@@ -194,6 +214,7 @@ class State:
         self.riders = {}   # rider id -> Rider body, in join order
         self.devices = {}  # device id -> {device_id, token, rider_id, platform, device_name}
         self.tokens = {}   # token -> device
+        self.media_root = None  # temp folder for media bytes, made when the first item arrives
         self.clear()
 
     def clear(self):
@@ -210,6 +231,28 @@ class State:
         self.batch_requests = 0         # every batch request, repeats included
         self.batch_log = deque(maxlen=5)
         self.failures = {}              # path -> {"count": n, "status": s}
+        self.media = {}                 # media id -> item (see h_media_create), in registration order
+        self.push_targets = {}          # device id -> stored PushTarget
+        self.drop_media_files()
+
+    def media_path(self, media_id, variant):
+        """Where one variant's bytes live. The temp folder is made on first use."""
+        if self.media_root is None:
+            self.media_root = tempfile.mkdtemp(prefix="corduroy-fake-media-")
+        return os.path.join(self.media_root, f"{media_id}.{variant}")
+
+    def drop_media_files(self):
+        if self.media_root is not None:
+            shutil.rmtree(self.media_root, ignore_errors=True)
+            self.media_root = None
+
+    def in_trip(self, t_ms):
+        """True when t_ms is on a local date from the trip's start to its end, both included."""
+        try:
+            day = datetime.fromtimestamp(t_ms / 1000, self.tz).date()
+        except (OverflowError, OSError, ValueError):  # a year this platform cannot hold
+            return False
+        return self.trip_start <= day <= self.trip_end
 
     def trip(self):
         today = datetime.now(self.tz).date()
@@ -236,11 +279,38 @@ class State:
         return True
 
 
+class Variant:
+    """One file of a media item, preview or original: the size and sha256 it was declared with,
+    the bytes held so far (on disk, with a running sha256) and whether it is complete."""
+
+    def __init__(self, path, spec):
+        self.path = path
+        self.bytes, self.mime, self.sha256 = spec["bytes"], spec["mime"], spec["sha256"]
+        self.reset()
+
+    def reset(self):
+        """Back to offset 0 with an empty file."""
+        self.offset, self.complete, self.digest = 0, False, hashlib.sha256()
+        with open(self.path, "wb"):
+            pass
+
+    def append(self, data):
+        with open(self.path, "ab") as f:
+            f.write(data)
+        self.digest.update(data)
+        self.offset += len(data)
+
+    def status(self):
+        """A VariantStatus."""
+        return {"offset": self.offset, "bytes": self.bytes, "complete": self.complete}
+
+
 class Req:
     """What a route handler sees."""
 
     def __init__(self, method, path, query, headers, body):
         self.method, self.path, self.query, self.headers, self.body = method, path, query, headers, body
+        self.args = ()   # the groups of a path pattern, such as the media id and variant
         self.dev = None  # the calling device, for token routes and after a join
         self.who = ""    # that rider's name, for the log
         self.log = ""    # extra words for the log line
@@ -326,7 +396,59 @@ def parse_event(obj, rider_id):
             if not isinstance(obj["low_power"], bool):
                 return None
             ev["low_power"] = obj["low_power"]
+        if "fault" in obj:
+            if obj["fault"] not in FAULTS:
+                return None
+            ev["fault"] = obj["fault"]
     return ev
+
+
+def parse_variant_spec(obj, prefix):
+    """Validate a VariantSpec. Returns (clean spec or None, details)."""
+    if not isinstance(obj, dict):
+        return None, {prefix.rstrip("."): "must be an object with bytes, mime and sha256"}
+    d = {}
+    if not (is_int(obj.get("bytes")) and obj["bytes"] >= 1):
+        d[prefix + "bytes"] = "required integer >= 1"
+    if not (isinstance(obj.get("mime"), str) and MIME_RE.fullmatch(obj["mime"])):
+        d[prefix + "mime"] = "required MIME type such as image/jpeg"
+    if not (isinstance(obj.get("sha256"), str) and SHA256_RE.fullmatch(obj["sha256"])):
+        d[prefix + "sha256"] = "required, 64 lowercase hex characters"
+    if d:
+        return None, d
+    return {"bytes": int(obj["bytes"]), "mime": obj["mime"], "sha256": obj["sha256"]}, {}
+
+
+def parse_push_target(obj):
+    """Validate a PushTarget. Returns (clean target or None, details)."""
+    kind = obj.get("kind")
+    d = {}
+    if kind == "fcm":
+        if not (isinstance(obj.get("token"), str) and obj["token"].strip()):
+            d["token"] = "required non-empty string when kind is fcm"
+    elif kind == "webpush":
+        sub = obj.get("subscription")
+        if not isinstance(sub, dict):
+            d["subscription"] = "required object when kind is webpush"
+        else:
+            endpoint = sub.get("endpoint")
+            try:
+                ok = isinstance(endpoint, str) and all(urlsplit(endpoint)[:2])  # scheme and host
+            except ValueError:
+                ok = False
+            if not ok:
+                d["subscription.endpoint"] = "required URL"
+            keys = sub.get("keys")
+            for name in ("p256dh", "auth"):
+                if not (isinstance(keys, dict) and isinstance(keys.get(name), str) and keys[name].strip()):
+                    d["subscription.keys." + name] = "required non-empty string"
+    else:
+        d["kind"] = "required: fcm or webpush"
+    if d:
+        return None, d
+    if kind == "fcm":
+        return {"kind": kind, "token": obj["token"]}, {}
+    return {"kind": kind, "subscription": obj["subscription"]}, {}
 
 
 def check_code(code):
@@ -443,7 +565,8 @@ def h_config(req):
 
 def h_live(req):
     b = req.json_object()
-    req.log = f"state={str(b.get('state'))[:12]} fix={'yes' if 'fix' in b else 'no'}"
+    req.log = (f"state={str(b.get('state'))[:12]} fix={'yes' if 'fix' in b else 'no'}"
+               + (f" fault={str(b['fault'])[:24]}" if "fault" in b else ""))
     d = {}
     if not is_time(b.get("t")):
         d["t"] = "required integer >= 0, UTC milliseconds"
@@ -459,6 +582,8 @@ def h_live(req):
             d["reason"] = "must be boundary, day_over, user or low_battery"
     if "low_power" in b and not isinstance(b["low_power"], bool):
         d["low_power"] = "must be a boolean"
+    if "fault" in b and b["fault"] not in FAULTS:
+        d["fault"] = "must be one of " + ", ".join(FAULTS)
     fix = None
     if "fix" in b:
         fix, fix_problems = parse_point(b["fix"], "fix.")
@@ -469,7 +594,7 @@ def h_live(req):
         raise invalid(d)
     rider_id = req.dev["rider_id"]
     ping = {"rider_id": rider_id, "received_at": now_ms(), "t": int(b["t"]), "batt": int(b["batt"]), "state": state}
-    for key in ("reason", "low_power"):
+    for key in ("reason", "low_power", "fault"):
         if key in b:
             ping[key] = b[key]
     if fix:
@@ -540,6 +665,186 @@ def h_events(req):
     return jr(result)
 
 
+def max_chunk_bytes():
+    value = S.cfg["tunables"].get("max_chunk_bytes")
+    return int(value) if is_int(value) and value > 0 else DEFAULT_MAX_CHUNK
+
+
+def media_json(item):
+    """A Media. A URL stays null until that variant is complete."""
+    def url(name):
+        v = item["variants"].get(name)
+        return f"/api/media/{item['id']}/{name}" if v and v.complete else None
+
+    return {
+        "id": item["id"], "rider_id": item["rider_id"], "trip_id": S.trip_id, "kind": item["kind"],
+        "taken_at": item["taken_at"], "lat": item["lat"], "lon": item["lon"],
+        "position_source": item["position_source"], "duration_ms": item["duration_ms"],
+        "width": item["width"], "height": item["height"], "file_name": item["file_name"],
+        "public": item["public"], "preview_url": url("preview"), "original_url": url("original"),
+    }
+
+
+def media_upload(item):
+    """A MediaUpload: the item plus how much of each declared variant the server holds."""
+    out = {"media": media_json(item)}
+    for name, v in item["variants"].items():  # preview first, the original once it is declared
+        out[name] = v.status()
+    return out
+
+
+def h_media_create(req):
+    b = req.json_object()
+    req.log = f"id={str(b.get('id'))[:8]} kind={str(b.get('kind'))[:5]}"
+    d = {}
+    media_id = norm_uuid(b.get("id"))
+    if media_id is None:
+        d["id"] = "required UUID"
+    if b.get("kind") not in MEDIA_KINDS:
+        d["kind"] = "required: photo or video"
+    if not is_time(b.get("taken_at")):
+        d["taken_at"] = "required integer >= 0, UTC milliseconds"
+    specs = {}  # variant name -> clean VariantSpec, preview first
+    for name in ("preview", "original"):
+        if name in b:
+            specs[name], problems = parse_variant_spec(b[name], name + ".")
+            d.update(problems)
+        elif name == "preview":
+            d["preview"] = "required object with bytes, mime and sha256"
+    for key, low, high in (("lat", -90, 90), ("lon", -180, 180)):
+        if key in b and not (is_num(b[key]) and low <= b[key] <= high):
+            d[key] = f"must be a number from {low} to {high} (omit it when unknown)"
+    if ("lat" in b) != ("lon" in b):
+        d["lon" if "lat" in b else "lat"] = "lat and lon go together: send both or neither"
+    for key in ("duration_ms", "width", "height"):
+        if key in b and not (is_int(b[key]) and b[key] >= 0):
+            d[key] = "must be an integer >= 0 (omit it when unknown)"
+    if "file_name" in b and not isinstance(b["file_name"], str):
+        d["file_name"] = "must be a string (omit it when unknown)"
+    if "public" in b and not isinstance(b["public"], bool):
+        d["public"] = "must be a boolean (omit it to follow the rider's media_public)"
+    if d:
+        raise invalid(d)
+
+    rider = S.riders[req.dev["rider_id"]]
+    item = S.media.get(media_id)
+    repeat, added = item is not None, False
+    if repeat:  # same id again: the stored record answers, and a variant not declared before may be added
+        if item["rider_id"] != rider["id"]:
+            raise ApiError(403, "forbidden", "that media id belongs to another rider")
+        conflicts = {}
+        for name, spec in specs.items():
+            held = item["variants"].get(name)
+            differs = [k for k in ("bytes", "mime", "sha256") if held and spec[k] != getattr(held, k)]
+            if differs:
+                conflicts[name] = "declared differently before: " + ", ".join(differs)
+        if conflicts:
+            raise ApiError(409, "spec_conflict", "a variant was declared differently before", conflicts)
+        for name, spec in specs.items():
+            if name not in item["variants"]:
+                item["variants"][name] = Variant(S.media_path(media_id, name), spec)
+                added = True
+    else:
+        taken_at = int(b["taken_at"])
+        if not S.in_trip(taken_at):
+            raise ApiError(422, "outside_trip",
+                           f"taken_at is outside the trip ({S.trip_start} to {S.trip_end}, {S.resort['timezone']})",
+                           note=f"(taken_at {taken_at}, trip {S.trip_start} to {S.trip_end})")
+        item = {
+            "id": media_id, "rider_id": rider["id"], "kind": b["kind"], "taken_at": taken_at,
+            "lat": b.get("lat"), "lon": b.get("lon"), "position_source": "exif" if "lat" in b else "none",
+            "file_name": b.get("file_name"),
+            "public": b["public"] if "public" in b else rider["media_public"],
+            "variants": {name: Variant(S.media_path(media_id, name), spec) for name, spec in specs.items()},
+        }
+        for key in ("duration_ms", "width", "height"):
+            item[key] = int(b[key]) if key in b else None
+        S.media[media_id] = item
+    v = item["variants"]
+    req.log = (f"id={media_id[:8]} kind={item['kind']} preview={v['preview'].offset}/{v['preview'].bytes}"
+               + (f" original={v['original'].offset}/{v['original'].bytes}" if "original" in v else "")
+               + (" repeat" if repeat else "") + (" original added" if added else ""))
+    return jr(media_upload(item))
+
+
+def find_variant(req):
+    """(item, Variant) that /api/media/{id}/{variant} names. 404 when there is no such media or the
+    variant was not declared."""
+    media_id = norm_uuid(req.args[0])
+    item = S.media.get(media_id) if media_id else None
+    variant = item["variants"].get(req.args[1]) if item else None
+    if variant is None:
+        raise ApiError(404, "not_found", "no such media, or that variant is not declared")
+    return item, variant
+
+
+def offset_log(v):
+    return f"offset={v.offset}/{v.bytes}" + (" complete" if v.complete else "")
+
+
+def h_media_head(req):
+    _, v = find_variant(req)
+    req.log = offset_log(v)
+    return 200, "application/octet-stream", b"", {"Upload-Offset": str(v.offset)}
+
+
+def h_media_patch(req):
+    item, v = find_variant(req)
+    if item["rider_id"] != req.dev["rider_id"]:
+        raise ApiError(403, "forbidden", "only the rider who created this media can upload it")
+    req.log = offset_log(v)
+    raw = (req.headers.get("Upload-Offset") or "").strip()
+    if not (raw.isascii() and raw.isdigit()):
+        raise invalid({"Upload-Offset": "required integer >= 0, the bytes the client thinks the server holds"})
+    offset, size = int(raw), len(req.body)
+    if offset != v.offset:
+        raise ApiError(409, "offset_mismatch", "Upload-Offset is not what the server holds",
+                       headers={"Upload-Offset": str(v.offset)}, note=f"(client {offset}, server {v.offset})")
+    limit = max_chunk_bytes()
+    if size > limit:
+        raise ApiError(413, "too_large", f"chunk is over max_chunk_bytes ({limit})",
+                       note=f"({size} > max_chunk_bytes {limit})")
+    if offset + size > v.bytes:
+        raise ApiError(413, "too_large", "chunk goes past the declared size",
+                       note=f"({offset} + {size} > {v.bytes})")
+    if size:
+        v.append(req.body)
+    if v.offset == v.bytes:  # the chunk that reaches the declared size: check the whole file
+        if v.digest.hexdigest() != v.sha256:
+            v.reset()
+            req.log = offset_log(v)
+            raise ApiError(422, "checksum_mismatch",
+                           "sha256 of the whole variant is not the declared one; start again at offset 0")
+        v.complete = True
+    req.log = offset_log(v)
+    return jr(media_upload(item), headers={"Upload-Offset": str(v.offset)})
+
+
+def h_media_file(req):
+    _, v = find_variant(req)
+    if not v.complete:
+        raise ApiError(404, "not_found", "that variant is not complete yet")
+    with open(v.path, "rb") as f:
+        data = f.read()
+    req.log = f"{len(data)} bytes"
+    return 200, v.mime, data, {}
+
+
+def h_push_set(req):
+    target, problems = parse_push_target(req.json_object())
+    if problems:
+        raise invalid(problems)
+    S.push_targets[req.dev["device_id"]] = target
+    req.log = f"kind={target['kind']}"
+    return no_content()
+
+
+def h_push_clear(req):
+    had = S.push_targets.pop(req.dev["device_id"], None)
+    req.log = "cleared" if had else "had none"
+    return no_content()
+
+
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -586,6 +891,8 @@ def h_index(req):
         p = S.last_ping.get(r["id"])
         if p:
             state = p["state"] + (f" ({p['reason']})" if "reason" in p else "") + (", low power" if p.get("low_power") else "")
+            if "fault" in p:
+                state += f", fault {p['fault']}"
             fix = p.get("fix")
             pos = f"{fix['lat']:.5f}, {fix['lon']:.5f}" if fix else "no fix"
             tail = f"{p['batt']}%", f"{(now - p['received_at']) // 1000} s ago"
@@ -604,6 +911,18 @@ def h_index(req):
     return 200, "text/html; charset=utf-8", page.encode("utf-8"), {}
 
 
+def media_debug(item):
+    """A media item for /debug/state: what the app sent and how far each variant got."""
+    out = {"id": item["id"], "rider_id": item["rider_id"], "rider": S.riders[item["rider_id"]]["name"],
+           "kind": item["kind"], "taken_at": item["taken_at"], "public": item["public"]}
+    for key in ("lat", "lon", "duration_ms", "width", "height", "file_name"):
+        if item[key] is not None:
+            out[key] = item[key]
+    for name, v in item["variants"].items():
+        out[name] = {**v.status(), "mime": v.mime}
+    return out
+
+
 def h_debug_state(req):
     riders = []
     for r in S.riders.values():
@@ -613,6 +932,7 @@ def h_debug_state(req):
         ]
         riders.append({**r, "devices": devices, "points": S.rider_points[r["id"]],
                        "last_ping": S.last_ping.get(r["id"])})
+    complete = Counter(name for m in S.media.values() for name, v in m["variants"].items() if v.complete)
     return jr({
         "server_time": now_ms(),
         "group": {"id": S.group_id, "name": S.cfg["group_name"], "code": S.cfg["group_code"]},
@@ -625,18 +945,25 @@ def h_debug_state(req):
             "events": len(S.events),
             "batches": len(S.batches),  # distinct X-Batch-Id values
             "batch_requests": S.batch_requests,  # every batch request, repeats included
+            "media": len(S.media),
+            "media_previews_complete": complete["preview"],
+            "media_originals_complete": complete["original"],
+            "push_targets": len(S.push_targets),
         },
         "last_live_pings": list(S.pings)[-20:],  # oldest first, newest last
         "last_points": list(S.recent_points),
         "events": list(S.events.values()),       # arrival order
         "last_batches": list(S.batch_log),       # oldest first, repeats included
+        "media": [media_debug(m) for m in S.media.values()],  # registration order
+        "push_targets": [{"device_id": dev_id, "kind": t["kind"]}  # the kind only, never the token itself
+                         for dev_id, t in S.push_targets.items()],
         "failing": S.failures,
     }, indent=2)
 
 
 def h_debug_reset(req):
     S.clear()
-    req.log = "cleared pings, points, events, batches, injected failures"
+    req.log = "cleared pings, points, events, batches, media, push targets, injected failures"
     return jr({"ok": True})
 
 
@@ -676,11 +1003,32 @@ ROUTES = {  # (method, path) -> (handler, needs a rider token)
     ("POST", "/api/live"): (h_live, True),
     ("POST", "/api/points/batch"): (h_batch, True),
     ("POST", "/api/events"): (h_events, True),
+    ("POST", "/api/media"): (h_media_create, True),
+    ("PUT", "/api/device/push"): (h_push_set, True),
+    ("DELETE", "/api/device/push"): (h_push_clear, True),
     ("GET", "/"): (h_index, False),
     ("GET", "/debug/state"): (h_debug_state, False),
     ("POST", "/debug/reset"): (h_debug_reset, False),
     ("POST", "/debug/fail"): (h_debug_fail, False),
 }
+
+PATTERN_ROUTES = (  # (method, path pattern, handler, needs a rider token); the pattern's groups become req.args
+    ("HEAD", MEDIA_FILE_RE, h_media_head, True),
+    ("PATCH", MEDIA_FILE_RE, h_media_patch, True),
+    ("GET", MEDIA_FILE_RE, h_media_file, False),
+)
+
+
+def find_route(method, path):
+    """(handler, needs a rider token, path arguments), or None. A HEAD with no route of its own gets the GET one."""
+    for m in (method, "GET") if method == "HEAD" else (method,):
+        if (m, path) in ROUTES:
+            return (*ROUTES[(m, path)], ())
+        for pattern_method, pattern, handler, needs_token in PATTERN_ROUTES:
+            hit = pattern.fullmatch(path) if pattern_method == m else None
+            if hit:
+                return handler, needs_token, hit.groups()
+    return None
 
 
 # ---------------------------------------------------------------- HTTP
@@ -730,10 +1078,10 @@ class Handler(BaseHTTPRequestHandler):
                     headers={"Retry-After": "1"} if rule["status"] == 429 else None,
                     note=f"(injected, {max(rule['count'], 0)} left)",
                 )
-            entry = ROUTES.get(("GET" if req.method == "HEAD" else req.method, req.path))
-            if entry is None:
+            found = find_route(req.method, req.path)
+            if found is None:
                 raise ApiError(404, "not_found", f"the fake server has no {req.method} {req.path}")
-            handler, needs_token = entry
+            handler, needs_token, req.args = found
             if needs_token:
                 dev = S.tokens.get(bearer_token(req.headers))
                 if dev is None:
@@ -772,7 +1120,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = self.close_connection or e.close
         except (ConnectionError, TimeoutError):  # the client went quiet or dropped mid-request
             self.close_connection = True
-            log(f"{self.command} {self.path} no response (client went away or stalled)")
+            log(f"{self.command} {short_path(self.path)} no response (client went away or stalled)")
             return
         except Exception:
             traceback.print_exc()
@@ -784,7 +1132,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
             note = (note + " (client went away)").strip()
-        words = [f"{self.command} {self.path} {result[0]}", note, req.log if req else "",
+        words = [f"{self.command} {short_path(self.path)} {result[0]}", note, req.log if req else "",
                  f"rider={req.who}" if req and req.who else ""]
         log(" ".join(w for w in words if w))
 
@@ -825,6 +1173,7 @@ def main():
         pass
     finally:
         srv.server_close()
+        S.drop_media_files()
         log("fake_server: stopped")
 
 

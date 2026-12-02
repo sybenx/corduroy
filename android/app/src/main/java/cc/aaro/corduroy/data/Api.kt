@@ -9,7 +9,9 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.zip.GZIPOutputStream
 
-class HttpResult(val code: Int, val body: String) {
+class HttpResult(val code: Int, val body: String, val headers: Map<String, String> = emptyMap()) {
+    fun header(name: String): String? = headers[name.lowercase()]
+
     val ok: Boolean get() = code in 200..299
     fun json(): JSONObject = JSONObject(body)
     fun errorCode(): String? = runCatching { json().optString("error") }.getOrNull()
@@ -33,6 +35,7 @@ class Api(private val base: String, private val token: String? = null) {
         contentType: String = "application/json",
         headers: Map<String, String> = emptyMap(),
         timeoutMs: Int = 15_000,
+        bodyLength: Int = body?.size ?: 0,
     ): HttpResult {
         val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
@@ -46,13 +49,14 @@ class Api(private val base: String, private val token: String? = null) {
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", contentType)
-                c.setFixedLengthStreamingMode(body.size)
-                c.outputStream.use { it.write(body) }
+                c.setFixedLengthStreamingMode(bodyLength)
+                c.outputStream.use { it.write(body, 0, bodyLength) }
             }
             val code = c.responseCode
             val stream = if (code >= 400) c.errorStream else c.inputStream
-            val text = stream?.use { it.readBytes().decodeToString() } ?: ""
-            return HttpResult(code, text)
+            val text = if (method == "HEAD") "" else stream?.use { it.readBytes().decodeToString() } ?: ""
+            val heads = c.headerFields.entries.filter { it.key != null }.associate { it.key.lowercase() to (it.value.lastOrNull() ?: "") }
+            return HttpResult(code, text, heads)
         } finally {
             c.disconnect()
         }
@@ -126,6 +130,26 @@ class Api(private val base: String, private val token: String? = null) {
             timeoutMs = 60_000,
         )
     }
+
+    // ---------------------------------------------------------------- media
+
+    fun createMedia(body: JSONObject): HttpResult = json("POST", "/api/media", body, timeoutMs = 30_000)
+
+    /** One chunk of a variant, appended at [offset]. */
+    fun mediaChunk(id: String, variant: String, offset: Long, bytes: ByteArray, length: Int): HttpResult = request(
+        "PATCH",
+        "/api/media/$id/$variant",
+        bytes,
+        contentType = "application/octet-stream",
+        headers = mapOf("Upload-Offset" to offset.toString()),
+        timeoutMs = 120_000,
+        bodyLength = length,
+    )
+
+    // ---------------------------------------------------------------- push
+
+    fun pushTarget(fcmToken: String): HttpResult =
+        json("PUT", "/api/device/push", JSONObject().put("kind", "fcm").put("token", fcmToken))
 
     companion object {
         /** Plain words for a failed call, for the screen and the log. */

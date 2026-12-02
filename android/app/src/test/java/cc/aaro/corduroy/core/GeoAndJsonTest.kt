@@ -47,15 +47,16 @@ class GeoAndJsonTest {
              "tunables":{"fix_interval_ms":1000,"pause_after_still_s":120,"outside_stop_s":300,"outside_min_accuracy_m":50,
                "day_over_after_min":90,"live_interval_s":45,"stale_after_s":180,"battery_low_pct":20,
                "battery_low_fix_interval_ms":30000,"battery_stop_pct":10,"jump_min_airtime_ms":250,
-               "batch_max_points":3600,"max_chunk_bytes":8388608,"paused_probe_s":900}}
+               "batch_max_points":3600,"max_chunk_bytes":8388608,"paused_check_max_s":600}}
         """.trimIndent()
         val c = Json.parseConfig(text)
         assertEquals("r1", c.riderId)
         assertEquals("Test Peak", c.trip!!.resortName)
         assertEquals(500.0, c.trip!!.bufferM, 0.0)
         assertNotNull(c.area)
-        assertEquals(900L, c.tunables.pausedProbeS)
-        assertEquals(25.0, c.tunables.stillRadiusM, 0.0)
+        assertEquals(600L, c.tunables.pausedCheckMaxS)
+        assertEquals("optional ones fall back to the contract default", 30.0, c.tunables.moveRadiusM, 0.0)
+        assertEquals(20L, c.tunables.startFixTimeoutS)
         assertEquals(120L, c.tunables.pauseAfterStillS)
     }
 
@@ -71,11 +72,13 @@ class GeoAndJsonTest {
         assertFalse("no placeholder altitude", p.has("alt"))
         assertFalse("negative speed omitted", p.has("spd"))
         assertFalse(p.has("p"))
-        val ping = Json.live(LivePing(5, 50, TrackerState.PAUSED, StopReason.USER, false, null))
+        val ping = Json.live(LivePing(5, 50, TrackerState.PAUSED, StopReason.USER, false, null, TrackerFault.LOCATION_OFF))
+        assertEquals("location_off", ping.getString("fault"))
         assertEquals("paused", ping.getString("state"))
         assertFalse("reason only when stopped", ping.has("reason"))
         assertFalse(ping.has("fix"))
         val stop = Json.live(LivePing(5, 50, TrackerState.STOPPED, StopReason.DAY_OVER, true, f))
+        assertFalse(stop.has("fault"))
         assertEquals("day_over", stop.getString("reason"))
         assertTrue(stop.getBoolean("low_power"))
         val ev = Json.event(StateEvent("e1", 9, TrackerState.STOPPED, StopReason.BOUNDARY, false))
@@ -86,8 +89,9 @@ class GeoAndJsonTest {
     @Test fun sessionRoundTrip() {
         val s = Session(
             state = TrackerState.PAUSED, reason = "x", since = 5, dayOverAt = 99, lowPower = true,
-            anchor = Fix(1, 45.0, -115.0, acc = 3.0), outsideSince = 7, lastFix = Fix(2, 45.1, -115.1),
-            lastBattery = 44, probing = true, nextProbeAt = 1234,
+            ref = Fix(1, 45.0, -115.0, acc = 3.0), outsideSince = 7, outsideConfirmed = true, lastFix = Fix(2, 45.1, -115.1),
+            lastBattery = 44, checking = true, nextCheckAt = 1234, checkGapS = 120, pausedNoFix = true,
+            checkPressure = 751.5, fault = TrackerFault.APPROXIMATE_LOCATION, skiDate = "2026-12-07",
         )
         assertEquals(s, Json.parseSession(Json.session(s)))
     }

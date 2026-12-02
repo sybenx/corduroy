@@ -1,5 +1,13 @@
-// Rider tracks. Built once per data change as one-minute pieces; moving the
-// replay time only changes layer filters and redraws the one piece under it.
+// Rider tracks.
+//
+// - 'tracks': the settled day, cut into one-minute pieces and thinned out.
+//   Rebuilt only when a day loads, a top-up lands, or the live tail is
+//   folded in (every few minutes).
+// - 'tracks-tail': live points since that rebuild; tiny, redrawn per ping.
+// - 'tracks-edge': in replay, the piece under the slider drawn exactly up to
+//   the replay time.
+// Replay only swaps layer filters, at most four times a second while
+// dragging, with the final value always applied.
 import type { GeoJSONSource, ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
 import { idxAt, trackAt } from '../replay';
 import { isLive, state, viewT } from '../store';
@@ -7,13 +15,28 @@ import { map } from './map';
 
 const PIECE_MS = 60_000;
 const GAP_MS = 10 * 60_000;
+const MIN_STEP_M = 4;
+const FOLD_POINTS = 600;
+const FOLD_MS = 3 * 60_000;
+
+/** How many points of each rider's track the 'tracks' source holds. */
+const drawn = new Map<string, number>();
+let lastFull = 0;
+
+function farEnough(lon1: number, lat1: number, lon2: number, lat2: number): boolean {
+  const dy = (lat2 - lat1) * 111_320;
+  const dx = (lon2 - lon1) * 111_320 * Math.cos((lat1 * Math.PI) / 180);
+  return dx * dx + dy * dy >= MIN_STEP_M * MIN_STEP_M;
+}
 
 export function drawTracks() {
   const src = map?.getSource('tracks') as GeoJSONSource | undefined;
   if (!src) return;
   const features: GeoJSON.Feature[] = [];
+  drawn.clear();
   for (const [id, tr] of state.tracks) {
     const rider = state.riders.get(id);
+    drawn.set(id, tr.t.length);
     if (!rider || tr.t.length < 2) continue;
     let line: [number, number][] = [];
     let t0 = tr.t[0];
@@ -21,7 +44,8 @@ export function drawTracks() {
     const flush = () => {
       if (line.length > 1) features.push({ type: 'Feature', properties: { rider: id, color: rider.color, t0, t1: tLast }, geometry: { type: 'LineString', coordinates: line } });
     };
-    for (let i = 0; i < tr.t.length; i++) {
+    const n = tr.t.length;
+    for (let i = 0; i < n; i++) {
       const t = tr.t[i];
       const p: [number, number] = [tr.lon[i], tr.lat[i]];
       if (i > 0 && t - tr.t[i - 1] > GAP_MS) {
@@ -29,9 +53,12 @@ export function drawTracks() {
         line = [p]; t0 = t; tLast = t;
         continue;
       }
-      line.push(p);
+      const prev = line[line.length - 1];
+      const endOfPiece = t - t0 >= PIECE_MS || i === n - 1;
+      // Thin out fixes that barely moved (lifts, standing still at 1 Hz).
+      if (!prev || endOfPiece || farEnough(prev[0], prev[1], p[0], p[1])) line.push(p);
       tLast = t;
-      if (t - t0 >= PIECE_MS && i < tr.t.length - 1) {
+      if (t - t0 >= PIECE_MS && i < n - 1) {
         flush();
         // Next piece starts where this one ended, so the line stays joined.
         line = [p]; t0 = t;
@@ -40,23 +67,70 @@ export function drawTracks() {
     flush();
   }
   src.setData({ type: 'FeatureCollection', features });
+  (map.getSource('tracks-tail') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features: [] });
+  lastFull = Date.now();
   lastT = NaN;
   updateTrackTime();
 }
 
+/** New live points since the last full draw; folds them in now and then. */
+export function drawTail() {
+  const src = map?.getSource('tracks-tail') as GeoJSONSource | undefined;
+  if (!src) return;
+  let total = 0;
+  const features: GeoJSON.Feature[] = [];
+  for (const [id, tr] of state.tracks) {
+    const rider = state.riders.get(id);
+    const from = Math.max(0, (drawn.get(id) ?? 0) - 1);
+    if (!rider || tr.t.length - from < 2) continue;
+    const coords: [number, number][] = [];
+    for (let i = from; i < tr.t.length; i++) {
+      if (i > from && tr.t[i] - tr.t[i - 1] > GAP_MS) {
+        if (coords.length > 1) features.push({ type: 'Feature', properties: { rider: id, color: rider.color }, geometry: { type: 'LineString', coordinates: coords.splice(0) } });
+        coords.length = 0;
+      }
+      coords.push([tr.lon[i], tr.lat[i]]);
+    }
+    total += tr.t.length - from;
+    if (coords.length > 1) features.push({ type: 'Feature', properties: { rider: id, color: rider.color }, geometry: { type: 'LineString', coordinates: coords } });
+  }
+  if (total > FOLD_POINTS || Date.now() - lastFull > FOLD_MS) { drawTracks(); return; }
+  src.setData({ type: 'FeatureCollection', features });
+}
+
 let lastT = NaN;
 let lastSel: string | null | undefined;
+let lastLive: boolean | undefined;
+let filterAt = 0;
+let filterTimer: number | null = null;
+
+function applyFilters(T: number) {
+  map.setFilter('tracks', ['<=', ['get', 't1'], T] as FilterSpecification);
+  map.setFilter('tracks-casing', ['<=', ['get', 't1'], T] as FilterSpecification);
+  map.setFilter('tracks-future', ['>', ['get', 't1'], T] as FilterSpecification);
+  filterAt = performance.now();
+}
 
 /** Show tracks up to the map's time; the rest faint. */
 export function updateTrackTime() {
   if (!map?.getLayer('tracks')) return;
   const live = isLive() && state.date === state.today;
+  if (live !== lastLive) {
+    lastLive = live;
+    // The live tail only makes sense at the right-hand end of today.
+    for (const id of ['tracks-tail', 'tracks-tail-casing']) map.setLayoutProperty(id, 'visibility', live ? 'visible' : 'none');
+  }
   const T = live ? 1e15 : viewT();
   if (T !== lastT) {
     lastT = T;
-    map.setFilter('tracks', ['<=', ['get', 't1'], T] as FilterSpecification);
-    map.setFilter('tracks-casing', ['<=', ['get', 't1'], T] as FilterSpecification);
-    map.setFilter('tracks-future', ['>', ['get', 't1'], T] as FilterSpecification);
+    const since = performance.now() - filterAt;
+    if (since >= 250 || live) {
+      if (filterTimer !== null) { clearTimeout(filterTimer); filterTimer = null; }
+      applyFilters(T);
+    } else if (filterTimer === null) {
+      // Trailing update, so the final slider position always lands.
+      filterTimer = window.setTimeout(() => { filterTimer = null; applyFilters(lastT); }, 250 - since);
+    }
     const edge: GeoJSON.Feature[] = [];
     if (!live) {
       for (const [id, tr] of state.tracks) {
@@ -81,10 +155,8 @@ export function updateTrackTime() {
     const op = (on: number, off: number) => (state.selected
       ? ['case', ['==', ['get', 'rider'], state.selected], on, off]
       : on) as ExpressionSpecification;
-    map.setPaintProperty('tracks', 'line-opacity', op(0.95, 0.25));
-    map.setPaintProperty('tracks-casing', 'line-opacity', op(0.9, 0.2));
-    map.setPaintProperty('tracks-edge', 'line-opacity', op(0.95, 0.25));
-    map.setPaintProperty('tracks-edge-casing', 'line-opacity', op(0.9, 0.2));
+    for (const id of ['tracks', 'tracks-edge', 'tracks-tail']) map.setPaintProperty(id, 'line-opacity', op(0.95, 0.25));
+    for (const id of ['tracks-casing', 'tracks-edge-casing', 'tracks-tail-casing']) map.setPaintProperty(id, 'line-opacity', op(0.9, 0.2));
     map.setPaintProperty('tracks-future', 'line-opacity', op(0.25, 0.08));
     // Selected rider's pieces on top.
     map.setLayoutProperty('tracks', 'line-sort-key', state.selected ? ['case', ['==', ['get', 'rider'], state.selected], 1, 0] : 0);

@@ -785,7 +785,7 @@ export interface components {
          *     - **Movement:** a good fix farther than max(`move_radius_m`, reference
          *       accuracy + fix accuracy) from the reference fix, or a reported speed
          *       of at least `move_speed_mps` with speed accuracy no worse than half
-         *       the speed. A moved fix becomes the new reference. Platform motion
+         *       the speed, on a fix no worse than `good_fix_accuracy_m`. A moved fix becomes the new reference. Platform motion
          *       signals (motion coprocessor activity, significant-motion sensor) may
          *       also count while Riding and trigger a check while Paused.
          *     - **Pause:** Riding becomes Paused when nothing counted as movement for
@@ -804,13 +804,22 @@ export interface components {
          *       the day-over moment; the ping's `t` is when it is sent.
          *     - **START:** refused outside boundary plus buffer (a rough fix refuses
          *       only if it is outside by more than its own accuracy), with no
-         *       current trip, after day over, or under `battery_stop_pct`. START
+         *       current trip, after day over, at or below `battery_stop_pct`, or
+         *       when the config's timezone or `lifts_close` cannot be read. START
          *       waits up to `start_fix_timeout_s` for a fix.
-         *     - **Battery:** while the phone is charging, neither battery rule
-         *       applies. When `low_power` turns on or off the tracker sends a `state`
+         *     - **Battery:** a rule applies at or below its percent (phones may
+         *       report battery in 5% steps). While the phone is charging, neither
+         *       battery rule applies. When `low_power` turns on or off the tracker sends a `state`
          *       event with the same state and a live ping.
          *     - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
          *       tells the rider tracking stopped.
+         *     - **Photos and videos:** a tracker uploads only items the rider took
+         *       with this phone's camera while tracking. Items saved from other
+         *       apps or synced from other people are skipped. An item whose own
+         *       location is outside boundary plus buffer is skipped entirely; an
+         *       item without a location is sent without one. Originals are copied
+         *       for upload only when they may be sent (wifi, or the cell toggle),
+         *       one at a time, never filling the phone.
          */
         Tunables: {
             /**
@@ -901,6 +910,21 @@ export interface components {
              * @default 250
              */
             jump_min_airtime_ms: number;
+            /**
+             * @description Acceleration magnitude below this (in g) counts as free fall. Jumps are detected only while Riding and moving at least move_speed_mps.
+             * @default 0.35
+             */
+            jump_freefall_g: number;
+            /**
+             * @description Free fall ends when the magnitude is back above this for 60 ms.
+             * @default 0.6
+             */
+            jump_contact_g: number;
+            /**
+             * @description Longer free fall is not a jump (a dropped phone).
+             * @default 4000
+             */
+            jump_max_airtime_ms: number;
             /** @default 3600 */
             batch_max_points: number;
             /** @default 8388608 */
@@ -970,9 +994,10 @@ export interface components {
             fault?: components["schemas"]["TrackerFault"];
         };
         /**
-         * @description Optional, sent once when it starts (on a live ping and a `state`
-         *     event, same state): the phone cannot record right now even though the
-         *     rider did not stop. Cleared by the next ping without `fault`. The map
+         * @description Optional: the phone cannot record right now even though the rider did
+         *     not stop. When it starts, the tracker sends a live ping and a `state`
+         *     event (same state) carrying it, and repeats it on every ping while it
+         *     lasts. Cleared by the next ping without `fault`. The map
          *     may say "can't record" instead of showing an old dot.
          * @enum {string}
          */
@@ -988,6 +1013,7 @@ export interface components {
             state?: components["schemas"]["TrackerState"];
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
+            fault?: components["schemas"]["TrackerFault"];
         };
         /** @enum {string} */
         MediaKind: "photo" | "video";

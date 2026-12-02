@@ -2,19 +2,54 @@
   "port": 7490,
   "group_code": "test",
   "group_name": "Test Family",
-  "palette": ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0", "#f032e6", "#bcf60c", "#fabebe"],
+  "palette": [
+    "#e6194b",
+    "#3cb44b",
+    "#ffe119",
+    "#4363d8",
+    "#f58231",
+    "#911eb4",
+    "#46f0f0",
+    "#f032e6",
+    "#bcf60c",
+    "#fabebe"
+  ],
   "resort": {
     "name": "Test Peak",
     "timezone": "America/Boise",
     "lifts_close": "23:30",
     "buffer_m": 200
   },
-  "trip": { "start_offset_days": 0, "end_offset_days": 3 },
+  "trip": {
+    "start_offset_days": 0,
+    "end_offset_days": 3
+  },
   "boundary": {
     "type": "Polygon",
-    "coordinates": [[
-      [-115.215, 45.090], [-115.185, 45.090], [-115.185, 45.110], [-115.215, 45.110], [-115.215, 45.090]
-    ]]
+    "coordinates": [
+      [
+        [
+          -115.215,
+          45.09
+        ],
+        [
+          -115.185,
+          45.09
+        ],
+        [
+          -115.185,
+          45.11
+        ],
+        [
+          -115.215,
+          45.11
+        ],
+        [
+          -115.215,
+          45.09
+        ]
+      ]
+    ]
   },
   "tunables": {
     "fix_interval_ms": 1000,
@@ -29,6 +64,11 @@
     "battery_stop_pct": 10,
     "jump_min_airtime_ms": 250,
     "batch_max_points": 3600,
-    "max_chunk_bytes": 8388608
+    "max_chunk_bytes": 8388608,
+    "paused_check_min_s": 10,
+    "paused_check_max_s": 40,
+    "gps_window_s": 15,
+    "start_fix_timeout_s": 20,
+    "watchdog_s": 120
   }
 }

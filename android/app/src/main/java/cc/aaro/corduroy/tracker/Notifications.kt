@@ -17,6 +17,8 @@ import cc.aaro.corduroy.ui.MainActivity
 object Notifications {
     const val CH_TRACKING = "tracking"
     const val CH_ALERTS = "alerts"
+    const val CH_CHAT = "chat"
+    const val EXTRA_MAP_PATH = "map_path"
     const val ID_TRACKING = 1
     const val ID_STOPPED = 2
     const val ID_PROBLEM = 3
@@ -28,6 +30,11 @@ object Notifications {
             NotificationChannel(CH_TRACKING, "Recording your day", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Shows while Corduroy records your runs."
                 setShowBadge(false)
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_CHAT, "Chat", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Messages from your group. They wait while you ride and arrive when you stop."
             },
         )
         nm.createNotificationChannel(
@@ -63,6 +70,31 @@ object Notifications {
     fun problem(context: Context, title: String, text: String) = alert(context, ID_PROBLEM, title, text)
 
     fun clearProblem(context: Context) = NotificationManagerCompat.from(context).cancel(ID_PROBLEM)
+
+    /** A chat alert; a tap opens the map at [path] (relative to the server). */
+    fun chat(context: Context, title: String, body: String, path: String?, tag: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val open = PendingIntent.getActivity(
+            context,
+            tag.hashCode(),
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(EXTRA_MAP_PATH, path ?: "/"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(context, CH_CHAT)
+            .setSmallIcon(R.drawable.ic_stat_track)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        NotificationManagerCompat.from(context).notify(tag, 10, n)
+    }
 
     private fun alert(context: Context, id: Int, title: String, text: String) {
         if (Build.VERSION.SDK_INT >= 33 &&

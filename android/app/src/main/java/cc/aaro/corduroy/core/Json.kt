@@ -48,10 +48,16 @@ object Json {
             batteryStopPct = o.optInt("battery_stop_pct", d.batteryStopPct),
             jumpMinAirtimeMs = o.optLong("jump_min_airtime_ms", d.jumpMinAirtimeMs),
             batchMaxPoints = o.optInt("batch_max_points", d.batchMaxPoints).coerceIn(1, 100_000),
-            maxChunkBytes = o.optLong("max_chunk_bytes", d.maxChunkBytes),
-            stillRadiusM = o.optDouble("still_radius_m", d.stillRadiusM),
-            pausedProbeS = o.optLong("paused_probe_s", d.pausedProbeS).coerceAtLeast(30),
-            probeWindowS = o.optLong("probe_window_s", d.probeWindowS).coerceAtLeast(5),
+            maxChunkBytes = o.optLong("max_chunk_bytes", d.maxChunkBytes).coerceAtLeast(64 * 1024),
+            moveRadiusM = o.optDouble("move_radius_m", d.moveRadiusM),
+            moveSpeedMps = o.optDouble("move_speed_mps", d.moveSpeedMps),
+            goodFixAccuracyM = o.optDouble("good_fix_accuracy_m", d.goodFixAccuracyM),
+            recordMaxAccuracyM = o.optDouble("record_max_accuracy_m", d.recordMaxAccuracyM),
+            pausedCheckMinS = o.optLong("paused_check_min_s", d.pausedCheckMinS).coerceAtLeast(5),
+            pausedCheckMaxS = o.optLong("paused_check_max_s", d.pausedCheckMaxS).coerceAtLeast(5),
+            gpsWindowS = o.optLong("gps_window_s", d.gpsWindowS).coerceAtLeast(5),
+            startFixTimeoutS = o.optLong("start_fix_timeout_s", d.startFixTimeoutS).coerceIn(5, 120),
+            watchdogS = o.optLong("watchdog_s", d.watchdogS).coerceAtLeast(60),
         )
     }
 
@@ -91,6 +97,7 @@ object Json {
         put("state", p.state.wire)
         if (p.state == TrackerState.STOPPED) p.reason?.let { put("reason", it.wire) }
         put("low_power", p.lowPower)
+        p.fault?.let { put("fault", it.wire) }
         p.fix?.let { put("fix", point(it)) }
     }
 
@@ -101,6 +108,7 @@ object Json {
         put("state", e.state.wire)
         if (e.state == TrackerState.STOPPED) e.reason?.let { put("reason", it.wire) }
         put("low_power", e.lowPower)
+        e.fault?.let { put("fault", it.wire) }
     }
 
     // ------------------------------------------------------------------ session (local only)
@@ -111,19 +119,28 @@ object Json {
         s.stopReason?.let { put("stopReason", it.wire) }
         put("since", s.since)
         put("startedAt", s.startedAt)
-        put("localDate", s.localDate)
+        put("skiDate", s.skiDate)
         put("dayOverAt", s.dayOverAt)
         put("lowPower", s.lowPower)
         put("lastMoveAt", s.lastMoveAt)
-        s.anchor?.let { put("anchor", point(it)) }
+        s.ref?.let { put("ref", point(it)) }
+        put("beyond", s.beyond)
+        put("lastGoodFixAt", s.lastGoodFixAt)
         s.outsideSince?.let { put("outsideSince", it) }
+        put("outsideConfirmed", s.outsideConfirmed)
         s.lastFix?.let { put("lastFix", point(it)) }
         put("lastFixAt", s.lastFixAt)
         put("lastLiveAt", s.lastLiveAt)
         s.lastBattery?.let { put("lastBattery", it) }
-        put("probing", s.probing)
-        put("probeStartedAt", s.probeStartedAt)
-        put("nextProbeAt", s.nextProbeAt)
+        put("checking", s.checking)
+        put("checkStartedAt", s.checkStartedAt)
+        put("checkSawGood", s.checkSawGood)
+        put("nextCheckAt", s.nextCheckAt)
+        put("checkGapS", s.checkGapS)
+        put("lastCheckEndAt", s.lastCheckEndAt)
+        put("pausedNoFix", s.pausedNoFix)
+        s.checkPressure?.let { put("checkPressure", it) }
+        s.fault?.let { put("fault", it.wire) }
     }.toString()
 
     fun parseSession(text: String): Session {
@@ -134,19 +151,28 @@ object Json {
             stopReason = StopReason.fromWire(o.optString("stopReason", "")),
             since = o.optLong("since"),
             startedAt = o.optLong("startedAt"),
-            localDate = o.optString("localDate"),
+            skiDate = o.optString("skiDate", o.optString("localDate")),
             dayOverAt = o.optLong("dayOverAt"),
             lowPower = o.optBoolean("lowPower"),
             lastMoveAt = o.optLong("lastMoveAt"),
-            anchor = o.optJSONObject("anchor")?.let(::parseFix),
+            ref = (o.optJSONObject("ref") ?: o.optJSONObject("anchor"))?.let(::parseFix),
+            beyond = o.optInt("beyond"),
+            lastGoodFixAt = o.optLong("lastGoodFixAt"),
             outsideSince = if (o.has("outsideSince")) o.getLong("outsideSince") else null,
+            outsideConfirmed = o.optBoolean("outsideConfirmed"),
             lastFix = o.optJSONObject("lastFix")?.let(::parseFix),
             lastFixAt = o.optLong("lastFixAt"),
             lastLiveAt = o.optLong("lastLiveAt"),
             lastBattery = if (o.has("lastBattery")) o.getInt("lastBattery") else null,
-            probing = o.optBoolean("probing"),
-            probeStartedAt = o.optLong("probeStartedAt"),
-            nextProbeAt = o.optLong("nextProbeAt"),
+            checking = o.optBoolean("checking"),
+            checkStartedAt = o.optLong("checkStartedAt"),
+            checkSawGood = o.optBoolean("checkSawGood"),
+            nextCheckAt = o.optLong("nextCheckAt"),
+            checkGapS = o.optLong("checkGapS"),
+            lastCheckEndAt = o.optLong("lastCheckEndAt"),
+            pausedNoFix = o.optBoolean("pausedNoFix"),
+            checkPressure = if (o.has("checkPressure")) o.getDouble("checkPressure") else null,
+            fault = TrackerFault.fromWire(o.optString("fault", "")),
         )
     }
 
