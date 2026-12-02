@@ -29,10 +29,12 @@ export interface Ctx {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Largest gzipped batch body; well under the proxy's 100 MB cap. */
-const BATCH_BODY_LIMIT = 32 * 1024 * 1024;
+/** Largest gzipped batch body. A 3600-point batch is about 300 KB. */
+const BATCH_BODY_LIMIT = 4 * 1024 * 1024;
 /** Largest batch once unzipped. */
-const BATCH_TEXT_LIMIT = 128 * 1024 * 1024;
+const BATCH_TEXT_LIMIT = 16 * 1024 * 1024;
+/** Largest OwnTracks body (one location is a few hundred bytes). */
+const OWNTRACKS_BODY_LIMIT = 1024 * 1024;
 
 export class ApiError extends Error {
   constructor(public status: number, public code: ErrorCode, message: string, public details?: Record<string, string>, public headers?: Record<string, string>) {
@@ -47,23 +49,59 @@ function send(reply: FastifyReply, e: ApiError): FastifyReply {
   return reply.code(e.status).send(body);
 }
 
-/** Per-IP limit on wrong group codes. */
-class CodeLimiter {
+/** Address bucket for limits: IPv4 as is, IPv6 by its /64. */
+export function ipBucket(ip: string): string {
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.split('::');
+  const h = head ? head.split(':') : [];
+  const tl = tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...h, ...Array(8 - h.length - tl.length).fill('0'), ...tl] : h;
+  return full.slice(0, 4).map((x) => (x || '0').toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+/** Limits wrong group codes per address (IPv6 per /64) and in total. */
+export class CodeLimiter {
   private fails = new Map<string, number[]>();
-  constructor(private max: number, private windowMs: number) {}
+  private all: number[] = [];
+  private lastPrune = 0;
+  constructor(private max: number, private windowMs: number, private globalMax: number) {}
+
+  private prune(now: number): void {
+    this.all = this.all.filter((t) => now - t < this.windowMs);
+    if (now - this.lastPrune < 60_000 && this.fails.size < 10_000) return;
+    this.lastPrune = now;
+    for (const [k, list] of this.fails) {
+      const kept = list.filter((t) => now - t < this.windowMs);
+      if (kept.length) this.fails.set(k, kept); else this.fails.delete(k);
+    }
+  }
+
   check(ip: string): void {
     const now = Date.now();
-    const list = (this.fails.get(ip) ?? []).filter((t) => now - t < this.windowMs);
-    if (list.length) this.fails.set(ip, list); else this.fails.delete(ip);
-    if (list.length >= this.max) {
-      const retry = Math.max(1, Math.ceil((list[0] + this.windowMs - now) / 1000));
+    this.prune(now);
+    const key = ipBucket(ip);
+    const list = (this.fails.get(key) ?? []).filter((t) => now - t < this.windowMs);
+    if (list.length) this.fails.set(key, list); else this.fails.delete(key);
+    const blocked = list.length >= this.max ? list[0] : this.all.length >= this.globalMax ? this.all[0] : null;
+    if (blocked !== null) {
+      const retry = Math.max(1, Math.ceil((blocked + this.windowMs - now) / 1000));
       throw new ApiError(429, 'rate_limited', 'Too many wrong codes. Try again later.', undefined, { 'Retry-After': String(retry) });
     }
   }
+
   fail(ip: string): void {
-    const list = this.fails.get(ip) ?? [];
-    list.push(Date.now());
-    this.fails.set(ip, list);
+    const now = Date.now();
+    const key = ipBucket(ip);
+    const list = this.fails.get(key) ?? [];
+    list.push(now);
+    this.fails.set(key, list);
+    this.all.push(now);
+  }
+
+  size(): number {
+    return this.fails.size;
   }
 }
 
@@ -98,7 +136,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
   });
   const ctx = createContext(cfg, app.log);
   const { store, ingest, hub, db, seq } = ctx;
-  const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs);
+  const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs, cfg.codeGlobalAttempts);
 
   const staleTimer = setInterval(() => {
     try { ingest.checkStale(); } catch (err) { app.log.error({ err }, 'stale check failed'); }
@@ -181,8 +219,9 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
     api.get('/api/group/riders', async (req) => {
       limiter.check(req.ip);
       const code = (req.query as { code?: string }).code ?? '';
-      const g = code ? store.groupByCode(code) : undefined;
+      const g = code ? await store.groupByCode(code) : undefined;
       if (!g) {
+        req.log.warn({ ip: req.ip, bucket: ipBucket(req.ip) }, 'wrong group code');
         limiter.fail(req.ip);
         throw new ApiError(403, 'bad_code', 'That code does not match a group.');
       }
@@ -200,8 +239,9 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
         name?: string; color?: string; rider_id?: string;
       }>('JoinRequest', req.body);
       limiter.check(req.ip);
-      const g = store.groupByCode(body.code);
+      const g = await store.groupByCode(body.code);
       if (!g) {
+        req.log.warn({ ip: req.ip, bucket: ipBucket(req.ip) }, 'wrong group code');
         limiter.fail(req.ip);
         throw new ApiError(403, 'bad_code', 'That code does not match a group.');
       }
@@ -212,9 +252,11 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       if (existing) {
         const r = store.getRider(existing.rider_id);
         if (r && r.group_id === g.id) {
+          // Same device again: same rider, and the token it can use now.
+          if (existing.token_hash !== tokenHash(token)) store.setDeviceTokenHash(deviceId, tokenHash(token));
           return { token, rider: store.riderView(r), device_id: deviceId, group: store.groupView(g) };
         }
-        store.deleteDevice(deviceId); // moving to another group
+        // Moving to another group: the old link goes only once the new join is valid (below).
       }
 
       const isNew = body.rider_id === undefined;
@@ -234,12 +276,13 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
         const c = store.conflict(g.id, name, body.color);
         if (c) throw new ApiError(409, c, c === 'name_taken' ? 'Someone already has that name.' : 'Someone already has that color.');
         riderId = '';
-        db.transaction(() => {
-          riderId = store.createRider(g.id, name, body.color!).id;
-        })();
         created = true;
       }
-      store.createDevice(deviceId, riderId, body.platform, body.device_name ?? null, tokenHash(token));
+      db.transaction(() => {
+        if (existing) store.deleteDevice(deviceId);
+        if (created) riderId = store.createRider(g.id, body.name!.trim(), body.color!).id;
+        store.createDevice(deviceId, riderId, body.platform, body.device_name ?? null, tokenHash(token));
+      })();
       const rider = store.riderView(store.getRider(riderId)!);
       if (created) hub.broadcast(g.id, { type: 'rider', rider });
       return { token, rider, device_id: deviceId, group: store.groupView(g) };
@@ -367,9 +410,13 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
   // Outside the compress context so request bodies arrive exactly as sent.
   await app.register(async (raw) => {
     raw.removeAllContentTypeParsers();
-    raw.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: BATCH_BODY_LIMIT }, (_req, body, done) => done(null, body));
+    raw.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    // Check the token before any body is read.
+    raw.addHook('onRequest', async (req) => {
+      auth(req);
+    });
 
-    raw.post('/api/points/batch', async (req) => {
+    raw.post('/api/points/batch', { bodyLimit: BATCH_BODY_LIMIT }, async (req) => {
       const a = auth(req);
       const batchId = String(req.headers['x-batch-id'] ?? '');
       if (!UUID.test(batchId)) throw new ApiError(422, 'invalid', 'X-Batch-Id must be a UUID.', { 'X-Batch-Id': 'must be a UUID' });
@@ -392,7 +439,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       return ingest.storeBatch(a.rider, batchId.toLowerCase(), buf.toString('utf8'));
     });
 
-    raw.post('/api/owntracks', async (req, reply) => {
+    raw.post('/api/owntracks', { bodyLimit: OWNTRACKS_BODY_LIMIT }, async (req, reply) => {
       const a = auth(req);
       const body = req.body as Buffer | undefined;
       try {

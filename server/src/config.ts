@@ -25,6 +25,8 @@ export interface Config {
   /** Failed code attempts allowed per IP per window. */
   codeAttempts: number;
   codeWindowMs: number;
+  /** Wrong codes allowed from all addresses together per window. */
+  codeGlobalAttempts: number;
   defaultGroupId: string | null;
   logLevel: string;
 }
@@ -49,6 +51,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     staleCheckMs: num('STALE_CHECK_MS', 10_000),
     codeAttempts: num('CODE_ATTEMPTS', 10),
     codeWindowMs: num('CODE_WINDOW_MS', 10 * 60_000),
+    codeGlobalAttempts: num('CODE_GLOBAL_ATTEMPTS', 100),
     defaultGroupId: process.env.DEFAULT_GROUP_ID || null,
     logLevel: process.env.LOG_LEVEL ?? 'info',
   };

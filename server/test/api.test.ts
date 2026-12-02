@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE } from '../src/store.js';
@@ -61,6 +61,31 @@ describe('join', () => {
     expect((await t.app.inject(`/api/group/riders?code=${encodeURIComponent(CODE)}`)).statusCode).toBe(429);
   });
 
+  it('buckets IPv6 by /64 and caps wrong codes across all addresses', async () => {
+    const { ipBucket } = await import('../src/app.js');
+    expect(ipBucket('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64');
+    expect(ipBucket('2001:db8:1:2:bbbb:cccc:dddd:eeee')).toBe('2001:db8:1:2::/64');
+    expect(ipBucket('2001:db8::5')).toBe('2001:db8:0:0::/64');
+    expect(ipBucket('::ffff:10.1.2.3')).toBe('10.1.2.3');
+    expect(ipBucket('192.168.1.9')).toBe('192.168.1.9');
+
+    // Same /64, different addresses: one bucket (limit 3 here).
+    const v6 = (n: number) => t.app.inject({ url: '/api/group/riders?code=x', remoteAddress: `2001:db8:1:2::${n}` });
+    for (let i = 1; i <= 3; i++) expect((await v6(i)).statusCode).toBe(403);
+    expect((await v6(99)).statusCode).toBe(429);
+
+    const g = await setup({ codeAttempts: 100, codeGlobalAttempts: 4 });
+    try {
+      for (let i = 1; i <= 4; i++) {
+        expect((await g.app.inject({ url: '/api/group/riders?code=x', remoteAddress: `10.0.0.${i}` })).statusCode).toBe(403);
+      }
+      const res = await g.app.inject({ url: '/api/group/riders?code=x', remoteAddress: '10.0.0.50' });
+      expect(res.statusCode).toBe(429);
+    } finally {
+      await g.close();
+    }
+  });
+
   it('is retry-safe on device_id', async () => {
     const device = randomUUID();
     const a = await join(t, 'Ann', red, device);
@@ -98,6 +123,32 @@ describe('join', () => {
     res = await t.app.inject({ method: 'POST', url: '/api/join', payload: '{not json', headers: { 'content-type': 'application/json' } });
     expect(res.statusCode).toBe(422);
     expect(res.json().error).toBe('invalid');
+  });
+
+  it('repairs a stored token on rejoin', async () => {
+    const device = randomUUID();
+    const a = await join(t, 'Ann', red, device);
+    t.ctx.db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run('0'.repeat(64), device);
+    expect((await t.app.inject({ url: '/api/me', headers: a.auth })).statusCode).toBe(401);
+    const again = await join(t, 'Ann', red, device);
+    expect(again.token).toBe(a.token);
+    expect((await t.app.inject({ url: '/api/me', headers: a.auth })).statusCode).toBe(200);
+  });
+
+  it('keeps a device in its group until a move to another group is valid', async () => {
+    const other = t.ctx.store.createGroup('Other family', 'other code');
+    const device = randomUUID();
+    const a = await join(t, 'Ann', red, device);
+    const post = (payload: object) => t.app.inject({ method: 'POST', url: '/api/join', payload: { code: 'other code', platform: 'android', device_id: device, ...payload } });
+    // Invalid move (no color): nothing changes.
+    expect((await post({ name: 'Ann' })).statusCode).toBe(422);
+    let me = (await t.app.inject({ url: '/api/me', headers: a.auth })).json();
+    expect(me.group.id).toBe(t.group.id);
+    // Valid move: the same device now belongs to the other group.
+    const res = await post({ name: 'Ann', color: green });
+    expect(res.statusCode).toBe(200);
+    me = (await t.app.inject({ url: '/api/me', headers: { authorization: `Bearer ${res.json().token}` } })).json();
+    expect(me.group.id).toBe(other.id);
   });
 
   it('adds a second device to an existing rider', async () => {
@@ -291,10 +342,23 @@ describe('points batch', () => {
 
   it('refuses a batch that unzips past the limit', async () => {
     const a = await join(t, 'Ann', red);
-    const huge = gzipSync(Buffer.alloc(130 * 1024 * 1024, 0x20));
+    const huge = gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20));
     const res = await batch(a.auth, huge);
     expect(res.statusCode).toBe(413);
     expect(res.json().error).toBe('too_large');
+  });
+
+  it('refuses big bodies, and checks the token before reading any body', async () => {
+    const a = await join(t, 'Ann', red);
+    const big = randomBytes(5 * 1024 * 1024);
+    let res = await batch(a.auth, big);
+    expect(res.statusCode).toBe(413);
+    res = await batch({}, big);
+    expect(res.statusCode).toBe(401);
+    res = await t.app.inject({ method: 'POST', url: '/api/owntracks', headers: { ...a.auth, 'content-type': 'application/json' }, payload: Buffer.alloc(2 * 1024 * 1024, 0x20) });
+    expect(res.statusCode).toBe(413);
+    res = await t.app.inject({ method: 'POST', url: '/api/owntracks', headers: { 'content-type': 'application/json' }, payload: Buffer.alloc(2 * 1024 * 1024, 0x20) });
+    expect(res.statusCode).toBe(401);
   });
 });
 

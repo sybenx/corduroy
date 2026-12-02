@@ -22,7 +22,7 @@ beforeAll(() => { dataDir = mkdtempSync(join(tmpdir(), 'corduroy-cli-')); });
 afterAll(() => { rmSync(dataDir, { recursive: true, force: true }); });
 
 describe('admin CLI', () => {
-  it('creates and lists groups, resorts and trips', () => {
+  it('creates and lists groups, resorts and trips', async () => {
     expect(cli('group', 'create', '--name', 'Family', '--code', 'secret words')).toMatch(/created/);
     expect(cli('group', 'list')).toMatch(/Family\s+\(default\)/);
     const created = cli('resort', 'create', '--name', 'Example Peak', '--boundary', boundary, '--timezone', 'America/Denver', '--lifts-close', '16:00', '--buffer-m', '150');
@@ -38,7 +38,7 @@ describe('admin CLI', () => {
     const db = openDb(join(dataDir, 'corduroy.db'));
     const store = new Store(db);
     const g = store.listGroups()[0];
-    expect(store.groupByCode('Secret Words ')?.id).toBe(g.id);
+    expect((await store.groupByCode('Secret Words '))?.id).toBe(g.id);
     expect(g.code_hash).not.toContain('secret');
     expect(store.tunables(g).live_interval_s).toBe(30);
     db.close();
