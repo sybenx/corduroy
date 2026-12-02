@@ -1,0 +1,94 @@
+package cc.aaro.corduroy.core
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeoAndJsonTest {
+
+    private val square = """
+        {"type":"Polygon","coordinates":[[[-115.215,45.090],[-115.185,45.090],[-115.185,45.110],[-115.215,45.110],[-115.215,45.090]]]}
+    """.trimIndent()
+
+    @Test fun polygonInsideAndDistance() {
+        val a = Json.parseArea(JSONObject(square))
+        assertTrue(a.contains(45.1, -115.2))
+        assertEquals(0.0, a.distanceOutsideM(45.1, -115.2), 0.0)
+        // 0.01 deg of longitude at 45 N is about 787 m.
+        val d = a.distanceOutsideM(45.1, -115.175)
+        assertTrue("$d", d in 770.0..800.0)
+        assertFalse(a.contains(45.1, -115.175))
+    }
+
+    @Test fun multiPolygonWithHole() {
+        val mp = """
+            {"type":"MultiPolygon","coordinates":[
+              [[[0,0],[0.02,0],[0.02,0.02],[0,0.02],[0,0]], [[0.005,0.005],[0.015,0.005],[0.015,0.015],[0.005,0.015],[0.005,0.005]]],
+              [[[1,1],[1.01,1],[1.01,1.01],[1,1.01],[1,1]]]
+            ]}
+        """.trimIndent()
+        val a = Json.parseArea(JSONObject(mp))
+        assertTrue(a.contains(0.002, 0.002))
+        assertFalse("inside the hole is outside", a.contains(0.01, 0.01))
+        assertTrue(a.distanceOutsideM(0.01, 0.01) > 500)
+        assertTrue(a.contains(1.005, 1.005))
+    }
+
+    @Test fun configParsesContractShapeAndExtras() {
+        val text = """
+            {"rider_id":"r1","server_time":1765000000000,
+             "trip":{"id":"t1","group_id":"g1","start_date":"2026-12-06","end_date":"2026-12-12","status":"current",
+               "resort":{"id":"x","name":"Test Peak","timezone":"America/Boise","lifts_close":"16:00","buffer_m":500,"package_version":"1"}},
+             "boundary":$square,
+             "tunables":{"fix_interval_ms":1000,"pause_after_still_s":120,"outside_stop_s":300,"outside_min_accuracy_m":50,
+               "day_over_after_min":90,"live_interval_s":45,"stale_after_s":180,"battery_low_pct":20,
+               "battery_low_fix_interval_ms":30000,"battery_stop_pct":10,"jump_min_airtime_ms":250,
+               "batch_max_points":3600,"max_chunk_bytes":8388608,"paused_probe_s":900}}
+        """.trimIndent()
+        val c = Json.parseConfig(text)
+        assertEquals("r1", c.riderId)
+        assertEquals("Test Peak", c.trip!!.resortName)
+        assertEquals(500.0, c.trip!!.bufferM, 0.0)
+        assertNotNull(c.area)
+        assertEquals(900L, c.tunables.pausedProbeS)
+        assertEquals(25.0, c.tunables.stillRadiusM, 0.0)
+        assertEquals(120L, c.tunables.pauseAfterStillS)
+    }
+
+    @Test fun configWithoutTrip() {
+        val c = Json.parseConfig("""{"rider_id":"r1","server_time":1,"tunables":{"fix_interval_ms":1000}}""")
+        assertNull(c.trip)
+        assertNull(c.area)
+    }
+
+    @Test fun outgoingShapesFollowTheContract() {
+        val f = Fix(t = 1, lat = 45.1, lon = -115.2, alt = null, spd = -1.0, acc = 4.0, p = null)
+        val p = Json.point(f)
+        assertFalse("no placeholder altitude", p.has("alt"))
+        assertFalse("negative speed omitted", p.has("spd"))
+        assertFalse(p.has("p"))
+        val ping = Json.live(LivePing(5, 50, TrackerState.PAUSED, StopReason.USER, false, null))
+        assertEquals("paused", ping.getString("state"))
+        assertFalse("reason only when stopped", ping.has("reason"))
+        assertFalse(ping.has("fix"))
+        val stop = Json.live(LivePing(5, 50, TrackerState.STOPPED, StopReason.DAY_OVER, true, f))
+        assertEquals("day_over", stop.getString("reason"))
+        assertTrue(stop.getBoolean("low_power"))
+        val ev = Json.event(StateEvent("e1", 9, TrackerState.STOPPED, StopReason.BOUNDARY, false))
+        assertEquals("state", ev.getString("type"))
+        assertEquals("boundary", ev.getString("reason"))
+    }
+
+    @Test fun sessionRoundTrip() {
+        val s = Session(
+            state = TrackerState.PAUSED, reason = "x", since = 5, dayOverAt = 99, lowPower = true,
+            anchor = Fix(1, 45.0, -115.0, acc = 3.0), outsideSince = 7, lastFix = Fix(2, 45.1, -115.1),
+            lastBattery = 44, probing = true, nextProbeAt = 1234,
+        )
+        assertEquals(s, Json.parseSession(Json.session(s)))
+    }
+}
