@@ -1,0 +1,86 @@
+package cc.aaro.corduroy.tracker
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import cc.aaro.corduroy.R
+import cc.aaro.corduroy.ui.MainActivity
+
+object Notifications {
+    const val CH_TRACKING = "tracking"
+    const val CH_ALERTS = "alerts"
+    const val ID_TRACKING = 1
+    const val ID_STOPPED = 2
+    const val ID_PROBLEM = 3
+
+    fun createChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CH_TRACKING, "Recording your day", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shows while Corduroy records your runs."
+                setShowBadge(false)
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_ALERTS, "Tracking ended", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Tells you when recording stops on its own, or needs a tap to keep going."
+            },
+        )
+    }
+
+    private fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(
+        context,
+        0,
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    fun tracking(context: Context, title: String, text: String) =
+        NotificationCompat.Builder(context, CH_TRACKING)
+            .setSmallIcon(R.drawable.ic_stat_track)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(openApp(context))
+            .build()
+
+    fun stopped(context: Context, title: String, text: String) = alert(context, ID_STOPPED, title, text)
+
+    fun problem(context: Context, title: String, text: String) = alert(context, ID_PROBLEM, title, text)
+
+    fun clearProblem(context: Context) = NotificationManagerCompat.from(context).cancel(ID_PROBLEM)
+
+    private fun alert(context: Context, id: Int, title: String, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            cc.aaro.corduroy.log.DebugLog.log("Could not show notification (no permission): $title")
+            return
+        }
+        val n = NotificationCompat.Builder(context, CH_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_track)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(openApp(context))
+            .build()
+        NotificationManagerCompat.from(context).notify(id, n)
+    }
+}
