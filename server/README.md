@@ -1,8 +1,8 @@
 # Corduroy server
 
 One Node process with one SQLite file. It takes the riders' pings, tracks,
-events and chat, works tracks into runs and lifts, and serves the web map,
-the resort map packages and the Android app. The API is
+events, photos, videos and chat, works tracks into runs and lifts, sends chat
+alerts, and serves the web map, the resort map packages and the Android app. The API is
 `../schema/openapi.yaml`; requests are checked against that file itself.
 
 ## Run it locally
@@ -31,7 +31,23 @@ build and test.
 | `LOG_LEVEL` | `info` | `silent` to turn logs off. |
 | `PROCESS_DEBOUNCE_MS` | `20000` | Track processing runs this long after a rider's last write to a day (at most `PROCESS_MAX_WAIT_MS`, 120 s, after the first). |
 | `SSE_KEEPALIVE_MS` | `20000` | Comment line on open streams so proxies keep them. |
-| `CODE_ATTEMPTS` / `CODE_WINDOW_MS` | `10` / 10 min | Wrong group codes allowed per address before `429`. |
+| `CODE_ATTEMPTS` / `CODE_WINDOW_MS` | `10` / 10 min | Wrong group codes allowed per address (IPv6: per /64) before `429`. |
+| `CODE_GLOBAL_ATTEMPTS` | `100` | Wrong group codes allowed from everywhere together per window. |
+| `VAPID_SUBJECT` | `mailto:corduroy@example.com` | Contact sent with web pushes (`mailto:` or `https:`). |
+| `FCM_SERVICE_ACCOUNT` | first `.json` in `<data>/secrets/` | Firebase service account for Android pushes. Without one, Android pushes are skipped and everything else works. |
+
+### What is in the data folder
+
+| Path | What |
+| --- | --- |
+| `corduroy.db` (+ `-wal`, `-shm`) | Everything except files. |
+| `secret.key` | Signs device tokens and private media links. Made once; the server will not start if it is damaged. Back it up with the database. |
+| `vapid.json` | Web push keys, made once. Changing them means every browser subscribes again. |
+| `secrets/` | Put the Firebase service account JSON here to turn on Android pushes, then restart. |
+| `media/<id>/preview`, `media/<id>/original` | Uploaded photos and videos. |
+| `avatars/<rider>.jpg` | Profile pictures, 256 px squares. |
+| `packages/<resort>/` | Resort map packages. |
+| `apk/corduroy.apk` | The Android app download. |
 
 ## Deploy on xumbrel (Dockge)
 
@@ -94,14 +110,34 @@ inside the current trip's boundary, then keeps riding live: pings every
 `live_interval_s`, a batch every minute, jumps and pauses as events. `--once`
 stops after the backfill. Ctrl-C sends the last batch and a stopped ping.
 
+## Photos, videos, chat and alerts
+
+- Uploads go in chunks (`PATCH /api/media/{id}/{variant}` with
+  `Upload-Offset`), resume from the offset `POST /api/media` or `HEAD` reports,
+  and complete when the sha256 matches. A photo without its own position is
+  placed on the rider's track, and placed again when a late batch arrives.
+- Media of a rider with `media_public` off gets links that carry their own
+  signature (good for 7 days or more), so `<img>` and `<video>` work with no
+  header. Viewers without the code never see those items. Videos support
+  Range requests.
+- `GET .../media.zip` streams a day's originals with no buffering.
+- Chat alerts go out by web push and, once a Firebase service account is in
+  `secrets/`, by FCM. A rider who is riding gets theirs when they pause, stop
+  or go quiet, as one alert ("3 new messages").
+- Garmin FIT files (`POST /api/import/fit`) add the watch's track; the same
+  file twice is stored once.
+
 ## How it fits together
 
-- `src/app.ts`: routes. `src/ingest.ts`: points, events, live pings,
+- `src/app.ts`: routes for joining, tracking and reading.
+  `src/routes-media-chat.ts`: media, avatars, chat, push targets, FIT.
+  `src/media.ts`, `src/messages.ts`, `src/push.ts`, `src/fit.ts`,
+  `src/avatar.ts` do that work. `src/ingest.ts`: points, events, live pings,
   OwnTracks, staleness. `src/day.ts`: the day read. `src/hub.ts`: the live
   stream. `src/store.ts`: groups, riders, devices, resorts, trips.
 - Times are placed in the trip whose dates (in the resort's timezone) cover
-  them; anything outside every trip is counted as `dropped`. OwnTracks points
-  outside the boundary plus buffer are dropped too.
+  them; anything outside every trip is counted as `dropped`. Points from any
+  source outside the boundary plus buffer are dropped too.
 - Points are keyed by rider, source and time, so a live fix and the same fix
   in a later batch are stored once. Batch ids, event ids and device ids make
   retries safe.
@@ -110,4 +146,5 @@ stops after the backfill. Ctrl-C sends the last batch and a stopped ping.
   maps with `day_updated`. If processing fails, ingest and the raw track
   keep working.
 - Every stored row carries a change number; a day's `cursor` is the latest
-  one, so `?since=` returns only what changed after it.
+  one, so `?since=` returns only what changed after it. The counter is saved
+  as it moves, so it never goes back after a restart.
