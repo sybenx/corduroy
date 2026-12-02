@@ -54,6 +54,7 @@ async function fetchGeo(url: string): Promise<FC> {
 }
 
 export let resortBounds: maplibregl.LngLatBounds | null = null;
+let overviewBounds: maplibregl.LngLatBounds | null = null;
 export let hasTerrain = false;
 let userMoved = false;
 
@@ -138,7 +139,16 @@ export async function showResort(pkg: ResortPackage) {
   }
 
   resortBounds = boundsOf(boundary) ?? new maplibregl.LngLatBounds(pkg.bbox.slice(0, 2) as [number, number], pkg.bbox.slice(2, 4) as [number, number]);
+  // The overview frames the runs and lifts (what people look at), not the
+  // whole boundary with its empty edges.
+  const content = boundsOf({ type: 'FeatureCollection', features: [...runs.features, ...lifts.features] });
+  overviewBounds = content;
   fitResort(false);
+}
+
+/** Once the day's tracks arrive, frame them if the viewer hasn't moved the map. */
+export function refitIfUntouched() {
+  if (!userMoved && !overviewBounds) fitResort(true);
 }
 
 /** Room the floating UI takes, so fitted things are not hidden under it. */
@@ -147,14 +157,23 @@ export function uiPadding() {
   const top = parseFloat(css.getPropertyValue('--ui-top')) || 72;
   const bottom = parseFloat(css.getPropertyValue('--ui-bottom')) || 120;
   const wide = window.innerWidth >= 900;
-  // On wide screens the rider panel sits on the left.
-  const left = wide ? 440 : 16;
-  return { top: top + 16, bottom: (wide ? 0 : bottom) + 16, left, right: wide ? 80 : 16 };
+  // On wide screens the panels sit on the left.
+  const left = wide ? 440 : 10;
+  return { top: top + 12, bottom: (wide ? 0 : bottom) + 12, left, right: wide ? 80 : 10 };
 }
 
 export function fitResort(animate = true) {
-  if (!resortBounds) return;
-  map.fitBounds(resortBounds as LngLatBoundsLike, {
+  // Runs and lifts when the package has them; otherwise where people rode
+  // today (a test area); otherwise the whole boundary.
+  let all = overviewBounds;
+  if (!all) {
+    const t = new maplibregl.LngLatBounds();
+    let n = 0;
+    for (const tr of state.tracks.values()) for (let i = 0; i < tr.t.length; i += 20) { t.extend([tr.lon[i], tr.lat[i]]); n++; }
+    all = n > 1 ? t : resortBounds;
+  }
+  if (!all) return;
+  map.fitBounds(all as LngLatBoundsLike, {
     padding: uiPadding(),
     pitch: hasTerrain ? 50 : 0,
     bearing: 0,
@@ -173,33 +192,6 @@ export function fitPoints(points: [number, number][]) {
   const b = new maplibregl.LngLatBounds();
   points.forEach((p) => b.extend(p));
   map.fitBounds(b, { padding: uiPadding(), maxZoom: 16, duration: 900, freezeElevation: true });
-}
-
-const GAP_MS = 10 * 60_000;
-
-/** Redraw every rider's track for the open day. */
-export function drawTracks() {
-  const src = map?.getSource('tracks') as GeoJSONSource | undefined;
-  if (!src) return;
-  const features: GeoJSON.Feature[] = [];
-  for (const [id, tr] of state.tracks) {
-    const rider = state.riders.get(id);
-    if (!rider || tr.t.length < 2) continue;
-    const opacity = state.selected && state.selected !== id ? 0.25 : 0.9;
-    let line: [number, number][] = [];
-    const flush = () => {
-      if (line.length > 1) features.push({ type: 'Feature', properties: { rider: id, color: rider.color, opacity }, geometry: { type: 'LineString', coordinates: line } });
-      line = [];
-    };
-    for (let i = 0; i < tr.t.length; i++) {
-      if (i > 0 && tr.t[i] - tr.t[i - 1] > GAP_MS) flush();
-      line.push([tr.lon[i], tr.lat[i]]);
-    }
-    flush();
-  }
-  // Selected rider on top.
-  features.sort((a, b) => (a.properties!.rider === state.selected ? 1 : 0) - (b.properties!.rider === state.selected ? 1 : 0));
-  src.setData({ type: 'FeatureCollection', features });
 }
 
 /** Center on a spot, keeping it clear of the floating UI. */

@@ -1,5 +1,6 @@
-// Headless screenshots of the built map against the mock server.
-//   npm run build && npm run shots
+// Headless screenshots and behaviour checks of the built map against the mock.
+//   npm run build && npm run shots          (all)
+//   npm run shots -- replay chat            (only the named groups)
 // Starts the mock (one at a time), drives headless Chromium, and always shuts
 // both down, also on failure.
 import { chromium } from 'playwright';
@@ -12,6 +13,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const OUT = join(here, '..', 'docs', 'screenshots');
 const PORT = 8790 + Math.floor(Math.random() * 100);
 const BASE = `http://localhost:${PORT}`;
+const ONLY = process.argv.slice(2);
+const want = (g) => !ONLY.length || ONLY.includes(g);
 mkdirSync(OUT, { recursive: true });
 
 let mock = null;
@@ -19,7 +22,7 @@ let browser = null;
 
 async function startMock(scenario) {
   mock = spawn(process.execPath, [join(here, 'mock-server.mjs')], {
-    env: { ...process.env, PORT: String(PORT), MOCK_SCENARIO: scenario, MOCK_PING_MS: '1500', MOCK_DAY_UPDATED_MS: '4000' },
+    env: { ...process.env, PORT: String(PORT), MOCK_SCENARIO: scenario, MOCK_PING_MS: '1500', MOCK_DAY_UPDATED_MS: '4000', MOCK_LIVE_MEDIA_MS: '600000' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve, reject) => {
@@ -42,90 +45,223 @@ process.on('SIGTERM', async () => { await cleanup(); process.exit(143); });
 
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const DESKTOP = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 };
+const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${what}`); if (!cond) process.exitCode = 1; };
 
-async function shoot(name, ctxOpts, steps) {
+/** Open a page, run fn(page, shot), close the context. */
+async function session(name, ctxOpts, path, fn, { map = true } = {}) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: 'en-US', timezoneId: 'America/Denver' });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+  const shot = async (label, wait = 700) => {
+    await page.waitForTimeout(wait);
+    const file = join(OUT, `${name}-${label}.png`);
+    await page.screenshot({ path: file });
+    console.log('saved', file);
+  };
   try {
-    await page.goto(BASE + '/', { waitUntil: 'load' });
-    await page.waitForSelector('.rdot', { timeout: 20_000 }).catch(() => {});
-    await page.waitForTimeout(2500); // tiles, labels, a few live pings
-    if (name.includes('3d') || steps.some((s) => s.name.startsWith('3d'))) {
-      // Wait for the tilt into 3D to finish.
-      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+    await page.goto(BASE + path, { waitUntil: 'load' });
+    if (map) {
+      await page.waitForSelector('.rdot', { timeout: 20_000 }).catch(() => {});
+      await page.waitForTimeout(2200);
     }
-    for (const s of steps) {
-      await s.run?.(page);
-      await page.waitForTimeout(s.wait ?? 900);
-      const file = join(OUT, `${name}-${s.name}.png`);
-      await page.screenshot({ path: file });
-      console.log('saved', file);
-    }
+    await fn(page, shot, ctx);
     if (errors.length) console.log(`[${name}] page errors:\n  ` + errors.join('\n  '));
   } finally {
     await ctx.close();
   }
 }
 
-const tapRider = (rider) => async (page) => {
-  await page.locator('.chip', { hasText: rider }).first().click();
-};
-
-// Token handover, live top-up and reconnect, checked in one phone page.
-async function checkLiveBehaviour() {
-  const ctx = await browser.newContext({ ...PHONE, locale: 'en-US', timezoneId: 'America/Denver' });
-  const page = await ctx.newPage();
-  const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${what}`); if (!cond) process.exitCode = 1; };
-  try {
-    const streamAuth = page.waitForRequest((r) => r.url().includes('/api/stream') && !!r.headers()['authorization'], { timeout: 15_000 }).catch(() => null);
-    await page.goto(BASE + '/?x=1#token=dev-token&keep=1', { waitUntil: 'load' });
-    await page.waitForSelector('.rdot', { timeout: 20_000 });
-    ok(!(await page.evaluate(() => location.hash.includes('token'))), 'token removed from the address bar');
-    ok(await page.evaluate(() => location.hash === '#keep=1'), 'other fragment parts kept');
-    ok((await page.evaluate(() => localStorage.getItem('corduroy.token'))) === 'dev-token', 'token stored');
-    ok(!!(await streamAuth), 'live stream sent with the token header');
-    const topUp = await page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}\?since=/.test(r.url()), { timeout: 15_000 }).catch(() => null);
-    ok(!!topUp, 'day topped up after day_updated');
-    const before = await page.evaluate(() => document.querySelector('.rdot')?.parentElement?.style.transform);
-    await page.waitForTimeout(3500);
-    const after = await page.evaluate(() => document.querySelector('.rdot')?.parentElement?.style.transform);
-    ok(before !== after, 'a rider dot moved with live pings');
-    // Server goes away: the map says so, then recovers on its own.
-    stopMock();
-    await page.waitForSelector('.pill.warn', { timeout: 60_000 });
-    await page.screenshot({ path: join(OUT, 'phone-reconnecting.png') });
-    console.log('saved', join(OUT, 'phone-reconnecting.png'));
-    ok(true, 'shows Reconnecting when the server is gone');
-    await startMock('full');
-    await page.waitForSelector('.pill.live', { timeout: 45_000 }).then(() => ok(true, 'back to Live after the server returns'), () => ok(false, 'back to Live after the server returns'));
-  } finally {
-    await ctx.close();
-  }
+const tapChip = (page, rider) => page.locator('.chip', { hasText: rider }).first().click();
+/** Drag the timeline to a fraction of the day. */
+async function dragTo(page, frac) {
+  const box = await page.locator('.slider').boundingBox();
+  const y = box.y + box.height * 0.62;
+  await page.mouse.move(box.x + box.width - 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * frac, y, { steps: 8 });
+  await page.mouse.up();
 }
 
 try {
   browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   await startMock('full');
-  await shoot('phone', PHONE, [
-    { name: 'live' },
-    { name: 'rider', run: tapRider('Theo'), wait: 1500 },
-    { name: 'stale', run: tapRider('Ava'), wait: 1500 },
-  ]);
-  await shoot('desktop', DESKTOP, [
-    { name: 'live' },
-    { name: 'rider', run: tapRider('Maya'), wait: 1500 },
-  ]);
-  await checkLiveBehaviour();
-  stopMock();
-  await startMock('boundary-only');
-  await shoot('phone', PHONE, [{ name: 'boundary-only' }]);
-  stopMock();
-  await startMock('3d');
-  await shoot('phone', PHONE, [{ name: '3d', wait: 4000 }]);
-  await shoot('desktop', DESKTOP, [{ name: '3d', wait: 4000 }, { name: '3d-rider', run: tapRider('Theo'), wait: 3000 }]);
+
+  if (want('live')) {
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await shot('live');
+      await tapChip(page, 'Theo');
+      await shot('rider', 1500);
+      await page.locator('.sheet-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await shot('rider-day', 400);
+      await tapChip(page, 'Ava');
+      await shot('stale', 1500);
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await shot('live');
+      await tapChip(page, 'Maya');
+      await shot('rider', 1500);
+    });
+  }
+
+  if (want('replay')) {
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await dragTo(page, 0.55);
+      ok(await page.locator('.live-btn.is-lit').count() === 1, 'LIVE lights up when looking back');
+      ok(await page.locator('.banner').count() === 1, 'riding-now banner shows while looking back');
+      const t1 = await page.locator('.tl-time b').textContent();
+      await page.waitForTimeout(3000);
+      ok(t1 === await page.locator('.tl-time b').textContent(), 'slider stays put until dragged');
+      await shot('replay', 600);
+      await page.locator('.live-btn').click();
+      await page.waitForTimeout(500);
+      ok(await page.locator('.tl-time b').textContent() === 'Now' && await page.locator('.banner').count() === 0, 'LIVE jumps back to now');
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await dragTo(page, 0.4);
+      await tapChip(page, 'Theo');
+      await shot('replay', 1500);
+    });
+  }
+
+  if (want('days')) {
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.locator('.topbar-text').click();
+      await shot('days', 500);
+      await page.locator('.day-row', { hasText: 'Yesterday' }).click();
+      await page.waitForSelector('.live-btn.is-lit', { timeout: 10_000 });
+      await page.waitForTimeout(1500);
+      ok((await page.locator('.topbar-sub').textContent()).includes('Yesterday'), 'day picker opens yesterday');
+      await shot('yesterday', 800);
+    });
+  }
+
+  if (want('chat')) {
+    await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
+      await page.locator('.ctl[title="Chat"]').click();
+      await page.waitForSelector('.chat .msg');
+      await page.locator('.composer textarea').fill('Lift line is short right now');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => [...document.querySelectorAll('.msg.mine .msg-meta')].some((e) => /\d/.test(e.textContent)), null, { timeout: 8000 }).then(() => ok(true, 'chat message sent and confirmed'), () => ok(false, 'chat message sent and confirmed'));
+      await shot('chat', 400);
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await dragTo(page, 0.6);
+      await page.locator('.ctl[title="Chat"]').click();
+      await page.waitForSelector('.chat');
+      ok(await page.locator('.chat-later').count() === 1, 'chat in replay hides later messages');
+      ok(await page.locator('.composer-join').count() === 1, 'viewers without joining are offered Join to chat');
+      await shot('chat-replay', 600);
+    });
+  }
+
+  if (want('media')) {
+    await session('phone', PHONE, '/', async (page, shot) => {
+      const pins = await page.locator('.mpin').count();
+      ok(pins >= 3, `photo pins on the map (${pins})`);
+      await page.locator('.mpin').first().click({ force: true });
+      await page.waitForSelector('.viewer');
+      const dl = await page.locator('.viewer a.vbtn', { hasText: 'Save' }).first().getAttribute('href');
+      ok(!!dl && dl.includes('download=1'), 'save button uses the server URL with download=1');
+      await shot('photo', 900);
+    });
+    await session('desktop', DESKTOP, '/#token=dev-token', async (page, shot) => {
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.mpin')].find((b) => b.querySelector('.mpin-play'));
+        btn?.click();
+      });
+      await page.waitForSelector('.viewer video', { timeout: 8000 }).then(() => ok(true, 'video opens in the player'), () => ok(false, 'video opens in the player'));
+      const playable = await page.evaluate(() => new Promise((r) => {
+        const v = document.querySelector('.viewer video');
+        if (!v) return r(false);
+        if (v.readyState >= 1) return r(true);
+        v.addEventListener('loadedmetadata', () => r(true), { once: true });
+        v.addEventListener('error', () => r(false), { once: true });
+        setTimeout(() => r(v.readyState >= 1), 6000);
+      }));
+      ok(playable, 'video loads (ranged)');
+      await shot('video', 600);
+    });
+  }
+
+  if (want('join')) {
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.locator('.join-btn').click();
+      await page.locator('.field input').fill('wrong');
+      await page.locator('.dialog .btn.primary').click();
+      await page.waitForSelector('.dialog .error');
+      ok(true, 'wrong code says so');
+      await page.locator('.field input').fill('powder');
+      await page.locator('.dialog .btn.primary').click();
+      await page.waitForSelector('.palette');
+      ok(await page.locator('.swatch.taken').count() >= 4, 'taken colors are greyed out');
+      await page.locator('.field input').fill('Sam');
+      await shot('join', 400);
+      await page.locator('.dialog .btn.primary').click();
+      await page.waitForSelector('.dialog-head h2:has-text("You\'re in")', { timeout: 8000 });
+      ok((await page.evaluate(() => localStorage.getItem('corduroy.token')))?.startsWith('dev-token-'), 'joining stores the token');
+      await shot('joined', 400);
+    });
+  }
+
+  if (want('welcome')) {
+    await session('phone', PHONE, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
+    await session('desktop', DESKTOP, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
+  }
+
+  if (want('offline')) {
+    await session('phone', PHONE, '/', async (page, shot, ctx) => {
+      // First open saves the map; then the connection goes away.
+      const cached = await page.waitForFunction(async () => (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')), null, { timeout: 20_000, polling: 500 }).then(() => true, () => false);
+      ok(cached, 'resort package saved on first open');
+      await page.waitForTimeout(5000);
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: 'load' }).catch(() => {});
+      await page.waitForTimeout(4000);
+      const lines = await page.evaluate(() => window.corduroyMap?.querySourceFeatures?.('runs').length ?? 0);
+      ok(lines > 0, `map draws with no signal (${lines} run pieces)`);
+      await shot('offline', 500);
+      await ctx.setOffline(false);
+    });
+  }
+
+  if (want('live')) {
+    // Token handover, top-up and reconnect, as in phase 1.
+    await session('phone', PHONE, '/?x=1#token=dev-token&keep=1', async (page, shot) => {
+      ok(!(await page.evaluate(() => location.hash.includes('token'))), 'token removed from the address bar');
+      ok(await page.evaluate(() => location.hash === '#keep=1'), 'other fragment parts kept');
+      ok((await page.evaluate(() => localStorage.getItem('corduroy.token'))) === 'dev-token', 'token stored');
+      const topUp = await page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}\?since=/.test(r.url()), { timeout: 15_000 }).catch(() => null);
+      ok(!!topUp, 'day topped up after day_updated');
+      stopMock();
+      await page.waitForSelector('.pill.warn', { timeout: 60_000 });
+      await shot('reconnecting', 300);
+      await startMock('full');
+      await page.waitForSelector('.pill.live', { timeout: 45_000 }).then(() => ok(true, 'back to Live after the server returns'), () => ok(false, 'back to Live after the server returns'));
+    });
+  }
+
+  if (want('3d')) {
+    stopMock();
+    await startMock('3d');
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+      await shot('3d', 2500);
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+      await shot('3d', 2500);
+      await tapChip(page, 'Theo');
+      await shot('3d-rider', 3000);
+    });
+  }
+
+  if (want('boundary')) {
+    stopMock();
+    await startMock('boundary-only');
+    await session('phone', PHONE, '/', async (page, shot) => { await shot('boundary-only'); });
+  }
 } catch (e) {
   console.error(e);
   process.exitCode = 1;

@@ -1,4 +1,4 @@
-// Thin typed wrappers over the read endpoints the map uses.
+// Thin typed wrappers over the endpoints the map uses.
 import type { components } from './generated/api';
 import { getToken } from './auth';
 
@@ -9,9 +9,18 @@ export type Day = S['Day'];
 export type Track = S['Track'];
 export type LastSeen = S['LastSeen'];
 export type DayStats = S['DayStats'];
+export type Segment = S['Segment'];
+export type Event = S['Event'];
+export type Media = S['Media'];
+export type Message = S['Message'];
+export type Me = S['Me'];
 export type StreamEvent = S['StreamEvent'];
 export type ResortPackage = S['ResortPackage'];
 export type Group = S['Group'];
+export type JoinScreen = S['JoinScreen'];
+export type JoinRequest = S['JoinRequest'];
+export type JoinResponse = S['JoinResponse'];
+export type ApiErrorBody = S['Error'];
 
 /** Optional `?group=<id>` on the page URL is passed through to group-scoped reads. */
 export const groupId: string | null = new URLSearchParams(location.search).get('group');
@@ -22,9 +31,15 @@ export function withGroup(path: string): string {
 }
 
 export class HttpError extends Error {
-  constructor(public status: number, public code?: string) {
+  constructor(public status: number, public code?: string, public retryAfter?: number) {
     super(`HTTP ${status}${code ? ' ' + code : ''}`);
   }
+}
+
+async function fail(res: Response): Promise<never> {
+  let code: string | undefined;
+  try { code = (await res.json()).error; } catch { /* not json */ }
+  throw new HttpError(res.status, code, Number(res.headers.get('Retry-After')) || undefined);
 }
 
 export async function getJson<T>(path: string, opts: { auth?: boolean } = {}): Promise<T> {
@@ -33,24 +48,55 @@ export async function getJson<T>(path: string, opts: { auth?: boolean } = {}): P
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(path, { headers });
   if (!res.ok) {
-    let code: string | undefined;
-    try { code = (await res.json()).error; } catch { /* not json */ }
     // A token the server no longer knows should not block reads, which are open.
     if (res.status === 401 && token) return getJson<T>(path, { auth: false });
-    throw new HttpError(res.status, code);
+    return fail(res);
   }
+  return res.json() as Promise<T>;
+}
+
+export async function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const token = opts.auth === false ? null : getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!res.ok) return fail(res);
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
 export const api = {
   trips: () => getJson<{ trips: Trip[] }>(withGroup('/api/trips')),
   group: () => getJson<Group>(withGroup('/api/group')),
+  me: () => getJson<Me>('/api/me'),
   pkg: (resortId: string) => getJson<ResortPackage>(`/api/resorts/${encodeURIComponent(resortId)}/package`),
   day: (tripId: string, date: string, since?: string) =>
     getJson<Day>(`/api/trips/${encodeURIComponent(tripId)}/days/${date}` + (since ? `?since=${encodeURIComponent(since)}` : '')),
+  messages: (before?: number, limit = 50) =>
+    getJson<{ messages: Message[] }>(withGroup(`/api/messages?limit=${limit}` + (before ? `&before=${before}` : ''))),
+  postMessage: (m: { id: string; t: number; text: string }) => sendJson<Message>('POST', '/api/messages', m),
+  joinScreen: (code: string) => getJson<JoinScreen>(`/api/group/riders?code=${encodeURIComponent(code)}`, { auth: false }),
+  join: (req: JoinRequest) => sendJson<JoinResponse>('POST', '/api/join', req, { auth: false }),
+  vapidKey: () => getJson<{ public_key: string }>('/api/push/vapid-key', { auth: false }),
+  setPush: (subscription: PushSubscriptionJSON) => sendJson<void>('PUT', '/api/device/push', { kind: 'webpush', subscription }),
 };
 
 /** Resolve a package file URL (may be relative) against the page. */
 export function absUrl(u: string, base: string = location.href): string {
   return new URL(u, base).href;
+}
+
+/** The server's URL with `download=1` added, for a save-to-device link. */
+export function downloadUrl(u: string): string {
+  return u + (u.includes('?') ? '&' : '?') + 'download=1';
+}
+
+export function uuid(): string {
+  if (typeof crypto.randomUUID === 'function' && window.isSecureContext) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }

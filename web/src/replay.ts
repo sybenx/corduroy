@@ -1,0 +1,121 @@
+// Where everyone is at the time the map shows, live or replayed.
+import type { LastSeen } from './api';
+import { isLive, serverNow, state, viewT, type RiderTrack } from './store';
+import { zonedMs } from './time';
+
+export type Look = 'riding' | 'paused' | 'stopped' | 'stale' | 'none';
+
+/** Index of the last fix at or before t, or -1. */
+export function idxAt(ts: number[], t: number): number {
+  let lo = 0, hi = ts.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (ts[mid] <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return ans;
+}
+
+const GAP_MS = 2 * 60_000;
+
+export interface At { lon: number; lat: number; alt: number | null; spd: number | null; t: number }
+
+/** Position at time t, between fixes when they are close together. */
+export function trackAt(tr: RiderTrack, t: number): At | null {
+  const i = idxAt(tr.t, t);
+  if (i < 0) return null;
+  const a = { lon: tr.lon[i], lat: tr.lat[i], alt: tr.alt[i], spd: tr.spd[i], t: tr.t[i] };
+  const j = i + 1;
+  if (j >= tr.t.length || tr.t[j] - tr.t[i] > GAP_MS || t === tr.t[i]) return a;
+  const f = (t - tr.t[i]) / (tr.t[j] - tr.t[i]);
+  return {
+    lon: a.lon + (tr.lon[j] - a.lon) * f,
+    lat: a.lat + (tr.lat[j] - a.lat) * f,
+    alt: a.alt != null && tr.alt[j] != null ? a.alt + (tr.alt[j]! - a.alt) * f : a.alt,
+    spd: a.spd,
+    t,
+  };
+}
+
+export interface RiderNow {
+  pos: { lon: number; lat: number } | null;
+  look: Look;
+  /** when the shown position was recorded */
+  t: number | null;
+  spd: number | null;
+  alt: number | null;
+  /** live only */
+  ls?: LastSeen;
+}
+
+export function lookOfLive(ls: LastSeen | undefined): Look {
+  if (!ls) return 'none';
+  if (ls.stale) return 'stale';
+  return ls.state;
+}
+
+const QUIET_MS = 10 * 60_000;
+
+/** What the map shows for one rider right now (live) or at the replay time. */
+export function riderNow(id: string): RiderNow {
+  const tr = state.tracks.get(id);
+  const showingToday = state.date !== null && state.date === state.today;
+  if (isLive() && showingToday) {
+    const ls = state.lastSeen.get(id);
+    let pos = ls?.fix ? { lon: ls.fix.lon, lat: ls.fix.lat } : null;
+    let t = ls?.fix?.t ?? null;
+    if (tr && tr.t.length) {
+      const i = tr.t.length - 1;
+      if (t === null || tr.t[i] > t) { pos = { lon: tr.lon[i], lat: tr.lat[i] }; t = tr.t[i]; }
+    }
+    return { pos, look: lookOfLive(ls), t, spd: ls?.fix?.spd ?? null, alt: ls?.fix?.alt ?? (tr?.alt[tr.alt.length - 1] ?? null), ls };
+  }
+  const T = viewT();
+  const at = tr ? trackAt(tr, T) : null;
+  if (!at) return { pos: null, look: 'none', t: null, spd: null, alt: null };
+  let look: Look = 'riding';
+  if (T - at.t > QUIET_MS) look = 'stale';
+  else {
+    const ev = state.events.get(id);
+    if (ev) {
+      for (let k = ev.length - 1; k >= 0; k--) {
+        const e = ev[k];
+        if (e.type !== 'state' || e.t > T) continue;
+        if (e.state === 'paused' || e.state === 'stopped') look = e.state;
+        break;
+      }
+    }
+  }
+  return { pos: { lon: at.lon, lat: at.lat }, look, t: at.t, spd: look === 'riding' ? at.spd : null, alt: at.alt };
+}
+
+/** Riders moving right now: riding and not stale. Paused riders do not count. */
+export function ridingNowCount(): number {
+  let n = 0;
+  for (const ls of state.lastSeen.values()) if (ls.state === 'riding' && !ls.stale) n++;
+  return n;
+}
+
+/** Slider range for the shown day: from the first data to now (today) or the last data. */
+export function dayRange(): [number, number] {
+  const tz = state.trip?.resort.timezone ?? 'UTC';
+  const date = state.date;
+  if (!date) { const n = serverNow(); return [n - 3600_000, n]; }
+  let lo = Infinity, hi = -Infinity;
+  for (const tr of state.tracks.values()) {
+    if (!tr.t.length) continue;
+    lo = Math.min(lo, tr.t[0]);
+    hi = Math.max(hi, tr.t[tr.t.length - 1]);
+  }
+  for (const m of state.media.values()) { lo = Math.min(lo, m.taken_at); hi = Math.max(hi, m.taken_at); }
+  const dayStart = zonedMs(date, 0, 0, tz);
+  const dayEnd = dayStart + 24 * 3600_000 - 1;
+  for (const m of state.messages.values()) if (m.t >= dayStart && m.t <= dayEnd) { lo = Math.min(lo, m.t); hi = Math.max(hi, m.t); }
+  const half = 30 * 60_000;
+  const isToday = date === state.today;
+  if (!isFinite(lo)) lo = zonedMs(date, 8, 30, tz);
+  lo = Math.max(dayStart, Math.floor(lo / half) * half);
+  let end = isToday ? serverNow() : isFinite(hi) ? Math.ceil(hi / half) * half : zonedMs(date, 16, 30, tz);
+  end = Math.min(end, dayEnd);
+  if (end - lo < half) lo = end - half;
+  return [lo, end];
+}

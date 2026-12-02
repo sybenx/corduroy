@@ -1,6 +1,7 @@
 // Tiny stand-in for the Corduroy server, for developing the web map without it.
-// Contract-shaped responses (schema/openapi.yaml v0.2.2) for a made-up resort,
-// plus a live stream with a few simulated riders. No dependencies.
+// Contract-shaped responses (schema/openapi.yaml v0.2.3) for a made-up resort,
+// plus a live stream with a few simulated riders, chat, photos and a video,
+// yesterday's day, and the join flow (group code POWDER). No dependencies.
 //
 //   node dev/mock-server.mjs            # http://localhost:8787, serves ../dist too
 //   PORT=9000 node dev/mock-server.mjs
@@ -9,8 +10,9 @@
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
 //   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
 import { createServer, request as httpRequest } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
+import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildMockTiles } from './mock-tiles.mjs';
@@ -76,6 +78,11 @@ const BOUNDARY = [[
 ]];
 
 const fc = (features) => ({ type: 'FeatureCollection', features });
+{
+  let n = 200000;
+  for (const r of Object.values(RUNS)) r.osm_id = `way/${n++}`;
+  for (const l of Object.values(LIFTS)) l.osm_id = `way/${n++}`;
+}
 const boundaryGeo = fc([{ type: 'Feature', properties: { name: 'Juniper Ridge' }, geometry: { type: 'Polygon', coordinates: BOUNDARY } }]);
 let osm = 100000;
 // Shaped like the pipeline's runs.geojson (contract 0.2.2): lines and areas,
@@ -86,14 +93,14 @@ const runFeature = (name, difficulty, geometry, type = 'downhill', rel = false) 
   geometry,
 });
 const runsGeo = fc(SCENARIO === 'boundary-only' ? [] : [
-  ...Object.values(RUNS).map((r) => runFeature(r.name, r.difficulty, { type: 'LineString', coordinates: r.coords })),
+  ...Object.values(RUNS).map((r) => ({ ...runFeature(r.name, r.difficulty, { type: 'LineString', coordinates: r.coords }), properties: { osm_id: r.osm_id, name: r.name, 'piste:type': 'downhill', 'piste:difficulty': r.difficulty, difficulty: r.difficulty } })),
   runFeature('Eagle Bowl', 'expert', { type: 'Polygon', coordinates: [[
     [-113.0905, 47.2128], [-113.0868, 47.2126], [-113.0846, 47.2072], [-113.0866, 47.2018], [-113.0905, 47.2022], [-113.0922, 47.2075], [-113.0905, 47.2128],
   ]] }, 'downhill', true),
   runFeature('Valley Loop', 'easy', { type: 'LineString', coordinates: curve([-113.1240, 47.1880], [-113.1250, 47.2040], 0.0018, 3) }, 'nordic'),
 ]);
 const liftsGeo = fc(SCENARIO === 'boundary-only' ? [] : Object.values(LIFTS).map((l) => ({
-  type: 'Feature', properties: { osm_id: `way/${osm++}`, name: l.name, aerialway: l.aerialway }, geometry: { type: 'LineString', coordinates: l.coords },
+  type: 'Feature', properties: { osm_id: l.osm_id, name: l.name, aerialway: l.aerialway }, geometry: { type: 'LineString', coordinates: l.coords },
 })));
 
 const tiles = SCENARIO === '3d'
@@ -140,22 +147,33 @@ function along(c, d) {
 }
 
 // A loop is a list of legs; each leg is a line ridden at a speed.
-function leg(coords, speed) { return { coords, speed, len: polyLen(coords).total, dur: (polyLen(coords).total / speed) * 1000 }; }
+function leg(src, speed, type) {
+  const len = polyLen(src.coords).total;
+  const c = src.coords;
+  return {
+    coords: c, speed, len, dur: (len / speed) * 1000, type, name: src.name, difficulty: src.difficulty ?? null,
+    osm_id: src.osm_id, vertical: Math.abs(altAt(c[c.length - 1][1]) - altAt(c[0][1])),
+  };
+}
+const lift = (k, speed) => leg(LIFTS[k], speed, 'lift');
+const run = (k, speed) => leg(RUNS[k], speed, 'run');
 const LOOPS = {
   // Maya: Express up, Whiskey Jack + traverse down, Express up, Long Shot down.
-  [RIDERS[0].id]: [leg(LIFTS.express.coords, 5), leg(RUNS.whiskey.coords, 13), leg(RUNS.traverse.coords, 9), leg(LIFTS.express.coords, 5), leg(RUNS.longshot.coords, 11)],
+  [RIDERS[0].id]: [lift('express', 2.6), run('whiskey', 8), run('traverse', 6), lift('express', 2.6), run('longshot', 7)],
   // Theo: Gondola up, Thunder Bowl + catwalk, Gondola up, Kestrel.
-  [RIDERS[1].id]: [leg(LIFTS.gondola.coords, 6), leg(RUNS.thunder.coords, 15), leg(RUNS.catwalk.coords, 8), leg(LIFTS.gondola.coords, 6), leg(RUNS.kestrel.coords, 14)],
+  [RIDERS[1].id]: [lift('gondola', 4.5), run('thunder', 9), run('catwalk', 5), lift('gondola', 4.5), run('kestrel', 8)],
   // Jun: Gondola up, Sunday Stroll.
-  [RIDERS[2].id]: [leg(LIFTS.gondola.coords, 6), leg(RUNS.sunday.coords, 8)],
+  [RIDERS[2].id]: [lift('gondola', 4.5), run('sunday', 5)],
   // Ava: Express up, Lodgepole.
-  [RIDERS[3].id]: [leg(LIFTS.express.coords, 5), leg(RUNS.lodgepole.coords, 9)],
+  [RIDERS[3].id]: [lift('express', 2.6), run('lodgepole', 6)],
   // Leo: Little Bear laps.
-  [RIDERS[4].id]: [leg(LIFTS.bear.coords, 2.5), leg(RUNS.bunny.coords, 4)],
+  [RIDERS[4].id]: [lift('bear', 1.8), run('bunny', 3)],
 };
 const OFFSET = { [RIDERS[0].id]: 0, [RIDERS[1].id]: 410_000, [RIDERS[2].id]: 90_000, [RIDERS[3].id]: 250_000, [RIDERS[4].id]: 30_000 };
 
 const START = Date.now();
+// Riders who joined during a mock run have no simulated day.
+const simulated = () => RIDERS.filter((r) => LOOPS[r.id]);
 const dayStart = START - 3 * 3600_000; // everyone started three hours ago
 // When each rider's tracker went quiet (null = still riding).
 const STOP_AT = {
@@ -206,6 +224,7 @@ function lastSeen(riderId, now = Date.now()) {
     rider_id: riderId,
     t,
     state: PAUSED.has(riderId) ? 'paused' : 'riding',
+    state_since: PAUSED.has(riderId) ? STOP_AT[riderId] : dayStart,
     low_power: batt <= 20 || undefined,
     batt,
     stale,
@@ -239,33 +258,193 @@ function trip() {
 }
 const group = { id: GROUP_ID, name: 'The Test Crew', riders: RIDERS };
 
-function stats(riderId) {
-  const n = RIDERS.findIndex((r) => r.id === riderId);
-  return { rider_id: riderId, vertical_m: 2400 + n * 310, distance_m: 21000 + n * 1800, top_speed_mps: 16 + n, run_count: 7 + n, named_runs: ['Long Shot', 'Kestrel'], biggest_air_ms: n === 1 ? 640 : null };
+// Local wall time in the resort zone to UTC ms.
+function zoned(date, hh, mm) {
+  const guess = Date.parse(`${date}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00Z`);
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(guess);
+  const g = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  const asLocal = Date.parse(`${g.year}-${g.month}-${g.day}T${g.hour}:${g.minute}:00Z`);
+  return guess + (guess - asLocal);
 }
 
-function day(date, since) {
+/** The stretch of a date each rider was out: today since this morning, yesterday a full day. */
+function dayWindow(date, now = Date.now()) {
+  const today = localDate(now);
+  if (date === today) return [dayStart, now];
+  if (date === addDays(today, -1)) return [zoned(date, 9, 20), zoned(date, 15, 45)];
+  return null;
+}
+
+/** Runs and lifts each rider did, straight from the simulation. */
+function segmentsFor(riderId, from, to) {
+  const loop = LOOPS[riderId];
+  const cycle = loop.reduce((s, l) => s + l.dur, 0);
+  const stop = STOP_AT[riderId];
+  if (stop && stop < to && stop > from) to = stop;
+  let x = ((from - dayStart + OFFSET[riderId]) % cycle + cycle) % cycle;
+  let i = 0;
+  while (x > loop[i].dur) { x -= loop[i].dur; i = (i + 1) % loop.length; }
+  const out = [];
+  let t = from - x;
+  while (t < to) {
+    const l = loop[i];
+    const start = Math.max(t, from), end = Math.min(t + l.dur, to);
+    if (end - start > 30_000) {
+      const frac = (end - start) / l.dur;
+      out.push({
+        rider_id: riderId, type: l.type, start: Math.round(start), end: Math.round(end), osm_id: l.osm_id, name: l.name,
+        difficulty: l.type === 'run' ? l.difficulty : null,
+        vertical_m: Math.round(l.vertical * frac), distance_m: Math.round(l.len * frac), top_speed_mps: +(l.speed * (l.type === "run" ? 1.8 : 1)).toFixed(1),
+      });
+    }
+    t += l.dur;
+    i = (i + 1) % loop.length;
+  }
+  return out;
+}
+
+function eventsFor(riderId, segs) {
+  const ev = [];
+  if (riderId === RIDERS[1].id) {
+    segs.filter((s) => s.type === 'run' && s.name === 'Thunder Bowl').forEach((s, n) => {
+      ev.push({ id: `e${riderId.slice(-2)}${s.start}`, rider_id: riderId, t: s.start + 40_000, type: 'jump', airtime_ms: 420 + ((n * 173) % 500) });
+    });
+  }
+  if (STOP_AT[riderId] && PAUSED.has(riderId) && segs.length && segs[segs.length - 1].end >= STOP_AT[riderId] - 60_000) {
+    ev.push({ id: `p${riderId.slice(-2)}`, rider_id: riderId, t: STOP_AT[riderId], type: 'state', state: 'paused' });
+  }
+  return ev;
+}
+
+function statsFor(riderId, segs, events) {
+  const runs = segs.filter((s) => s.type === 'run');
+  const named = [];
+  for (const r of runs) if (r.name && !named.includes(r.name)) named.push(r.name);
+  const air = events.filter((e) => e.type === 'jump').map((e) => e.airtime_ms);
+  return {
+    rider_id: riderId,
+    vertical_m: runs.reduce((s, r) => s + r.vertical_m, 0),
+    distance_m: segs.reduce((s, r) => s + r.distance_m, 0),
+    top_speed_mps: runs.reduce((m, r) => Math.max(m, r.top_speed_mps), 0),
+    run_count: runs.length,
+    named_runs: named,
+    biggest_air_ms: air.length ? Math.max(...air) : null,
+  };
+}
+
+// ---------------------------------------------------------------- chat
+const TOKENS = new Map([['dev-token', RIDERS[0].id]]);
+const riderFor = (req) => {
+  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+  return m ? TOKENS.get(m[1]) ?? null : null;
+};
+const MESSAGES = [];
+function seedMessages() {
+  const today = localDate(START);
+  const y = addDays(today, -1);
+  const add = (r, t, text) => MESSAGES.push({ id: randomUUID(), rider_id: RIDERS[r].id, t: Math.round(t), text, trip_id: TRIP_ID });
+  add(0, zoned(y, 9, 41), 'First chair. It is so quiet up here');
+  add(1, zoned(y, 12, 5), 'Lunch at the base lodge?');
+  add(3, zoned(y, 12, 7), 'Yes! Grab a table by the window');
+  add(0, dayStart + 38 * 60_000, 'Fresh snow on Whiskey Jack, come over');
+  add(1, dayStart + 95 * 60_000, 'Meet at the gondola at noon?');
+  add(2, dayStart + 99 * 60_000, 'See you there');
+  add(4, dayStart + 130 * 60_000, 'I did the Bunny Hop five times!!');
+  add(0, START - 12 * 60_000, 'Anyone up for Thunder Bowl?');
+  add(1, START - 4 * 60_000, 'On my way up the gondola');
+  MESSAGES.sort((a, b) => a.t - b.t);
+}
+seedMessages();
+
+// ---------------------------------------------------------------- media
+const MEDIA = [];
+function seedMedia() {
+  const today = localDate(START);
+  const y = addDays(today, -1);
+  const add = (r, t, kind, hue, extra = {}) => {
+    const rider = RIDERS[r];
+    const p = point(rider.id, t);
+    const id = randomUUID();
+    const pub = rider.media_public;
+    const sig = pub ? '' : '?sig=dev';
+    MEDIA.push({
+      id, rider_id: rider.id, trip_id: TRIP_ID, kind, taken_at: Math.round(t), lat: p.lat, lon: p.lon, position_source: 'exif',
+      duration_ms: kind === 'video' ? 4000 : null, width: 1600, height: 1200, file_name: kind === 'video' ? `VID_${String(MEDIA.length + 1).padStart(4, '0')}.webm` : `IMG_${String(MEDIA.length + 1).padStart(4, '0')}.svg`,
+      public: pub, preview_url: `/dev/media/${id}/preview.svg${sig}`, original_url: kind === 'video' ? `/dev/media/${id}/original.webm${sig}` : `/dev/media/${id}/original.svg${sig}`,
+      hue, ...extra,
+    });
+  };
+  add(0, zoned(y, 10, 15), 'photo', 205);
+  add(1, zoned(y, 13, 40), 'photo', 30);
+  add(0, dayStart + 52 * 60_000, 'photo', 210);
+  add(1, dayStart + 101 * 60_000, 'video', 190);
+  add(2, dayStart + 128 * 60_000, 'photo', 150);
+  add(4, dayStart + 140 * 60_000, 'photo', 280);
+  add(3, START - 31 * 60_000, 'photo', 20);
+}
+seedMedia();
+const visibleMedia = (req) => MEDIA.filter((m) => m.public || riderFor(req)).map(({ hue, ...m }) => m);
+
+function photoSvg(hue, label) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1200" width="1600" height="1200">
+<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="hsl(${hue} 70% 62%)"/><stop offset="1" stop-color="hsl(${hue} 60% 88%)"/></linearGradient></defs>
+<rect width="1600" height="1200" fill="url(#s)"/><circle cx="1240" cy="260" r="90" fill="#fff6d0" opacity=".9"/>
+<path d="M0 820 L360 420 L560 640 L860 300 L1240 760 L1600 560 L1600 1200 L0 1200Z" fill="#fff"/>
+<path d="M360 420 L430 500 L390 495 L360 470 L320 520Z M860 300 L960 430 L900 420 L860 390 L800 440Z" fill="#d5deea"/>
+<path d="M0 1000 Q400 880 800 980 T1600 940 L1600 1200 L0 1200Z" fill="#eef2f7"/>
+<g fill="hsl(150 25% 28%)">${[120, 220, 1380, 1480].map((x) => `<path d="M${x} 1010 l40 -150 l40 150Z"/>`).join('')}</g>
+<text x="60" y="1140" font-family="sans-serif" font-size="44" fill="#56606e">${label}</text></svg>`;
+}
+const CLIP = join(here, 'fixtures', 'clip.webm');
+
+function zipEmpty() { const b = Buffer.alloc(22); b.writeUInt32LE(0x06054b50, 0); return b; }
+
+// ---------------------------------------------------------------- join
+const PALETTE = ['#e5484d', '#f76b15', '#ffc53d', '#30a46c', '#12a594', '#0090ff', '#3e63dd', '#8e4ec6', '#d6409f', '#8d8d86'];
+const DEVICES = new Map();
+let joinN = 0;
+function joinScreen() {
+  return { group, palette: PALETTE.map((color) => ({ color, taken_by: RIDERS.find((r) => r.color === color)?.id ?? null })) };
+}
+const VAPID = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'jwk' });
+const vapidRaw = Buffer.concat([Buffer.from([4]), Buffer.from(VAPID.x, 'base64url'), Buffer.from(VAPID.y, 'base64url')]).toString('base64url');
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let b = '';
+    req.on('data', (d) => { b += d; });
+    req.on('end', () => { try { resolve(JSON.parse(b || 'null')); } catch { resolve(undefined); } });
+  });
+}
+
+function day(date, since, req) {
   const now = Date.now();
   const t = trip();
   const today = localDate(now);
   const isToday = date === today;
-  const from = since ? Number(since) : dayStart;
-  const tracks = isToday ? RIDERS.map((r) => trackFor(r.id, from + 1, now)).filter((tr) => tr.t.length) : [];
+  const win = dayWindow(date, now);
+  const from = since ? Number(since) : win ? win[0] : 0;
+  const tracks = win ? simulated().map((r) => trackFor(r.id, Math.max(from + 1, win[0]), win[1])).filter((tr) => tr.t.length) : [];
+  const segs = win ? simulated().flatMap((r) => segmentsFor(r.id, win[0], win[1])) : [];
+  const events = win ? simulated().flatMap((r) => eventsFor(r.id, segs.filter((s) => s.rider_id === r.id))) : [];
+  const stats = win ? simulated().map((r) => statsFor(r.id, segs.filter((s) => s.rider_id === r.id), events.filter((e) => e.rider_id === r.id))) : [];
+  const inDay = (ms) => localDate(ms) === date;
+  const media = visibleMedia(req).filter((m) => inDay(m.taken_at) && (!since || m.taken_at > Number(since)));
   return {
     trip: t,
     date,
     cursor: String(now),
     riders: RIDERS,
     tracks,
-    segments: [],
-    events: [],
-    media: [],
+    segments: segs,
+    events,
+    media,
     ...(since ? { removed_media: [] } : {}),
-    messages: [],
-    stats: isToday ? RIDERS.map((r) => stats(r.id)) : [],
-    ...(isToday ? { last_seen: RIDERS.map((r) => lastSeen(r.id, now)) } : {}),
+    messages: MESSAGES.filter((m) => inDay(m.t) && (!since || m.t > Number(since))),
+    stats,
+    ...(isToday ? { last_seen: simulated().map((r) => lastSeen(r.id, now)) } : {}),
     processed_until: now - 15 * 60_000,
-    media_zip_url: null,
+    media_zip_url: media.length ? `/api/trips/${TRIP_ID}/days/${date}/media.zip${visibleMedia(req).some((m) => !m.public) ? '?sig=dev' : ''}` : null,
   };
 }
 
@@ -301,12 +480,13 @@ const server = createServer(async (req, res) => {
   const p = url.pathname;
   if (PROXY && (p.startsWith('/api/') || p.startsWith('/packages/'))) return proxy(req, res);
   try {
-    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.2.2' });
+    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.2.3' });
     if (p === '/api/group') return json(res, 200, group);
     if (p === '/api/trips') return json(res, 200, { trips: [trip()] });
     if (p === '/api/me') {
-      if (!req.headers.authorization) return err(res, 401, 'unauthorized', 'no token');
-      return json(res, 200, { rider: RIDERS[0], device_id: 'd0000000-0000-4000-8000-000000000001', platform: 'web', group });
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      return json(res, 200, { rider: RIDERS.find((r) => r.id === who), device_id: 'd0000000-0000-4000-8000-000000000001', platform: 'web', group });
     }
     if (p === `/api/resorts/${RESORT_ID}/package`) {
       const files = {};
@@ -337,11 +517,78 @@ const server = createServer(async (req, res) => {
     m = p.match(/^\/api\/trips\/([^/]+)\/days\/(\d{4}-\d{2}-\d{2})$/);
     if (m) {
       if (m[1] !== TRIP_ID) return err(res, 404, 'not_found', 'no such trip');
-      return json(res, 200, day(m[2], url.searchParams.get('since')));
+      return json(res, 200, day(m[2], url.searchParams.get('since'), req));
+    }
+    m = p.match(/^\/api\/trips\/([^/]+)\/days\/(\d{4}-\d{2}-\d{2})\/media\.zip$/);
+    if (m) {
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="corduroy-${m[2]}.zip"` });
+      return res.end(zipEmpty());
+    }
+    if (p === '/api/messages' && req.method === 'GET') {
+      const before = Number(url.searchParams.get('before') || Infinity);
+      const limit = Math.min(200, Number(url.searchParams.get('limit') || 50));
+      return json(res, 200, { messages: MESSAGES.filter((x) => x.t < before).sort((a, b) => b.t - a.t).slice(0, limit) });
+    }
+    if (p === '/api/messages' && req.method === 'POST') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const body = await readBody(req);
+      if (!body || typeof body.text !== 'string' || !body.text.trim() || !body.id || typeof body.t !== 'number') return err(res, 422, 'invalid', 'bad message');
+      const old = MESSAGES.find((x) => x.id === body.id);
+      if (old) return json(res, 200, old);
+      const msg = { id: body.id, rider_id: who, t: body.t, text: body.text.slice(0, 2000), trip_id: TRIP_ID };
+      MESSAGES.push(msg);
+      for (const c of clients) send(c, 'message', { message: msg });
+      return json(res, 200, msg);
+    }
+    if (p === '/api/group/riders') {
+      if ((url.searchParams.get('code') || '').trim().toUpperCase() !== 'POWDER') return err(res, 403, 'bad_code', 'wrong code');
+      return json(res, 200, joinScreen());
+    }
+    if (p === '/api/join' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (!body || (body.code || '').trim().toUpperCase() !== 'POWDER') return err(res, 403, 'bad_code', 'wrong code');
+      if (DEVICES.has(body.device_id)) return json(res, 200, DEVICES.get(body.device_id));
+      let rider;
+      if (body.rider_id) {
+        rider = RIDERS.find((r) => r.id === body.rider_id);
+        if (!rider) return err(res, 422, 'invalid', 'no such rider');
+      } else {
+        if (!body.name || !body.color) return err(res, 422, 'invalid', 'name and color');
+        if (RIDERS.some((r) => r.name.toLowerCase() === body.name.trim().toLowerCase())) return err(res, 409, 'name_taken', 'name taken');
+        if (RIDERS.some((r) => r.color === body.color)) return err(res, 409, 'color_taken', 'color taken');
+        rider = { id: randomUUID(), name: body.name.trim(), color: body.color, avatar_url: null, media_public: true };
+        RIDERS.push(rider);
+        for (const c of clients) send(c, 'rider', { rider });
+      }
+      const token = `dev-token-${++joinN}`;
+      TOKENS.set(token, rider.id);
+      const out = { token, rider, device_id: body.device_id, group };
+      DEVICES.set(body.device_id, out);
+      return json(res, 200, out);
+    }
+    if (p === '/api/push/vapid-key') return json(res, 200, { public_key: vapidRaw });
+    if (p === '/api/device/push') {
+      if (!riderFor(req)) return err(res, 401, 'unauthorized', 'no token');
+      await readBody(req);
+      res.writeHead(204); return res.end();
+    }
+    m = p.match(/^\/dev\/media\/([^/]+)\/(preview|original)\.(svg|webm)$/);
+    if (m) {
+      const item = MEDIA.find((x) => x.id === m[1]);
+      if (!item || (!item.public && url.searchParams.get('sig') !== 'dev')) return err(res, 404, 'not_found', 'no media');
+      const dl = url.searchParams.get('download') === '1' ? { 'content-disposition': `attachment; filename="${item.file_name}"` } : {};
+      if (m[3] === 'webm') {
+        if (!existsSync(CLIP)) return err(res, 404, 'not_found', 'run node dev/make-clip.mjs');
+        return sendRange(req, res, readFileSync(CLIP), 'video/webm', dl);
+      }
+      const who = RIDERS.find((r) => r.id === item.rider_id)?.name ?? '';
+      res.writeHead(200, { 'content-type': 'image/svg+xml', ...dl });
+      return res.end(photoSvg(item.hue, `${who}, ${new Date(item.taken_at).toLocaleTimeString('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' })}`));
     }
     if (p === '/api/stream') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-      send(res, 'snapshot', { server_time: Date.now(), trip: trip(), riders: RIDERS, last_seen: RIDERS.map((r) => lastSeen(r.id)) });
+      send(res, 'snapshot', { server_time: Date.now(), trip: trip(), riders: RIDERS, last_seen: simulated().map((r) => lastSeen(r.id)) });
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return;
@@ -358,9 +605,9 @@ const server = createServer(async (req, res) => {
   }
 });
 
-function sendRange(req, res, buf) {
+function sendRange(req, res, buf, type = 'application/vnd.pmtiles', extra = {}) {
   const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
-  const head = { 'content-type': 'application/vnd.pmtiles', 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=60' };
+  const head = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=60', ...extra };
   if (!r) { res.writeHead(200, { ...head, 'content-length': buf.length }); return res.end(buf); }
   const start = +r[1];
   const end = Math.min(r[2] ? +r[2] : buf.length - 1, buf.length - 1);
@@ -392,7 +639,7 @@ let tick = 0;
 setInterval(() => {
   tick++;
   const now = Date.now();
-  for (const r of RIDERS) {
+  for (const r of simulated()) {
     if (STALE.has(r.id)) continue;
     if (PAUSED.has(r.id) && tick % Math.round(45000 / PING_MS) !== 0) continue;
     const ping = lastSeen(r.id, now);
@@ -405,5 +652,17 @@ setInterval(() => {
   const r = RIDERS[Math.floor(Math.random() * 2)];
   for (const c of clients) send(c, 'day_updated', { trip_id: TRIP_ID, date: localDate(Date.now()), rider_id: r.id });
 }, Number(process.env.MOCK_DAY_UPDATED_MS || 30_000));
+
+// A new photo shows up live a little after start.
+setTimeout(() => {
+  const r = RIDERS[0];
+  const t = Date.now() - 20_000;
+  const pnt = point(r.id, t);
+  const id = randomUUID();
+  const item = { id, rider_id: r.id, trip_id: TRIP_ID, kind: 'photo', taken_at: t, lat: pnt.lat, lon: pnt.lon, position_source: 'exif', duration_ms: null, width: 1600, height: 1200, file_name: 'IMG_LIVE.svg', public: true, preview_url: `/dev/media/${id}/preview.svg`, original_url: null, hue: 330 };
+  MEDIA.push(item);
+  const { hue, ...pub } = item;
+  for (const c of clients) send(c, 'media', { media: pub });
+}, Number(process.env.MOCK_LIVE_MEDIA_MS || 25_000));
 
 server.listen(PORT, () => console.log(`mock Corduroy server on http://localhost:${PORT} (${SCENARIO})`));
