@@ -18,8 +18,8 @@ struct BatteryReading: Codable, Equatable {
 enum GPSMode: String, Codable, Equatable {
     /// Location fully off.
     case off
-    /// Coarse location only (cell towers). Near-zero power, but it keeps iOS from suspending the app,
-    /// so timers, motion updates and the next GPS check keep running in the pocket.
+    /// Coarse location only (about 100 m: Wi-Fi and cell, GPS now and then). Low power, and it keeps
+    /// iOS from suspending the app, so timers, motion updates and the next GPS check keep running.
     case keepAlive
     /// Best accuracy, about one fix per second.
     case high
@@ -56,6 +56,14 @@ enum WakePlanner {
         if let armed, armed <= target + 500 { return nil }
         return target
     }
+
+    /// While tracking, ticks come at least once a heartbeat. A gap far longer than that means iOS
+    /// had the app suspended (or the phone was off). Returns the gap in ms, nil for a normal one.
+    static func sleptFor(lastTick: Int64?, now: Int64) -> Int64? {
+        guard let lastTick else { return nil }
+        let gap = now - lastTick
+        return gap > 2 * heartbeatMs ? gap : nil
+    }
 }
 
 /// A short stretch of best-accuracy GPS while the hardware is otherwise coarse.
@@ -88,6 +96,8 @@ enum StartRefusal: Equatable {
     case batteryLow(pct: Int)
     case noFix
     case outside(meters: Double)
+    /// The trip's timezone or lifts-close time cannot be read (contract 0.3.2).
+    case badConfig
 }
 
 enum TrackerOutput: Equatable {
@@ -119,6 +129,8 @@ struct MachineState: Codable, Equatable {
     var lastUsable: Fix?
     /// Start of the current run of clearly-outside fixes.
     var outsideSince: Int64?
+    /// How far past boundary plus buffer the last good outside fix was.
+    var outsideMeters: Double?
     /// Latest recorded fix (always inside boundary plus buffer).
     var lastInside: Fix?
     var lastRecordedT: Int64?
@@ -133,6 +145,8 @@ struct MachineState: Codable, Equatable {
     var lastProbeEndedAt: Int64?
     var battery: BatteryReading?
     var lastSeenNow: Int64?
+    /// Why the phone can't record right now, if it can't (contract `TrackerFault`).
+    var fault: TrackerFault?
 
     init() {}
 
@@ -149,6 +163,7 @@ struct MachineState: Codable, Equatable {
         anchor = try? c.decodeIfPresent(Fix.self, forKey: .anchor)
         lastUsable = try? c.decodeIfPresent(Fix.self, forKey: .lastUsable)
         outsideSince = try? c.decodeIfPresent(Int64.self, forKey: .outsideSince)
+        outsideMeters = try? c.decodeIfPresent(Double.self, forKey: .outsideMeters)
         lastInside = try? c.decodeIfPresent(Fix.self, forKey: .lastInside)
         lastRecordedT = try? c.decodeIfPresent(Int64.self, forKey: .lastRecordedT)
         lastFixT = try? c.decodeIfPresent(Int64.self, forKey: .lastFixT)
@@ -161,6 +176,7 @@ struct MachineState: Codable, Equatable {
         lastProbeEndedAt = try? c.decodeIfPresent(Int64.self, forKey: .lastProbeEndedAt)
         battery = try? c.decodeIfPresent(BatteryReading.self, forKey: .battery)
         lastSeenNow = try? c.decodeIfPresent(Int64.self, forKey: .lastSeenNow)
+        fault = try? c.decodeIfPresent(TrackerFault.self, forKey: .fault)
     }
 }
 
@@ -221,6 +237,8 @@ struct TrackerMachine {
         var c: [Int64] = []
         if let d = s.dayOverAt { c.append(d) }
         if let w = s.window { c.append(w.deadline) } else if let n = s.nextWindowAt { c.append(n) }
+        // The boundary stop is due on time even if no fix arrives (contract 0.3: "when the timer reaches").
+        if let since = s.outsideSince { c.append(since + Int64(t.outsideStopS) * 1000) }
         if s.state == .riding {
             c.append((s.lastPingAt ?? now) + Int64(t.liveIntervalS) * 1000)
             c.append((s.lastMovementAt ?? now) + Int64(t.pauseAfterStillS) * 1000)
@@ -281,13 +299,15 @@ struct TrackerMachine {
         if isTracking { return .alreadyTracking }
         guard let c = config else { return .noConfig }
         guard let trip = c.trip, boundary != nil, let clock else { return .noTrip }
+        // A timezone or lifts-close the phone can't read would make "day over" wrong: refuse (0.3.2).
+        guard clock.zoneKnown, let dayOver = computeDayOver(dayOf: now) else { return .badConfig }
         switch clock.status(of: trip, at: now) {
         case .upcoming: return .tripNotStarted(startDate: trip.startDate)
         case .past: return .tripOver
         case .current: break
         }
-        if let d = computeDayOver(dayOf: now), now >= d { return .dayOver(at: d) }
-        if let b = s.battery, !b.charging, let lvl = b.level, lvl < c.tunables.batteryStopPct {
+        if now >= dayOver { return .dayOver(at: dayOver) }
+        if let b = s.battery, !b.charging, let lvl = b.level, lvl <= c.tunables.batteryStopPct {
             return .batteryLow(pct: lvl)
         }
         return nil
@@ -350,9 +370,11 @@ struct TrackerMachine {
         if acc <= t.outsideMinAccuracyM {
             if inside {
                 s.outsideSince = nil
+                s.outsideMeters = nil
             } else {
                 let since = s.outsideSince ?? f.t
                 s.outsideSince = since
+                s.outsideMeters = dOut - b.bufferM
                 if f.t - since >= Int64(t.outsideStopS) * 1000 {
                     enterStopped(.boundary, now: now, at: now, meters: dOut - b.bufferM)
                     return
@@ -391,7 +413,7 @@ struct TrackerMachine {
         s.battery = b
         guard isTracking, let t = tunables else { return }
         sanitizeClock(now)
-        if !b.charging, let lvl = b.level, lvl < t.batteryStopPct {
+        if !b.charging, let lvl = b.level, lvl <= t.batteryStopPct {
             enterStopped(.lowBattery, now: now, at: now)
             return
         }
@@ -412,9 +434,14 @@ struct TrackerMachine {
     }
 
     mutating func tick(now: Int64) {
-        guard isTracking, tunables != nil else { return }
+        guard isTracking, let t = tunables else { return }
         sanitizeClock(now)
         if dayOverCheck(now) { return }
+        // The outside timer stops tracking when it runs out, fix or no fix (also while Paused).
+        if let since = s.outsideSince, now - since >= Int64(t.outsideStopS) * 1000 {
+            enterStopped(.boundary, now: now, at: now, meters: s.outsideMeters)
+            return
+        }
         if let w = s.window, now >= w.deadline {
             switch w.purpose {
             case .probe:
@@ -443,6 +470,7 @@ struct TrackerMachine {
         sanitizeClock(now)
         s.window = nil
         s.outsideSince = nil
+        s.outsideMeters = nil
         if dayOverCheck(now) { return }
         switch s.state {
         case .riding:
@@ -455,6 +483,23 @@ struct TrackerMachine {
         default:
             break
         }
+    }
+
+    /// The phone can or can't record right now (location off, no permission, approximate only,
+    /// background restricted, app closed). A new fault goes out once on a `state` event, then on
+    /// every ping while it lasts; clearing it sends a ping without it (contract `TrackerFault`).
+    mutating func setFault(_ f: TrackerFault?, now: Int64) {
+        guard f != s.fault else { return }
+        s.fault = f
+        guard isTracking else { return }
+        sanitizeClock(now)
+        if let f {
+            emit(.log("can't record: \(f.rawValue)"))
+            emit(.event(stateEvent(t: now, fault: f)))
+        } else {
+            emit(.log("can record again"))
+        }
+        sendPing(now)
     }
 
     /// A fresh ping for the current state, used to resend a state change that failed to go out.
@@ -552,6 +597,12 @@ struct TrackerMachine {
             }
             if s.anchor == nil { s.anchor = f }
             s.lastUsable = f
+            // The check's own fix is the freshest position: it rides along on the paused ping
+            // when it is inside and accurate enough to send (never a position from outside).
+            if let b = boundary, b.contains(f), (f.acc ?? .infinity) <= t.recordMaxAccuracy,
+               f.t > (s.lastInside?.t ?? 0) {
+                s.lastInside = f
+            }
         }
         let cur = s.probeIntervalS ?? t.pausedCheckMin
         let next = min(max(cur * 2, t.pausedCheckMin), t.pausedCheckMax)
@@ -559,6 +610,8 @@ struct TrackerMachine {
         s.nextWindowAt = now + Int64(next) * 1000
         let seen = f.map { "±\(Int($0.acc ?? -1)) m fix" } ?? "no good fix"
         emit(.log("GPS check: \(seen), no movement; next in \(next) s"))
+        // Contract 0.3.0: a live ping after each check, so the map knows the phone is alive.
+        sendPing(now)
     }
 
     private mutating func resumeRiding(_ f: Fix, evidence: Movement, now: Int64) {
@@ -609,6 +662,7 @@ struct TrackerMachine {
         s.nextWindowAt = nil
         s.probeIntervalS = nil
         s.pingPending = false
+        s.fault = nil  // a stopped tracker is not "unable to record"
         let kind: TransitionNote.Kind
         switch r {
         case .boundary: kind = .boundary
@@ -627,7 +681,7 @@ struct TrackerMachine {
 
     func lowPower(for b: BatteryReading?) -> Bool {
         guard let t = tunables, let b, !b.charging, let lvl = b.level else { return false }
-        return lvl < t.batteryLowPct
+        return lvl <= t.batteryLowPct
     }
 
     private mutating func openWindow(_ p: GPSWindow.Purpose, now: Int64) {
@@ -674,12 +728,12 @@ struct TrackerMachine {
         return LivePing(t: now, batt: min(100, max(0, s.battery?.level ?? 100)),
                         state: s.state == .off ? .stopped : s.state,
                         reason: s.state == .stopped ? s.stopReason : nil,
-                        lowPower: s.lowPower, fix: fix)
+                        lowPower: s.lowPower, fault: s.fault, fix: fix)
     }
 
-    private func stateEvent(t: Int64) -> EventIn {
+    private func stateEvent(t: Int64, fault: TrackerFault? = nil) -> EventIn {
         EventIn(id: makeID(), t: t, type: "state", airtimeMs: nil, state: s.state,
-                reason: s.state == .stopped ? s.stopReason : nil, lowPower: s.lowPower)
+                reason: s.state == .stopped ? s.stopReason : nil, lowPower: s.lowPower, fault: fault)
     }
 
     private mutating func emit(_ o: TrackerOutput) { outbox.append(o) }

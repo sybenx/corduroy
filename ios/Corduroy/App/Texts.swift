@@ -56,6 +56,7 @@ enum Texts {
         case .batteryLow(let pct): return "Battery is at \(pct)%. Charge up to start tracking."
         case .noFix: return "Can't find your location yet. Step outside and tap START again."
         case .outside(let m): return "You're \(distance(m)) from \(resort ?? "the resort"). START works once you're there."
+        case .badConfig: return "This trip's setup can't be read, so START can't tell when the day ends. Ask whoever runs the server to check the trip."
         }
     }
 

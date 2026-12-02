@@ -1,6 +1,6 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.2.1). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.3.2). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
 /// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
@@ -14,6 +14,18 @@ enum StopReason: String, Codable, Equatable {
     case dayOver = "day_over"
     case user
     case lowBattery = "low_battery"
+}
+
+/// Contract `TrackerFault` (0.3.0): the phone can't record right now although the rider did not stop.
+/// Sent on a `state` event once when it starts, and on every ping while it lasts (a ping without it
+/// clears it on the server).
+enum TrackerFault: String, Codable, Equatable {
+    case locationOff = "location_off"
+    case noPermission = "no_permission"
+    case approximateLocation = "approximate_location"
+    case backgroundRestricted = "background_restricted"
+    case restartBlocked = "restart_blocked"
+    case appClosed = "app_closed"
 }
 
 /// One GPS fix. `spdAcc` is kept on the phone for the movement rule and never uploaded.
@@ -54,8 +66,8 @@ struct Point: Codable, Equatable {
     var acc: Double?
 }
 
-/// Contract `Tunables`. The 13 contract fields are required. The optional fields are proposed in
-/// ios/CONTRACT-REQUESTS.md: the app reads them when the server sends them and falls back to the
+/// Contract `Tunables`. The 13 contract fields are required. The optional ones (0.3.0) use the
+/// contract's defaults when the server leaves them out: the app reads them when sent and falls back to the
 /// documented defaults in `TunableDefaults` otherwise, so the server can retune them without a reinstall.
 struct Tunables: Codable, Equatable {
     var fixIntervalMs: Int
@@ -72,7 +84,7 @@ struct Tunables: Codable, Equatable {
     var batchMaxPoints: Int
     var maxChunkBytes: Int
 
-    // Proposed (not in contract 0.2.1 yet).
+    // Optional in the contract (0.3.0); defaults below.
     var moveRadiusM: Double?
     var moveSpeedMps: Double?
     var goodFixAccuracyM: Double?
@@ -109,7 +121,7 @@ struct Tunables: Codable, Equatable {
     }
 }
 
-/// Defaults for the proposed tunables. Used only while the server does not send them.
+/// The contract's defaults for the optional tunables (0.3.2). Used only while the server leaves them out.
 enum TunableDefaults {
     static let moveRadiusM = 30.0
     static let moveSpeedMps = 1.5
@@ -117,7 +129,7 @@ enum TunableDefaults {
     static let recordMaxAccuracyM = 100.0
     static let pausedCheckMinS = 30
     static let pausedCheckMaxS = 300
-    static let gpsWindowS = 20
+    static let gpsWindowS = 30
     static let startFixTimeoutS = 20
     static let watchdogS = 600
 }
@@ -289,10 +301,17 @@ struct LivePing: Codable, Equatable {
     var state: TrackerState
     var reason: StopReason?
     var lowPower: Bool?
+    var fault: TrackerFault?
     var fix: Point?
 
+    init(t: Int64, batt: Int, state: TrackerState, reason: StopReason? = nil, lowPower: Bool? = nil,
+         fault: TrackerFault? = nil, fix: Point? = nil) {
+        self.t = t; self.batt = batt; self.state = state; self.reason = reason
+        self.lowPower = lowPower; self.fault = fault; self.fix = fix
+    }
+
     enum CodingKeys: String, CodingKey {
-        case t, batt, state, reason, fix
+        case t, batt, state, reason, fix, fault
         case lowPower = "low_power"
     }
 }
@@ -306,9 +325,16 @@ struct EventIn: Codable, Equatable {
     var state: TrackerState?
     var reason: StopReason?
     var lowPower: Bool?
+    var fault: TrackerFault?
+
+    init(id: String, t: Int64, type: String, airtimeMs: Int? = nil, state: TrackerState? = nil,
+         reason: StopReason? = nil, lowPower: Bool? = nil, fault: TrackerFault? = nil) {
+        self.id = id; self.t = t; self.type = type; self.airtimeMs = airtimeMs; self.state = state
+        self.reason = reason; self.lowPower = lowPower; self.fault = fault
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, t, type, state, reason
+        case id, t, type, state, reason, fault
         case airtimeMs = "airtime_ms"
         case lowPower = "low_power"
     }

@@ -92,8 +92,18 @@ final class TrackerMachineTests: XCTestCase {
         let h = Harness()
         h.battery(9)
         XCTAssertEqual(h.start(), .batteryLow(pct: 9))
+        h.battery(10)
+        XCTAssertEqual(h.start(), .batteryLow(pct: 10), "at or below the percent (0.3.2: phones report 5% steps)")
         h.battery(9, charging: true)
         XCTAssertNil(h.start())
+    }
+
+    func testStartRefusedWhenTheTripCannotBeRead() {
+        let badZone = Harness(config: TestResort.config(trip: TestResort.trip(timezone: "Mars/Olympus")))
+        XCTAssertEqual(badZone.start(), .badConfig)
+        let badClose = Harness(config: TestResort.config(trip: TestResort.trip(liftsClose: "4pm")))
+        XCTAssertEqual(badClose.start(), .badConfig)
+        XCTAssertTrue(badClose.out.isEmpty)
     }
 
     func testStartWithoutFixRefused() {
@@ -282,7 +292,7 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.gpsMode, .high)
         h.advance(5); h.feedHere(north: 200, acc: 40)  // not good enough to end the check early
         XCTAssertEqual(h.m.state, .paused)
-        h.advance(15); h.tick()  // deadline: 20 s after it opened
+        h.advance(Double(TunableDefaults.gpsWindowS - 5)); h.tick()  // deadline: gps_window_s after it opened
         XCTAssertEqual(h.m.state, .riding, "the best fix of the check showed 200 m of movement")
     }
 
@@ -290,7 +300,7 @@ final class TrackerMachineTests: XCTestCase {
         let h = Harness()
         h.startAndPause()
         h.advance(30); h.tick()
-        h.advance(20); h.tick()
+        h.advance(Double(TunableDefaults.gpsWindowS)); h.tick()
         XCTAssertEqual(h.m.state, .paused)
         XCTAssertNil(h.m.s.window)
         XCTAssertEqual(h.m.s.probeIntervalS, 60)
@@ -375,7 +385,12 @@ final class TrackerMachineTests: XCTestCase {
             }
         }
         XCTAssertEqual(h.m.state, .paused, "stillness never stops tracking")
-        XCTAssertTrue(h.pings.isEmpty, "no live pings while paused")
+        let checks = h.out.filter { if case .log(let m) = $0 { return m.hasPrefix("GPS check") } else { return false } }.count
+        XCTAssertEqual(h.pings.count, checks, "one paused ping after each check (0.3.0)")
+        XCTAssertTrue(h.pings.allSatisfy { $0.state == .paused })
+        let gaps = zip(h.pings.dropFirst(), h.pings).map { ($0.t - $1.t) / 1000 }
+        XCTAssertLessThanOrEqual(gaps.max() ?? 0, Int64(TunableDefaults.pausedCheckMaxS + TunableDefaults.gpsWindowS),
+                                 "the map never goes longer than a check gap without hearing from the phone")
         XCTAssertTrue(h.records.isEmpty)
         XCTAssertLessThan(Double(highSeconds) / 7200, 0.02, "GPS on less than 2% of a long lunch")
         // Then the rider walks out the door.
@@ -567,11 +582,13 @@ final class TrackerMachineTests: XCTestCase {
         let h = Harness()
         h.start()
         h.clear()
-        h.battery(9)
-        XCTAssertEqual(h.m.state, .stopped)
+        h.battery(11)
+        XCTAssertEqual(h.m.state, .riding)
+        h.battery(10)
+        XCTAssertEqual(h.m.state, .stopped, "at or below battery_stop_pct")
         XCTAssertEqual(h.m.s.stopReason, .lowBattery)
         XCTAssertEqual(h.notifies, [.lowBattery])
-        XCTAssertEqual(h.pings.first?.batt, 9)
+        XCTAssertEqual(h.pings.last?.batt, 10)
     }
 
     func testLowBatteryStopsPaused() {
@@ -637,13 +654,37 @@ final class TrackerMachineTests: XCTestCase {
 
     // MARK: - Pings
 
-    func testNoPeriodicPingsWhilePaused() {
+    func testPausedPingsOnlyAfterEachCheck() {
         let h = Harness()
         h.startAndPause()
         h.clear()
+        h.advance(29); h.tick()
+        XCTAssertTrue(h.pings.isEmpty, "no periodic riding-style pings while paused")
+        h.advance(1); h.tick()  // check opens at 30 s
+        XCTAssertTrue(h.pings.isEmpty)
+        h.advance(2); h.feedHere(north: 3, acc: 6)  // check ends, no movement
+        XCTAssertEqual(h.pings.count, 1)
+        XCTAssertEqual(h.pings.first?.state, .paused)
+        XCTAssertEqual(h.pings.first?.fix?.t, h.now, "the check's own fix rides along")
         h.run(seconds: 900, onlyWhenGPSHigh: true) { _ in (0, 0) }
         XCTAssertEqual(h.m.state, .paused)
-        XCTAssertTrue(h.pings.isEmpty)
+        XCTAssertEqual(h.pings.count, 5, "checks at 30, 60, 120, 240 and 300 s gaps")
+    }
+
+    func testPausedPingAfterCheckWithoutFixKeepsOldFixOnlyWhileRecent() {
+        let h = Harness()
+        h.startAndPause()
+        h.clear()
+        h.advance(30); h.tick()
+        h.advance(Double(TunableDefaults.gpsWindowS)); h.tick()  // no fix at all (indoors)
+        XCTAssertEqual(h.pings.count, 1, "a ping even when the check found nothing")
+        XCTAssertNotNil(h.pings.first?.fix, "last inside fix is younger than stale_after_s")
+        h.clear()
+        h.advance(200)
+        h.tick()
+        h.advance(Double(TunableDefaults.gpsWindowS)); h.tick()
+        XCTAssertEqual(h.pings.count, 1)
+        XCTAssertNil(h.pings.first?.fix, "too old to send")
     }
 
     func testStoppedPingOmitsOldFix() {
@@ -801,6 +842,75 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertNil(h.m.s.window)
         XCTAssertEqual(h.m.gpsMode, .keepAlive)
         XCTAssertNotNil(h.m.s.outsideSince)
+    }
+
+    // MARK: - Review fixes (contract 0.3)
+
+    func testBoundaryStopFiresOnTheTimerWithoutFixes() {
+        let h = Harness()
+        h.start()
+        h.advance(1); h.feedHere(east: 2000)  // one good fix outside, then the GPS goes quiet
+        let since = h.m.s.outsideSince!
+        XCTAssertEqual(h.m.nextWake(now: h.now).map { $0 <= since + 300_000 }, true, "the deadline is a wake-up")
+        h.now = since + 299_000; h.tick()
+        XCTAssertTrue(h.m.isTracking)
+        h.clear()
+        h.now = since + 300_000; h.tick()
+        XCTAssertEqual(h.m.state, .stopped)
+        XCTAssertEqual(h.m.s.stopReason, .boundary)
+        XCTAssertEqual(h.notifies, [.boundary])
+        XCTAssertNil(h.pings.last?.fix, "never a fix from outside")
+    }
+
+    func testBoundaryTimerAlsoRunsWhilePaused() {
+        let h = Harness()
+        h.start()
+        h.advance(1); h.feedHere(east: 2000)
+        let since = h.m.s.outsideSince!
+        while h.m.state == .riding { h.advance(1); h.tick() }  // still, no fixes: Paused
+        XCTAssertEqual(h.m.state, .paused)
+        h.now = since + 300_000; h.tick()
+        XCTAssertEqual(h.m.s.stopReason, .boundary)
+    }
+
+    func testFaultGoesOutOnceOnAnEventAndOnEveryPingWhileItLasts() {
+        let h = Harness()
+        h.start()
+        h.clear()
+        h.m.setFault(.noPermission, now: h.now); h.collect()
+        XCTAssertEqual(h.events.count, 1)
+        XCTAssertEqual(h.events.first?.fault, .noPermission)
+        XCTAssertEqual(h.events.first?.state, .riding, "same state")
+        XCTAssertEqual(h.pings.last?.fault, .noPermission)
+        h.m.setFault(.noPermission, now: h.now); h.collect()
+        XCTAssertEqual(h.events.count, 1, "no repeat while it lasts")
+        h.advance(46); h.tick()
+        XCTAssertEqual(h.pings.last?.fault, .noPermission, "every ping keeps it, or the server would clear it")
+        h.clear()
+        h.m.setFault(nil, now: h.now); h.collect()
+        XCTAssertTrue(h.events.isEmpty)
+        XCTAssertEqual(h.pings.count, 1)
+        XCTAssertNil(h.pings.first?.fault, "a ping without it clears it")
+    }
+
+    func testStopClearsTheFaultAndOffSendsNothing() {
+        let h = Harness()
+        h.m.setFault(.locationOff, now: h.now); h.collect()
+        XCTAssertTrue(h.out.isEmpty, "a phone that is not tracking sends nothing")
+        h.start()
+        h.m.setFault(.approximateLocation, now: h.now); h.collect()
+        h.clear()
+        h.stop()
+        XCTAssertNil(h.m.s.fault)
+        XCTAssertNil(h.events.first?.fault)
+        XCTAssertNil(h.pings.first?.fault)
+    }
+
+    func testSuspensionGapIsNoticed() {
+        XCTAssertNil(WakePlanner.sleptFor(lastTick: nil, now: 1_000_000))
+        XCTAssertNil(WakePlanner.sleptFor(lastTick: 0, now: 60_000), "a normal heartbeat")
+        XCTAssertNil(WakePlanner.sleptFor(lastTick: 0, now: 120_000))
+        XCTAssertEqual(WakePlanner.sleptFor(lastTick: 0, now: 600_000), 600_000)
     }
 
     // MARK: - Wake-up timer
