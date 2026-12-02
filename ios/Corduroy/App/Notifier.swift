@@ -70,11 +70,19 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         center.removePendingNotificationRequests(withIdentifiers: [ID.watchdog])
     }
 
-    /// Swiped away (or closed by iOS) while tracking.
+    /// Swiped away (or closed by iOS) while tracking. The process is about to end, so this waits
+    /// (at most 2 s, off the main queue's callbacks) until iOS has the notification.
     func appClosedWhileTracking() {
         disarmWatchdog()
-        post(ID.closed, title: "Corduroy was closed",
-             body: "Tracking stopped. Open Corduroy to keep recording your day.")
+        let c = UNMutableNotificationContent()
+        c.title = "Corduroy was closed"
+        c.body = "Tracking stopped. Open Corduroy to keep recording your day."
+        c.sound = .default
+        let done = DispatchSemaphore(value: 0)
+        center.add(UNNotificationRequest(identifier: ID.closed, content: c, trigger: nil)) { _ in done.signal() }
+        if done.wait(timeout: .now() + 2) == .timedOut {
+            log.add("notify", "closing notice may not have reached iOS in time")
+        }
     }
 
     /// Tracking came back by itself after the app was closed. Replaces the bad news, if it was shown.
@@ -115,11 +123,12 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         c.title = title
         c.body = body
         c.sound = .default
+        let allowed = status == .authorized || status == .provisional || status == .ephemeral
         center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil)) { [log] err in
             if let err {
                 log.add("notify", "could not show \"\(title)\": \(err.localizedDescription)")
             } else {
-                log.add("notify", "shown: \(title)")
+                log.add("notify", allowed ? "shown: \(title)" : "not shown (notifications are off): \(title)")
             }
         }
     }

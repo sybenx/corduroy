@@ -111,10 +111,9 @@ final class TrackerController: NSObject, ObservableObject {
 
     /// Every launch, including a background relaunch by iOS for a location event.
     func launched(byLocationEvent: Bool) {
-        refreshBattery()
         if machine.isTracking {
+            beginSessions()  // first thing: on a background launch iOS ends a session not re-taken at once
             log.add("tracker", "picking up the \(machine.state.rawValue) session after launch")
-            beginSessions()  // must be immediate on a background launch, or iOS ends the session
             machine.restore(now: nowMs())
             process("restore")
             notifier.resumedAfterRestart()
@@ -123,9 +122,8 @@ final class TrackerController: NSObject, ObservableObject {
             for r in manager.monitoredRegions { manager.stopMonitoring(for: r) }
             notifier.disarmWatchdog()
         }
-        if UIApplication.shared.applicationState != .background {
-            Task { await model.refreshConfig(reason: "launch") }
-        }
+        refreshBattery()
+        Task { await model.refreshConfig(reason: "launch") }
         logEnvironment()
         publish()
     }
