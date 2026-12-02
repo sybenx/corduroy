@@ -46,7 +46,7 @@ function finish(
     clip?: [number, number];
   } = {},
 ): Scenario {
-  const ph = o.phone === false ? { points: [], events: [] } : phone(r, o.phone ?? { seed: 7 });
+  const ph = o.phone === false ? { points: [], events: [] } : phone(r, o.phone ?? { seed: 7 + K });
   let truth = r.truth.map((t) => ({ ...t }));
   if (o.clip) {
     const [a, b] = o.clip;
@@ -73,7 +73,7 @@ function finish(
     tolS: o.tolS ?? 20,
     truthStats: {
       runs: runs.length,
-      vertical: o.clip ? clippedVertical(r, truth) : r.runVertical(),
+      vertical: r.runVertical(truth),
       topSpeed: r.topRunSpeed(o.clip),
       biggestAir: airs.length ? Math.max(...airs) : null,
     },
@@ -82,26 +82,12 @@ function finish(
   };
 }
 
-function clippedVertical(r: Rider, truth: TruthSeg[]): number {
-  let total = 0;
-  for (const seg of truth) {
-    if (seg.type !== 'run') continue;
-    let prev = NaN;
-    for (const s of r.samples) {
-      if (s.t < seg.start || s.t > seg.end) continue;
-      if (Number.isFinite(prev) && s.z < prev) total += prev - s.z;
-      prev = s.z;
-    }
-  }
-  return total;
-}
-
 // ---------------------------------------------------------------- building blocks
 
 function eagleLap(r: Rider, o: { queue?: number; topStand?: number; stallAt?: number; stallS?: number; ski?: Parameters<Rider['ski']>[1] } = {}): void {
   r.queue(o.queue ?? 90, bottom(L.eagle));
   r.ride(L.eagle, { stallAt: o.stallAt, stallS: o.stallS });
-  if (o.topStand) r.stand(o.topStand, o.topStand < 45 ? { type: 'run' } : {});
+  if (o.topStand) r.stand(o.topStand, o.topStand < 20 ? { type: 'run' } : {});
   r.ski(PISTES.juniper.pts, { name: 'Juniper', ...o.ski });
 }
 
@@ -121,16 +107,20 @@ function gondolaFromVillage(r: Rider, queue = 240): void {
 
 // ---------------------------------------------------------------- scenarios
 
-export function scenarios(): Scenario[] {
+/** Seed offset: scenarios(k) replays every script with new rider and device randomness. */
+let K = 0;
+
+export function scenarios(k = 0): Scenario[] {
+  K = 1000 * k;
   const out: Scenario[] = [];
 
   {
-    const r = chairDay(11);
+    const r = chairDay(11 + K);
     out.push(finish('chairlift', 'Two laps on a detachable chair: lift lines, a stop at the top, stops mid-run, a jump.', r));
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 12);
+    const r = new Rider(DAY0, [-60, -150], 12 + K);
     gondolaFromVillage(r);
     r.stand(120);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper', vBase: 12 });
@@ -139,7 +129,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-405, 2715], 13);
+    const r = new Rider(DAY0, [-405, 2715], 13 + K);
     for (let i = 0; i < 2; i++) {
       r.queue(i ? 45 : 60, bottom(L.tbar));
       r.ride(L.tbar);
@@ -150,7 +140,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [300, -112], 14);
+    const r = new Rider(DAY0, [300, -112], 14 + K);
     for (let i = 0; i < 4; i++) {
       r.queue(30, bottom(L.carpet));
       r.ride(L.carpet);
@@ -161,7 +151,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-905, 1320], 15);
+    const r = new Rider(DAY0, [-905, 1320], 15 + K);
     eagleLap(r, { queue: 60, stallAt: 0.4, stallS: 100, topStand: 30 });
     eagleLap(r, { queue: 60, stallAt: 0.6, stallS: 360, topStand: 30 });
     r.stand(60);
@@ -169,7 +159,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 16);
+    const r = new Rider(DAY0, [-60, -150], 16 + K);
     gondolaFromVillage(r, 120);
     r.stand(180);
     r.ride(L.gondola, { from: 1, to: 0 });
@@ -178,7 +168,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 17);
+    const r = new Rider(DAY0, [-60, -150], 17 + K);
     r.walk([[-60, -150], [-20, -60], [0, -8]]);
     r.queue(90, bottom(L.gondola));
     r.ride(L.gondola, { to: MID });
@@ -187,14 +177,14 @@ export function scenarios(): Scenario[] {
     r.walk([[10, 40], [0, -5]]);
     r.queue(60, bottom(L.gondola));
     r.ride(L.gondola);
-    r.stand(30, { type: 'run' });
+    r.stand(30);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
     r.stand(60);
     out.push(finish('mid-station', 'Gondola to the mid-station and ski from there; then a full ride through the mid-station.', r));
   }
 
   {
-    const r = new Rider(DAY0, [905, 915], 18);
+    const r = new Rider(DAY0, [905, 915], 18 + K);
     r.queue(60, bottom(L.ptarmigan));
     r.ride(L.ptarmigan);
     r.ski(PISTES.liftLine.pts, { name: 'Lift Line', vBase: 9, turnA: 6 });
@@ -207,11 +197,11 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-905, 1320], 19);
+    const r = new Rider(DAY0, [-905, 1320], 19 + K);
     r.queue(60, bottom(L.eagle));
     r.ride(L.eagle);
     r.ski([[-990, 3280], [-840, 2800], [-1056, 2350]], { name: 'Big Dipper', endStop: false });
-    r.ski(PISTES.ridgeRoad.pts, { endStop: false });
+    r.ski(PISTES.ridgeRoad.pts, { endStop: false, turnA: 1, turnL: 40 });
     r.ski(PISTES.connector.pts, { endStop: false });
     r.ski(BD_LOWER, {});
     r.expectName('Big Dipper');
@@ -220,7 +210,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-905, 1320], 20);
+    const r = new Rider(DAY0, [-905, 1320], 20 + K);
     r.queue(60, bottom(L.eagle));
     r.ride(L.eagle);
     r.ski([[-990, 3280], [-840, 2800], [-1056, 2350]], { name: 'Juniper' });
@@ -233,7 +223,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [905, 915], 21);
+    const r = new Rider(DAY0, [905, 915], 21 + K);
     r.queue(480, bottom(L.ptarmigan));
     r.ride(L.ptarmigan);
     r.ski(PISTES.ptarmigan.pts, { name: 'Ptarmigan' });
@@ -246,7 +236,7 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 22);
+    const r = new Rider(DAY0, [-60, -150], 22 + K);
     gondolaFromVillage(r, 60);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
     r.walk([[20, 30], [0, -8]]);
@@ -264,30 +254,30 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 23);
+    const r = new Rider(DAY0, [-60, -150], 23 + K);
     gondolaFromVillage(r, 60);
-    r.stand(30, { type: 'run' });
+    r.stand(30);
     r.ski(BOWL_LINE, { name: 'Sunrise Bowl', vBase: 11, turnA: 12, turnL: 50 });
     r.queue(60, bottom(L.bowl));
     r.ride(L.bowl);
-    r.stand(20, { type: 'run' });
+    r.stand(12, { type: 'run' });
     r.ski(OFFPISTE, { name: null, env: 'trees' });
     r.stand(60);
     out.push(finish('bowl-offpiste', 'An open bowl mapped as an area, then a long off-piste line through trees (no name).', r));
   }
 
   {
-    const r = new Rider(DAY0, along(L.gondola.pts, 0.3 * pathLength(L.gondola.pts)).p, 24);
+    const r = new Rider(DAY0, along(L.gondola.pts, 0.3 * pathLength(L.gondola.pts)).p, 24 + K);
     r.ride(L.gondola, { from: 0.3 });
-    r.stand(30, { type: 'run' });
+    r.stand(30);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
     const from = r.samples[0].t;
     const until = r.truth[r.truth.length - 1].start + 200_000;
-    out.push(finish('day-edges', 'Tracking starts on the gondola and the data stops mid-run.', r, { phone: { seed: 9, from, until }, clip: [from, until] }));
+    out.push(finish('day-edges', 'Tracking starts on the gondola and the data stops mid-run.', r, { phone: { seed: 9 + K, from, until }, clip: [from, until] }));
   }
 
   {
-    const r = new Rider(DAY0, ROADS.valley[0], 25);
+    const r = new Rider(DAY0, ROADS.valley[0], 25 + K);
     r.drive(ROADS.valley, { speed: 11, stops: [0.3, 0.65] });
     r.walk([[-40, -120], [-20, -60], [0, -8]]);
     r.queue(60, bottom(L.gondola));
@@ -300,26 +290,26 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = chairDay(26);
+    const r = chairDay(26 + K);
     const ride2 = r.truth.filter((t) => t.type === 'lift')[1];
     const until = ride2.start + 200_000;
-    out.push(finish('open-lift', 'Data up to "now", 200 s into a chair ride: the last segment is an open lift.', r, { phone: { seed: 9, until }, clip: [DAY0, until] }));
+    out.push(finish('open-lift', 'Data up to "now", 200 s into a chair ride: the last segment is an open lift.', r, { phone: { seed: 9 + K, until }, clip: [DAY0, until] }));
   }
 
   {
-    const r = chairDay(27);
+    const r = chairDay(27 + K);
     const run2 = r.truth.filter((t) => t.type === 'run')[1];
     const until = run2.start + 120_000;
-    out.push(finish('open-run', 'Data up to "now", 2 min into a run: the last segment is an open run.', r, { phone: { seed: 9, until }, clip: [DAY0, until] }));
+    out.push(finish('open-run', 'Data up to "now", 2 min into a run: the last segment is an open run.', r, { phone: { seed: 9 + K, until }, clip: [DAY0, until] }));
   }
 
   {
-    const r = chairDay(28);
-    out.push(finish('coarse-pings', 'Only the live-ping fixes (every ~45 s) before the detailed batch arrives.', r, { phone: { seed: 10, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
+    const r = chairDay(28 + K);
+    out.push(finish('coarse-pings', 'Only the live-ping fixes (every ~45 s) before the detailed batch arrives.', r, { phone: { seed: 10 + K, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 29);
+    const r = new Rider(DAY0, [-60, -150], 29 + K);
     gondolaFromVillage(r, 120);
     r.stand(60);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
@@ -328,17 +318,17 @@ export function scenarios(): Scenario[] {
     r.ride(L.gondola);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
     r.stand(60);
-    out.push(finish('coarse-gondola', 'Coarse live pings only, gondola laps.', r, { phone: { seed: 11, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
+    out.push(finish('coarse-gondola', 'Coarse live pings only, gondola laps.', r, { phone: { seed: 11 + K, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
   }
 
   {
-    const r = chairDay(30);
+    const r = chairDay(30 + K);
     const lap2 = r.truth.filter((t) => t.type === 'lift')[1].start - 60_000;
-    out.push(finish('battery-saver', 'Battery guardrail: one fix per 30 s from the second lap on.', r, { phone: { seed: 12, lowPowerFrom: lap2 }, tolS: 45, vertTol: 0.08, speedTol: null }));
+    out.push(finish('battery-saver', 'Battery guardrail: one fix per 30 s from the second lap on.', r, { phone: { seed: 12 + K, lowPowerFrom: lap2 }, tolS: 45, vertTol: 0.08, speedTol: null }));
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 31);
+    const r = new Rider(DAY0, [-60, -150], 31 + K);
     gondolaFromVillage(r, 120);
     r.stand(60);
     r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
@@ -350,27 +340,27 @@ export function scenarios(): Scenario[] {
     const lifts = r.truth.filter((t) => t.type === 'lift');
     const from = lifts[0].start + 300_000;
     const to = r.truth[r.truth.length - 1].end - 400_000;
-    const g = garmin(r, { seed: 5, from, to, altBias: 18 });
-    out.push(finish('garmin-overlay', 'A Garmin watch over the middle of the day: Garmin preferred, phone fills the ends, altitudes lined up.', r, { phone: { seed: 13, baro: false }, extra: g }));
+    const g = garmin(r, { seed: 5 + K, from, to, altBias: 18 });
+    out.push(finish('garmin-overlay', 'A Garmin watch over the middle of the day: Garmin preferred, phone fills the ends, altitudes lined up.', r, { phone: { seed: 13 + K, baro: false }, extra: g }));
   }
 
   {
-    const r = chairDay(32);
-    out.push(finish('owntracks', 'Stock OwnTracks only: sparse, irregular, no altitude, speed mostly 0.', r, { phone: false, extra: owntracks(r, { seed: 6, withAlt: false }), tolS: 90, vertTol: null, speedTol: null }));
+    const r = chairDay(32 + K);
+    out.push(finish('owntracks', 'Stock OwnTracks only: sparse, irregular, no altitude, speed mostly 0.', r, { phone: false, extra: owntracks(r, { seed: 6 + K, withAlt: false }), tolS: 90, vertTol: null, speedTol: null }));
   }
 
   {
-    const r = chairDay(33);
-    out.push(finish('owntracks-alt', 'OwnTracks with GPS altitude.', r, { phone: false, extra: owntracks(r, { seed: 6, withAlt: true }), tolS: 90, vertTol: 0.2, speedTol: null }));
+    const r = chairDay(33 + K);
+    out.push(finish('owntracks-alt', 'OwnTracks with GPS altitude.', r, { phone: false, extra: owntracks(r, { seed: 6 + K, withAlt: true }), tolS: 90, vertTol: 0.2, speedTol: null }));
   }
 
   {
-    const r = chairDay(34);
+    const r = chairDay(34 + K);
     out.push(finish('no-features', 'Same chair day with no resort package: still split, no names.', r, { features: null }));
   }
 
   {
-    const r = new Rider(DAY0, [905, 915], 35);
+    const r = new Rider(DAY0, [905, 915], 35 + K);
     r.queue(60, bottom(L.ptarmigan));
     r.ride(L.ptarmigan);
     r.ski(PISTES.liftLine.pts, { name: 'Lift Line', vBase: 6, turnA: 3, turnL: 80, speedMod: 0.1 });
@@ -379,16 +369,16 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = chairDay(36);
+    const r = chairDay(36 + K);
     out.push(
       finish('bad-fixes', 'Ten times the spikes, hops, cell fixes, duplicates and altitude spikes, out of order.', r, {
-        phone: { seed: 14, spikeRate: 0.02, hopRate: 0.02, badAccRate: 0.03, dupRate: 0.02, altSpikeRate: 0.02, spdGlitch: 0.01 },
+        phone: { seed: 14 + K, spikeRate: 0.02, hopRate: 0.02, badAccRate: 0.03, dupRate: 0.02, altSpikeRate: 0.02, spdGlitch: 0.01 },
       }),
     );
   }
 
   {
-    const r = chairDay(37);
+    const r = chairDay(37 + K);
     const ride1 = r.truth.filter((t) => t.type === 'lift')[0];
     const runs = r.truth.filter((t) => t.type === 'run');
     out.push(
@@ -403,17 +393,17 @@ export function scenarios(): Scenario[] {
   }
 
   {
-    const r = new Rider(DAY0, [-60, -150], 38);
+    const r = new Rider(DAY0, [-60, -150], 38 + K);
     gondolaFromVillage(r, 60);
-    r.stand(30, { type: 'run' });
+    r.stand(30);
     r.ski(BOWL_LINE, { name: 'Sunrise Bowl', vBase: 11, turnA: 12, turnL: 50 });
     r.queue(60, bottom(L.bowl));
     r.ride(L.bowl);
     r.ski(OFFPISTE, { name: null, env: 'trees' });
-    out.push(finish('no-baro', 'A phone without a barometer: GPS altitude only.', r, { phone: { seed: 15, baro: false }, vertTol: 0.1 }));
+    out.push(finish('no-baro', 'A phone without a barometer: GPS altitude only.', r, { phone: { seed: 15 + K, baro: false }, vertTol: 0.1 }));
   }
 
-  out.push(fullDay());
+  out.push(fullDay(40 + K));
   return out;
 }
 
@@ -433,7 +423,7 @@ export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario
   r.ski(BOWL_LINE, { name: 'Sunrise Bowl', vBase: 11, turnA: 12, turnL: 50 });
   r.queue(120, bottom(L.bowl));
   r.ride(L.bowl);
-  r.stand(20, { type: 'run' });
+  r.stand(12, { type: 'run' });
   r.ski(OFFPISTE, { name: null, env: 'trees', jumps: [{ at: 0.6, air: 1100 }] });
   r.queue(90, bottom(L.ptarmigan));
   r.ride(L.ptarmigan);
@@ -444,7 +434,7 @@ export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario
   r.walk([[910, 920], [960, 880]]);
   r.gap(55 * 60);
   r.walk([[960, 880], [910, 905]]);
-  r.stand(20, { type: 'run' });
+  r.stand(12, { type: 'run' });
   r.ski(PISTES.lowerMain.pts, { name: 'Lower Main' });
   r.walk([[25, 35], [0, -8]]);
   r.queue(120, bottom(L.gondola));
@@ -463,11 +453,11 @@ export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario
   r.queue(60, bottom(L.eagle));
   r.ride(L.eagle);
   r.ski([[-990, 3280], [-840, 2800], [-1056, 2350]], { endStop: false });
-  r.ski(PISTES.ridgeRoad.pts, { endStop: false });
+  r.ski(PISTES.ridgeRoad.pts, { endStop: false, turnA: 1, turnL: 40 });
   r.ski(PISTES.connector.pts, { endStop: false });
   r.ski(BD_LOWER, {});
   r.expectName('Big Dipper');
   r.walk([[20, 30], [-20, -60], [-40, -120]]);
   r.drive([...ROADS.valley].reverse(), { speed: 11, stops: [0.5] });
-  return finish('full-day', 'A full day, 8 h 40 min: bus, 7 lifts of 5 kinds, stall, lunch, bowl, off-piste, cat track.', r, { phone: { seed: 16, ...phoneOpts } });
+  return finish('full-day', 'A full day, 8 h 40 min: bus, 7 lifts of 5 kinds, stall, lunch, bowl, off-piste, cat track.', r, { phone: { seed: 16 + seed, ...phoneOpts } });
 }

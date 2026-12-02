@@ -40,6 +40,11 @@ const overlap = (a: { start: number; end: number }, b: { start: number; end: num
 
 export function score(sc: Scenario, res: ProcResult, ms: number): Score {
   const tol = sc.tolS * 1000;
+  // Only what the data covers can be judged.
+  const ts = sc.points.map((p) => p.t);
+  const t0 = Math.min(...ts);
+  const t1 = Math.max(...ts);
+  sc = { ...sc, truth: sc.truth.filter((t) => t.end > t0 && t.start < t1).map((t) => ({ ...t, start: Math.max(t.start, t0), end: Math.min(t.end, t1) })) };
   const scored = sc.truth.filter((t) => t.type !== 'idle' || dur(t) >= MIN_IDLE_S * 1000);
   const checks: SegCheck[] = [];
   for (const t of scored) {

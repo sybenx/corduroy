@@ -364,18 +364,54 @@ export class Rider {
     return best;
   }
 
-  /** Truth descent over runs (sum of drops). */
-  runVertical(): number {
+  /** Truth descent over runs: sum of drops, ignoring wiggles under 1 m. */
+  runVertical(segs: TruthSeg[] = this.truth): number {
     let total = 0;
-    for (const seg of this.truth) {
+    for (const seg of segs) {
       if (seg.type !== 'run') continue;
-      let prev = NaN;
-      for (const s of this.samples) {
-        if (s.t < seg.start || s.t > seg.end) continue;
-        if (Number.isFinite(prev) && s.z < prev) total += prev - s.z;
-        prev = s.z;
-      }
+      total += descent(this.samples.filter((s) => s.t >= seg.start && s.t <= seg.end).map((s) => s.z), 1);
     }
     return total;
   }
+}
+
+/** Sum of drops in a profile, counting a reversal only once it exceeds `hyst`. */
+export function descent(z: number[], hyst: number): number {
+  if (z.length < 2) return 0;
+  let total = 0;
+  let dir = 0;
+  let start = z[0];
+  let ext = z[0];
+  let hi = z[0];
+  let lo = z[0];
+  for (const v of z) {
+    if (dir === 0) {
+      hi = Math.max(hi, v);
+      lo = Math.min(lo, v);
+      if (hi - v >= hyst) {
+        dir = -1;
+        start = hi;
+        ext = v;
+      } else if (v - lo >= hyst) {
+        dir = 1;
+        start = lo;
+        ext = v;
+      }
+    } else if (dir === 1) {
+      if (v >= ext) ext = v;
+      else if (ext - v >= hyst) {
+        start = ext;
+        dir = -1;
+        ext = v;
+      }
+    } else if (v <= ext) ext = v;
+    else if (v - ext >= hyst) {
+      total += start - ext;
+      start = ext;
+      dir = 1;
+      ext = v;
+    }
+  }
+  if (dir === -1) total += start - ext;
+  return total;
 }

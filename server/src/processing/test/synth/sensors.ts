@@ -81,7 +81,7 @@ export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: Pr
   let stillSince = -1;
   let lastFix = -Infinity;
   let nextCoarse = -Infinity;
-  let spikeLeft = 0;
+  let spikeUntil = -1;
   let spikeDx = 0;
   let spikeDy = 0;
   for (const s of r.samples) {
@@ -91,6 +91,21 @@ export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: Pr
     const nx = ex.step(1, sig);
     const ny = ey.step(1, sig);
     const nz = ez.step(1);
+    // Spikes last 1-3 seconds of GPS time, whatever the fix rate.
+    let spike: [number, number] = [0, 0];
+    if (s.t < spikeUntil) spike = [spikeDx, spikeDy];
+    else if (rng.chance(o.spikeRate ?? 0.003)) {
+      spikeUntil = s.t + Math.floor(rng.range(1, 4)) * 1000;
+      const m = rng.range(80, 400);
+      const a = rng.range(0, 2 * Math.PI);
+      spikeDx = m * Math.cos(a);
+      spikeDy = m * Math.sin(a);
+      spike = [spikeDx, spikeDy];
+    } else if (rng.chance(o.hopRate ?? 0.002)) {
+      const m = rng.range(40, 80);
+      const a = rng.range(0, 2 * Math.PI);
+      spike = [m * Math.cos(a), m * Math.sin(a)];
+    }
     // Tracker state: pause after 2 minutes still, resume on movement.
     if (s.v < 0.5) {
       if (stillSince < 0) stillSince = s.t;
@@ -110,26 +125,7 @@ export function phone(r: Rider, o: PhoneOpts): { points: ProcPoint[]; events: Pr
       nextCoarse = s.t + Math.round(rng.range(41, 49)) * 1000;
     } else if (s.t - lastFix < (low ? 30_000 : 1000)) continue;
     lastFix = s.t;
-    points.push(...phoneFix(rng, s, o, nx, ny, nz, sig, weather, () => {
-      if (spikeLeft > 0) {
-        spikeLeft--;
-        return [spikeDx, spikeDy];
-      }
-      if (rng.chance(o.spikeRate ?? 0.003)) {
-        spikeLeft = Math.floor(rng.range(0, 3));
-        const m = rng.range(80, 400);
-        const a = rng.range(0, 2 * Math.PI);
-        spikeDx = m * Math.cos(a);
-        spikeDy = m * Math.sin(a);
-        return [spikeDx, spikeDy];
-      }
-      if (rng.chance(o.hopRate ?? 0.002)) {
-        const m = rng.range(40, 80);
-        const a = rng.range(0, 2 * Math.PI);
-        return [m * Math.cos(a), m * Math.sin(a)];
-      }
-      return [0, 0];
-    }));
+    points.push(...phoneFix(rng, s, o, nx, ny, nz, sig, weather, spike));
   }
   return { points: deliver(rng, points, o), events };
 }
@@ -143,9 +139,9 @@ function phoneFix(
   nz: number,
   sig: number,
   weather: (t: number) => number,
-  spike: () => [number, number],
+  spike: [number, number],
 ): ProcPoint[] {
-  let [dx, dy] = spike();
+  let [dx, dy] = spike;
   let acc = Math.min(45, Math.max(3, 1.5 * sig * Math.exp(0.2 * rng.normal())));
   if (dx || dy) {
     if (rng.chance(0.5)) acc *= 3;
@@ -239,8 +235,10 @@ export function owntracks(r: Rider, o: OwnTracksOpts): ProcPoint[] {
   for (const s of r.samples) {
     const nx = ex.step(1, 6 * ENV_SIGMA[s.env]);
     const ny = ey.step(1, 6 * ENV_SIGMA[s.env]);
-    if (s.t < next) continue;
     const still = s.v < 0.5;
+    // Movement wakes it up: a report follows soon after the rider sets off.
+    if (!still && !s.off && next - s.t > 60_000) next = s.t + Math.round(rng.range(10, 30)) * 1000;
+    if (s.t < next) continue;
     next = s.t + Math.round(still || s.off ? rng.range(120, 600) : rng.range(15, 60)) * 1000;
     const [lat, lon] = toLatLon(s.x + nx, s.y + ny);
     const p: ProcPoint = { t: s.t, lat, lon, src: 'owntracks', acc: Math.round(Math.min(65, Math.max(5, 9 * ENV_SIGMA[s.env] * Math.exp(0.3 * rng.normal())))) };

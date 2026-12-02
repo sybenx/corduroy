@@ -6,7 +6,7 @@ import { explainRiderDay, processRiderDay } from '../index.js';
 import { formatChecks, formatTable, score, type Score } from './score.js';
 import { scenarios } from './synth/scenarios.js';
 
-const all = scenarios();
+const all = scenarios(Number(process.env.K ?? 0));
 const scores: Score[] = [];
 const detail = process.env.DETAIL;
 
@@ -36,7 +36,8 @@ describe('scenarios', () => {
       expect(s.runs.pred).toBe(s.runs.truth);
       // Boundaries: at most one scored segment outside the tolerance.
       expect(s.expected - s.boundaryOk).toBeLessThanOrEqual(Math.max(1, Math.floor(s.expected * 0.1)));
-      expect(s.timeAcc).toBeGreaterThan(0.93);
+      // Sparse data (minute-apart fixes) cannot place boundaries finer than its spacing.
+      expect(s.timeAcc).toBeGreaterThan(sc.tolS >= 60 ? 0.9 : 0.93);
       expect(s.names.wrong).toEqual([]);
       if (sc.vertTol !== null) expect(Math.abs(s.vertical.pred - s.vertical.truth)).toBeLessThanOrEqual(sc.vertTol * s.vertical.truth + 5);
       if (sc.speedTol !== null) expect(Math.abs(s.top.pred - s.top.truth)).toBeLessThanOrEqual(sc.speedTol * s.top.truth);
