@@ -50,4 +50,4 @@ done
 exec docker run --rm --cpus 2 \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e CORDUROY_CACHE="$cache" -e CORDUROY_OUT="$out" \
-  "${mounts[@]}" "$image" "${args[@]}"
+  "${mounts[@]}" "$image" ${args[@]+"${args[@]}"}  # bash 3.2: empty array under set -u
