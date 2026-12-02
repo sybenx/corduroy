@@ -688,4 +688,32 @@ class TrackerMachineTest {
         }
         assertEquals(TrackerState.PAUSED, m2.session.state)
     }
+
+    /** Review fix 3: one good outside outlier followed by silence never stops tracking. */
+    @Test fun oneOutsideOutlierThenSilenceDoesNotStop() {
+        started()
+        clock.advance(1000); m.onFix(fix(lon = farEast)) // one wild but "good" fix
+        assertNotNull(m.session.outsideSince)
+        assertFalse(m.session.outsideConfirmed)
+        // Then nothing for an hour: Paused, checks find nothing.
+        val end = clock.now() + 3_600_000L
+        while (clock.now() < end) {
+            clock.advance(1000); m.tick()
+            if (m.session.state == TrackerState.PAUSED) wake()
+        }
+        assertTrue(m.session.state.active)
+        assertTrue(ports.notices.isEmpty())
+        // A check that sees the rider inside clears the timer.
+        while (!m.session.checking) wake()
+        clock.advance(1000); m.onFix(fix())
+        assertNull(m.session.outsideSince)
+    }
+
+    @Test fun outsideNeedsASecondGoodFixAMinuteLater() {
+        started()
+        feed(50) { i -> fix(lon = farEast + i * 0.00001) }
+        assertFalse("50 s of outside fixes is not confirmation yet", m.session.outsideConfirmed)
+        feed(15) { i -> fix(lon = farEast + 0.001 + i * 0.00001) }
+        assertTrue(m.session.outsideConfirmed)
+    }
 }
