@@ -545,7 +545,7 @@ PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="5">
+<script>setTimeout(function () { location.replace(location.pathname); }, 5000);</script>
 <title>Corduroy test map</title>
 <style>
 body { font: 16px/1.4 system-ui, sans-serif; margin: 16px; }
@@ -565,7 +565,11 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ccc; }
 <script>
 (function () {
   var found = false;
-  try { found = !!(window.CorduroyApp && window.CorduroyApp.token()); } catch (e) {}
+  try {
+    var m = /(?:^|[#&])token=([^&]+)/.exec(location.hash.slice(1));
+    if (m) localStorage.setItem("corduroy.token", decodeURIComponent(m[1]));
+    found = !!localStorage.getItem("corduroy.token");
+  } catch (e) {}
   document.getElementById("app").textContent = found ? "app token present" : "no app token";
 })();
 </script>
