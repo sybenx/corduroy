@@ -2,7 +2,8 @@
 // placed in the rider's trip by its time; anything outside every trip is
 // counted as dropped.
 import type { DB, Seq } from './db.js';
-import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerState } from './contract.js';
+import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerState, Tunables } from './contract.js';
+import { TUNABLE_DEFAULTS } from './contract.js';
 import { validator } from './contract.js';
 import { haversine, insideWithBuffer } from './geo.js';
 import type { Hub } from './hub.js';
@@ -34,6 +35,8 @@ export interface LastSeenRow {
   stale: number;
   /** When the rider entered `state`; kept across pings in the same state. */
   state_since: number | null;
+  /** Why the phone cannot record right now (TrackerFault); cleared by the next ping without one. */
+  fault: string | null;
 }
 
 export interface Touched { tripId: string; day: string; riderId: string; groupId: string }
@@ -55,16 +58,16 @@ export class Ingest {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.insertEvent = db.prepare(
-      `INSERT OR IGNORE INTO events (id, rider_id, trip_id, day, t, type, airtime_ms, state, reason, low_power, seq, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO events (id, rider_id, trip_id, day, t, type, airtime_ms, state, reason, low_power, seq, created_at, fault)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.upsertLastSeen = db.prepare(
-      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale, state_since)
-       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0, @state_since)
+      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale, state_since, fault)
+       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0, @state_since, @fault)
        ON CONFLICT(rider_id) DO UPDATE SET t = excluded.t, state = excluded.state, reason = excluded.reason,
          low_power = excluded.low_power, batt = excluded.batt, fix = excluded.fix, src = excluded.src,
          anchor_lat = excluded.anchor_lat, anchor_lon = excluded.anchor_lon, moved_at = excluded.moved_at, stale = 0,
-         state_since = excluded.state_since`,
+         state_since = excluded.state_since, fault = excluded.fault`,
     );
   }
 
@@ -75,13 +78,16 @@ export class Ingest {
    * if a phone sends it.
    */
   storePoints(rider: RiderRow, src: SrcCode, points: Point[], boundaryCheck: boolean, spans = this.store.spans(rider.group_id)): {
-    accepted: number; duplicates: number; dropped: number; touched: Map<string, Touched>;
+    accepted: number; duplicates: number; dropped: number; rejected: number; touched: Map<string, Touched>;
   } {
-    let accepted = 0, duplicates = 0, dropped = 0;
+    let accepted = 0, duplicates = 0, dropped = 0, rejected = 0;
     const touched = new Map<string, Touched>();
+    const maxAcc = this.recordMaxAccuracy(rider);
     const seq = this.seq.next();
     this.db.transaction(() => {
       for (const p of points) {
+        // Defence in depth: trackers never send fixes this rough.
+        if (p.acc !== undefined && p.acc > maxAcc) { rejected++; continue; }
         const at = place(spans, p.t);
         if (!at) { dropped++; continue; }
         if (boundaryCheck && !insideWithBuffer(p.lon, p.lat, at.span.boundary, at.span.resort.buffer_m)) { dropped++; continue; }
@@ -94,7 +100,12 @@ export class Ingest {
       }
     })();
     for (const t of touched.values()) this.processor.schedule(t);
-    return { accepted, duplicates, dropped, touched };
+    return { accepted, duplicates, dropped, rejected, touched };
+  }
+
+  recordMaxAccuracy(rider: RiderRow): number {
+    const g = this.store.getGroup(rider.group_id);
+    return (g ? this.store.tunables(g).record_max_accuracy_m : undefined) ?? (TUNABLE_DEFAULTS.record_max_accuracy_m as number);
   }
 
   /** NDJSON lines of a points batch. Bad lines are counted, never fatal. */
@@ -114,7 +125,7 @@ export class Ingest {
       valid.push(obj as Point);
     }
     const r = this.storePoints(rider, SRC.phone, valid, true);
-    const result: BatchResult = { accepted: r.accepted, duplicates: r.duplicates, dropped: r.dropped, rejected };
+    const result: BatchResult = { accepted: r.accepted, duplicates: r.duplicates, dropped: r.dropped, rejected: rejected + r.rejected };
     this.db.prepare('INSERT OR IGNORE INTO batches (id, rider_id, lines, result, created_at) VALUES (?, ?, ?, ?, ?)').run(batchId, rider.id, lines, JSON.stringify(result), Date.now());
     for (const t of r.touched.values()) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
     return result;
@@ -141,9 +152,10 @@ export class Ingest {
         if (!at) { dropped++; continue; }
         const reason = e.type === 'state' && e.state === 'stopped' ? e.reason ?? null : null;
         const lowPower = e.type === 'state' && e.low_power !== undefined ? (e.low_power ? 1 : 0) : null;
-        this.insertEvent.run(id, rider.id, at.span.trip.id, at.day, e.t, e.type, e.type === 'jump' ? e.airtime_ms : null, e.type === 'state' ? e.state : null, reason, lowPower, seq, now);
+        const fault = e.type === 'state' ? e.fault ?? null : null;
+        this.insertEvent.run(id, rider.id, at.span.trip.id, at.day, e.t, e.type, e.type === 'jump' ? e.airtime_ms : null, e.type === 'state' ? e.state : null, reason, lowPower, seq, now, fault);
         accepted++;
-        const ev = eventView({ id, rider_id: rider.id, t: e.t, type: e.type, airtime_ms: e.type === 'jump' ? e.airtime_ms! : null, state: e.type === 'state' ? e.state! : null, reason, low_power: lowPower });
+        const ev = eventView({ id, rider_id: rider.id, t: e.t, type: e.type, airtime_ms: e.type === 'jump' ? e.airtime_ms! : null, state: e.type === 'state' ? e.state! : null, reason, low_power: lowPower, fault });
         const key = `${at.span.trip.id}|${at.day}`;
         if (!touched.has(key)) touched.set(key, { tripId: at.span.trip.id, day: at.day, riderId: rider.id, groupId: rider.group_id });
         if (now - e.t <= LIVE_EVENT_WINDOW_MS) fresh.push(ev);
@@ -158,7 +170,7 @@ export class Ingest {
   }
 
   /** A live ping: store its fix as a phone point and update last seen. */
-  live(rider: RiderRow, group: GroupRow, ping: { t?: number; batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fix?: Point }, src: SrcCode): LastSeen {
+  live(rider: RiderRow, group: GroupRow, ping: { t?: number; batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fault?: string; fix?: Point }, src: SrcCode): LastSeen {
     const now = Date.now();
     const prev = this.getLastSeen(rider.id);
     let fixJson = prev?.fix ?? null;
@@ -167,7 +179,8 @@ export class Ingest {
       // Nothing from outside boundary plus buffer is recorded, not even as the dot.
       this.storePoints(rider, src, [ping.fix], true, spans);
       const at = place(spans, ping.fix.t);
-      if (at && insideWithBuffer(ping.fix.lon, ping.fix.lat, at.span.boundary, at.span.resort.buffer_m)) fixJson = JSON.stringify(ping.fix);
+      const rough = ping.fix.acc !== undefined && ping.fix.acc > this.recordMaxAccuracy(rider);
+      if (at && !rough && insideWithBuffer(ping.fix.lon, ping.fix.lat, at.span.boundary, at.span.resort.buffer_m)) fixJson = JSON.stringify(ping.fix);
     }
     const row: LastSeenRow = {
       rider_id: rider.id,
@@ -184,9 +197,10 @@ export class Ingest {
       stale: 0,
       // Same state as before: keep when it began. A change: when the phone sent it.
       state_since: prev && prev.state === ping.state && prev.state_since !== null ? prev.state_since : Math.min(ping.t ?? now, now),
+      fault: ping.fault ?? null,
     };
     this.upsertLastSeen.run(row);
-    const view = lastSeenView(row, this.store.tunables(group).stale_after_s, now);
+    const view = lastSeenView(row, this.store.tunables(group), now);
     this.hub.broadcast(group.id, { type: 'ping', ping: view });
     return view;
   }
@@ -222,9 +236,10 @@ export class Ingest {
         rider_id: rider.id, t: now, state: 'stopped', reason: 'boundary', low_power: null, batt,
         fix: prev?.fix ?? null, src: SRC.owntracks, anchor_lat: null, anchor_lon: null, moved_at: null, stale: 0,
         state_since: prev?.state === 'stopped' && prev.state_since !== null ? prev.state_since : Math.min(p.t, now),
+        fault: null,
       };
       this.upsertLastSeen.run(row);
-      this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun.stale_after_s, now) });
+      this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun, now) });
       return;
     }
     this.storePoints(rider, SRC.owntracks, [p], true, spans);
@@ -240,45 +255,57 @@ export class Ingest {
       : prev?.state === 'riding' && prev.state_since !== null ? prev.state_since : movedAt!;
     const row: LastSeenRow = {
       rider_id: rider.id, t: now, state, reason: null, low_power: null, batt, fix: JSON.stringify(p),
-      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0, state_since: since,
+      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0, state_since: since, fault: null,
     };
     this.upsertLastSeen.run(row);
-    this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun.stale_after_s, now) });
+    this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun, now) });
   }
 
   getLastSeen(riderId: string): LastSeenRow | undefined {
     return this.db.prepare('SELECT * FROM last_seen WHERE rider_id = ?').get(riderId) as LastSeenRow | undefined;
   }
 
-  /** Marks riders stale after `stale_after_s` without a ping and tells the stream. */
+  /**
+   * Marks riders stale after `stale_after_s` without a ping
+   * (`paused_stale_after_s` when the last ping said paused) and tells the stream.
+   */
   checkStale(now = Date.now()): void {
     const rows = this.db.prepare(
       `SELECT l.*, r.group_id AS group_id FROM last_seen l JOIN riders r ON r.id = l.rider_id WHERE l.stale = 0`,
     ).all() as Array<LastSeenRow & { group_id: string }>;
-    const tunCache = new Map<string, number>();
+    const tunCache = new Map<string, StaleTunables>();
     for (const row of rows) {
-      let staleS = tunCache.get(row.group_id);
-      if (staleS === undefined) {
+      let tun = tunCache.get(row.group_id);
+      if (tun === undefined) {
         const g = this.store.getGroup(row.group_id);
-        staleS = g ? this.store.tunables(g).stale_after_s : 180;
-        tunCache.set(row.group_id, staleS);
+        tun = g ? this.store.tunables(g) : TUNABLE_DEFAULTS;
+        tunCache.set(row.group_id, tun);
       }
-      if (now - row.t > staleS * 1000) {
+      if (isStale(row, tun, now)) {
         this.db.prepare('UPDATE last_seen SET stale = 1 WHERE rider_id = ? AND t = ?').run(row.rider_id, row.t);
-        this.hub.broadcast(row.group_id, { type: 'ping', ping: lastSeenView({ ...row, stale: 1 }, staleS, now) });
+        this.hub.broadcast(row.group_id, { type: 'ping', ping: lastSeenView({ ...row, stale: 1 }, tun, now) });
       }
     }
   }
 }
 
-export function lastSeenView(row: LastSeenRow, staleAfterS: number, now = Date.now(), fixDay?: (t: number) => boolean): LastSeen {
+export type StaleTunables = Pick<Tunables, 'stale_after_s' | 'paused_stale_after_s'>;
+
+/** No ping for `stale_after_s`, or `paused_stale_after_s` when the last ping said paused. */
+export function isStale(row: { t: number; state: string }, tun: StaleTunables, now = Date.now()): boolean {
+  const limitS = row.state === 'paused' ? tun.paused_stale_after_s ?? (TUNABLE_DEFAULTS.paused_stale_after_s as number) : tun.stale_after_s;
+  return now - row.t > limitS * 1000;
+}
+
+export function lastSeenView(row: LastSeenRow, tun: StaleTunables, now = Date.now(), fixDay?: (t: number) => boolean): LastSeen {
   const out: LastSeen = {
     rider_id: row.rider_id,
     t: row.t,
     state: row.state,
     batt: row.batt,
-    stale: now - row.t > staleAfterS * 1000,
+    stale: isStale(row, tun, now),
   };
+  if (row.fault) out.fault = row.fault as LastSeen['fault'];
   if (row.state_since !== null && row.state_since !== undefined) out.state_since = row.state_since;
   if (row.reason) out.reason = row.reason;
   if (row.low_power !== null) out.low_power = !!row.low_power;
@@ -292,6 +319,7 @@ export function lastSeenView(row: LastSeenRow, staleAfterS: number, now = Date.n
 export interface EventRow {
   id: string; rider_id: string; t: number; type: 'jump' | 'state';
   airtime_ms: number | null; state: TrackerState | null; reason: StopReason | null; low_power: number | null;
+  fault?: string | null;
 }
 
 export function eventView(r: EventRow): Event {
@@ -300,6 +328,8 @@ export function eventView(r: EventRow): Event {
   if (r.state !== null) e.state = r.state;
   if (r.reason !== null) e.reason = r.reason;
   if (r.low_power !== null) e.low_power = !!r.low_power;
+  // `fault` comes in on EventIn; the returned Event carries it back (see CONTRACT-REQUESTS.md).
+  if (r.fault) (e as Event & { fault?: string }).fault = r.fault;
   return e;
 }
 

@@ -70,6 +70,7 @@ export const api = {
   trips: () => getJson<{ trips: Trip[] }>(withGroup('/api/trips')),
   group: () => getJson<Group>(withGroup('/api/group')),
   me: () => getJson<Me>('/api/me'),
+  trackerConfig: () => getJson<S['TrackerConfig']>('/api/tracker/config'),
   pkg: (resortId: string) => getJson<ResortPackage>(`/api/resorts/${encodeURIComponent(resortId)}/package`),
   day: (tripId: string, date: string, since?: string) =>
     getJson<Day>(`/api/trips/${encodeURIComponent(tripId)}/days/${date}` + (since ? `?since=${encodeURIComponent(since)}` : '')),

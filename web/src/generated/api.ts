@@ -997,6 +997,13 @@ export interface components {
          */
         Track: {
             rider_id: components["schemas"]["Id"];
+            /**
+             * @description Only in a `since` top-up. True when this rider's merged track
+             *     changed other than by adding points (for example a Garmin import
+             *     replaced phone fixes): the arrays then hold the rider's whole
+             *     track for the day and the client replaces, not merges.
+             */
+            full?: boolean;
             t: number[];
             lat: number[];
             lon: number[];
@@ -1017,11 +1024,12 @@ export interface components {
             name?: string | null;
             /** @description OSM piste:difficulty of the matched run. */
             difficulty?: string | null;
-            /** @description Descent for runs, climb for lifts. */
+            /** @description Descent for runs, climb for lifts (about 0 for a ride down), 0 for idle. */
             vertical_m: number;
             distance_m: number;
             top_speed_mps: number;
         };
+        /** @description Day totals for one rider. `vertical_m`, `distance_m` and `top_speed_mps` count runs only (not lifts or idle time); `biggest_air_ms` counts jumps during runs. */
         DayStats: {
             rider_id: components["schemas"]["Id"];
             vertical_m: number;
@@ -1155,6 +1163,22 @@ export interface components {
             /** @description Firebase Cloud Messaging registration token (Android). */
             token?: string;
             subscription?: components["schemas"]["WebPushSubscription"];
+        };
+        /**
+         * @description The payload of a chat alert. Web push sends it as the JSON message
+         *     body; FCM sends `title`/`body` as the notification and the whole
+         *     object as data. Several held messages arrive as one note
+         *     ("3 new messages").
+         */
+        PushNote: {
+            /** @description Sender name, or "N new messages". */
+            title: string;
+            body: string;
+            /** @description Collapse key; "chat" for chat. */
+            tag: string;
+            /** @description Where a tap opens, relative to the site. */
+            url: string;
+            message_id: components["schemas"]["Id"];
         };
         /** @description The browser's PushSubscription.toJSON() (home-screen web app). */
         WebPushSubscription: {

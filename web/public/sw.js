@@ -10,7 +10,7 @@
 // - Trips, days, chat and the group: network first, last copy when offline.
 // - The live stream is never cached.
 
-const SHELL = 'corduroy-shell-v2';
+const SHELL = 'corduroy-shell-v3';
 const DATA = 'corduroy-data-v1';
 const PKG_PREFIX = 'corduroy-pkg-';
 
@@ -41,29 +41,8 @@ self.addEventListener('activate', (event) => {
 });
 
 // ---------------------------------------------------------------- package cache
-
-async function cachePackage(manifest) {
-  const resortId = manifest?.resort?.id;
-  const version = manifest?.version ?? manifest?.resort?.package_version;
-  if (!resortId || !version || !manifest.files) return { done: false };
-  const name = `${PKG_PREFIX}${resortId}-${version}`;
-  const cache = await caches.open(name);
-  const urls = Object.values(manifest.files).filter(Boolean).map((f) => new URL(f.url, self.location.origin).href);
-  urls.push(new URL(`/api/resorts/${resortId}/package`, self.location.origin).href);
-  let fetched = 0;
-  for (const u of urls) {
-    if (await cache.match(u)) continue;
-    try {
-      const res = await fetch(u, { cache: 'no-store' });
-      if (res.status === 200) { await cache.put(u, res); fetched++; }
-    } catch { return { done: false }; }
-  }
-  // Older versions of this resort's package are no longer needed.
-  for (const k of await caches.keys()) {
-    if (k.startsWith(`${PKG_PREFIX}${resortId}-`) && k !== name) await caches.delete(k);
-  }
-  return { done: true, fetched };
-}
+// The page fills `corduroy-pkg-<resort>-<version>` itself (src/offline.ts);
+// the worker only reads it.
 
 async function matchPackage(request) {
   for (const k of await caches.keys()) {
@@ -75,20 +54,30 @@ async function matchPackage(request) {
 }
 
 async function rangeFrom(cached, rangeHeader) {
-  const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader || '');
   const blob = await cached.blob();
-  if (!m) return new Response(blob, { status: 200, headers: { 'Content-Type': cached.headers.get('Content-Type') || 'application/octet-stream', 'Content-Length': String(blob.size), 'Accept-Ranges': 'bytes' } });
-  const start = Number(m[1]);
-  const end = Math.min(m[2] ? Number(m[2]) : blob.size - 1, blob.size - 1);
-  if (start >= blob.size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${blob.size}` } });
+  const size = blob.size;
+  const type = cached.headers.get('Content-Type') || 'application/octet-stream';
+  const whole = () => new Response(blob, { status: 200, headers: { 'Content-Type': type, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' } });
+  const unsatisfiable = () => new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  if (!rangeHeader) return whole();
+  const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  // Several ranges, or a header we don't understand: the whole file is a valid answer.
+  if (!m || (m[1] === '' && m[2] === '')) return whole();
+  let start, end;
+  if (m[1] === '') {
+    // Suffix: the last N bytes.
+    const n = Number(m[2]);
+    if (n === 0) return unsatisfiable();
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || end < start) return unsatisfiable();
   return new Response(blob.slice(start, end + 1), {
     status: 206,
-    headers: {
-      'Content-Type': cached.headers.get('Content-Type') || 'application/octet-stream',
-      'Content-Range': `bytes ${start}-${end}/${blob.size}`,
-      'Content-Length': String(end - start + 1),
-      'Accept-Ranges': 'bytes',
-    },
+    headers: { 'Content-Type': type, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' },
   });
 }
 
@@ -102,28 +91,48 @@ self.addEventListener('message', (event) => {
         if (url.origin !== self.location.origin || !/^\/(assets|glyphs|icons)\//.test(url.pathname)) continue;
         if (!(await cache.match(url.href))) await cache.add(url.href).catch(() => {});
       }
-    }));
-  }
-  if (msg?.type === 'cache-package') {
-    const job = cachePackage(msg.manifest).then((r) => {
-      event.source?.postMessage({ type: 'package-cached', ...r, version: msg.manifest?.version });
-    });
-    event.waitUntil?.(job);
+      if (!msg.prune) return;
+      // Drop scripts and styles of older builds: keep what this map page
+      // loaded plus what the saved page refers to.
+      const keep = new Set(msg.urls.map((u) => new URL(u, self.location.origin).pathname));
+      const page = await cache.match('/');
+      if (page) for (const m of (await page.text()).matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) keep.add(m[1]);
+      for (const r of await cache.keys()) {
+        const path = new URL(r.url).pathname;
+        if (path.startsWith('/assets/') && !keep.has(path)) await cache.delete(r);
+      }
+    }).finally(() => event.ports?.[0]?.postMessage('saved')));
   }
 });
 
 // ---------------------------------------------------------------- fetch
 
-async function networkFirst(request, cacheName) {
-  try {
-    const res = await fetch(request);
-    if (res.ok) (await caches.open(cacheName)).put(request, res.clone()).catch(() => {});
+// How long to wait for the network before showing the saved copy. On one
+// bar of signal a request can hang for a minute; the saved copy is better.
+const NET_WAIT_MS = 3000;
+
+/**
+ * Network first, but not at any cost: after NET_WAIT_MS, or on a 5xx (the
+ * tunnel's 502/530), serve the saved copy and let the network finish behind.
+ * Without a saved copy, whatever the network gives.
+ */
+async function networkFirst(event, request, cacheName, key = request) {
+  const cache = await caches.open(cacheName);
+  const net = fetch(request).then((res) => {
+    if (res.ok) cache.put(key, res.clone()).catch(() => {});
     return res;
-  } catch (e) {
-    const hit = await caches.match(request);
-    if (hit) return hit;
-    throw e;
+  });
+  const timeout = new Promise((r) => setTimeout(() => r('timeout'), NET_WAIT_MS));
+  const first = await Promise.race([net.then((r) => ({ r }), (e) => ({ e })), timeout]);
+  if (first !== 'timeout' && first.r && first.r.status < 500) return first.r;
+  const hit = await cache.match(key);
+  if (hit) {
+    if (first === 'timeout') event.waitUntil(net.catch(() => {}));
+    return hit;
   }
+  if (first === 'timeout') return net;
+  if (first.r) return first.r;
+  throw first.e;
 }
 
 async function cacheFirst(request) {
@@ -143,11 +152,23 @@ self.addEventListener('fetch', (event) => {
   if (p === '/api/stream' || p === '/sw.js' || p === '/corduroy.apk') return;
 
   if (req.mode === 'navigate') {
+    // Only the app's own pages fall back to the saved page; a Save link to a
+    // file must never "download" the map's HTML.
+    if (/^\/(api|packages|dev)\//.test(p)) return;
     event.respondWith((async () => {
       try {
-        const res = await fetch(req);
-        if (res.ok && p === '/') (await caches.open(SHELL)).put('/', res.clone()).catch(() => {});
-        return res;
+        const cache = await caches.open(SHELL);
+        const net = fetch(req).then((res) => {
+          if (res.ok && (res.headers.get('Content-Type') || '').includes('text/html')) cache.put('/', res.clone()).catch(() => {});
+          return res;
+        });
+        const timeout = new Promise((r) => setTimeout(() => r('timeout'), NET_WAIT_MS));
+        const first = await Promise.race([net.then((r) => ({ r }), (e) => ({ e })), timeout]);
+        if (first !== 'timeout' && first.r && first.r.status < 500) return first.r;
+        const hit = await cache.match('/');
+        if (hit) { if (first === 'timeout') event.waitUntil(net.catch(() => {})); return hit; }
+        if (first === 'timeout') return await net;
+        return first.r ?? Response.error();
       } catch {
         return (await caches.match('/')) || Response.error();
       }
@@ -179,14 +200,14 @@ self.addEventListener('fetch', (event) => {
   }
   if (/^\/api\/resorts\/[^/]+\/package$/.test(p)) {
     event.respondWith((async () => {
-      try { return await networkFirst(req, DATA); } catch {
+      try { return await networkFirst(event, req, DATA); } catch {
         return (await matchPackage(req)) || Response.error();
       }
     })());
     return;
   }
   if (p === '/api/trips' || p === '/api/group' || p === '/api/me' || p === '/api/messages' || (/^\/api\/trips\/[^/]+\/days\/[^/]+$/.test(p) && !url.searchParams.has('since'))) {
-    event.respondWith(networkFirst(req, DATA));
+    event.respondWith(networkFirst(event, req, DATA));
   }
 });
 

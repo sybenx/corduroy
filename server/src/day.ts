@@ -47,7 +47,7 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
   }
 
   const events: Event[] = (db.prepare(
-    `SELECT id, rider_id, t, type, airtime_ms, state, reason, low_power FROM events
+    `SELECT id, rider_id, t, type, airtime_ms, state, reason, low_power, fault FROM events
      WHERE trip_id = @trip AND day = @day${rf}${sf} ORDER BY t`,
   ).all(params) as EventRow[]).map(eventView);
 
@@ -106,7 +106,7 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
   if (since !== null) day.removed_media = media.removed;
 
   if (date === localDate(now, resort.timezone)) {
-    const staleS = store.tunables(group).stale_after_s;
+    const tun = store.tunables(group);
     const isToday = (t: number) => localDate(t, resort.timezone) === date;
     const rows = db.prepare(
       `SELECT l.* FROM last_seen l JOIN riders r ON r.id = l.rider_id WHERE r.group_id = ?`,
@@ -115,7 +115,7 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
     for (const row of rows) {
       if (riderFilter && row.rider_id !== riderFilter) continue;
       if (!isToday(row.t)) continue;
-      ls.push(lastSeenView(row, staleS, now, isToday));
+      ls.push(lastSeenView(row, tun, now, isToday));
     }
     day.last_seen = ls;
   }
@@ -125,9 +125,9 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
 /** Today's last pings for the stream snapshot. */
 export function todaysLastSeen(db: DB, store: Store, groupId: string, tz: string, now = Date.now()): LastSeen[] {
   const group = store.getGroup(groupId)!;
-  const staleS = store.tunables(group).stale_after_s;
+  const tun = store.tunables(group);
   const today = localDate(now, tz);
   const isToday = (t: number) => localDate(t, tz) === today;
   const rows = db.prepare(`SELECT l.* FROM last_seen l JOIN riders r ON r.id = l.rider_id WHERE r.group_id = ?`).all(groupId) as LastSeenRow[];
-  return rows.filter((r) => isToday(r.t)).map((r) => lastSeenView(r, staleS, now, isToday));
+  return rows.filter((r) => isToday(r.t)).map((r) => lastSeenView(r, tun, now, isToday));
 }

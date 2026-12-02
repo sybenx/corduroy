@@ -53,8 +53,6 @@ export function lookOfLive(ls: LastSeen | undefined): Look {
   return ls.state;
 }
 
-const QUIET_MS = 10 * 60_000;
-
 /** What the map shows for one rider right now (live) or at the replay time. */
 export function riderNow(id: string): RiderNow {
   const tr = state.tracks.get(id);
@@ -73,18 +71,18 @@ export function riderNow(id: string): RiderNow {
   const at = tr ? trackAt(tr, T) : null;
   if (!at) return { pos: null, look: 'none', t: null, spd: null, alt: null };
   let look: Look = 'riding';
-  if (T - at.t > QUIET_MS) look = 'stale';
-  else {
-    const ev = state.events.get(id);
-    if (ev) {
-      for (let k = ev.length - 1; k >= 0; k--) {
-        const e = ev[k];
-        if (e.type !== 'state' || e.t > T) continue;
-        if (e.state === 'paused' || e.state === 'stopped') look = e.state;
-        break;
-      }
+  // The last state change before T says paused or stopped (no fixes then).
+  const ev = state.events.get(id);
+  if (ev) {
+    for (let k = ev.length - 1; k >= 0; k--) {
+      const e = ev[k];
+      if (e.type !== 'state' || e.t > T) continue;
+      if (e.state === 'paused' || e.state === 'stopped') look = e.state;
+      break;
     }
   }
+  // Riding but quiet longer than the server's stale threshold: out of date.
+  if (look === 'riding' && T - at.t > state.staleAfterMs) look = 'stale';
   return { pos: { lon: at.lon, lat: at.lat }, look, t: at.t, spd: look === 'riding' ? at.spd : null, alt: at.alt };
 }
 
