@@ -144,16 +144,31 @@ export async function registerMediaChatRoutes(app: FastifyInstance, ctx: Ctx, h:
       const tz = store.getResort(trip.resort_id)!.timezone;
       const fmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
       const zip = new yazl.ZipFile();
+      // A broken file ends this download only, never the server.
+      zip.on('error', (err: Error) => {
+        req.log.error({ err, trip: trip.id, date }, 'day zip failed');
+        (zip.outputStream as unknown as import('node:stream').Readable).destroy(err);
+      });
       const used = new Set<string>();
+      let added = 0;
       for (const m of items) {
+        const file = media.path(m.id, 'original');
+        if (!existsSync(file)) {
+          req.log.warn({ media: m.id }, 'original missing on disk; left out of the zip');
+          continue;
+        }
         const spec = media.spec(m, 'original')!;
         const who = store.getRider(m.rider_id)?.name ?? 'rider';
         const base = m.file_name ? safeName(m.file_name) : `${m.id}${EXT[spec.mime] ?? ''}`;
         let name = safeName(`${fmt.format(new Date(m.taken_at)).replace(/:/g, '-')} ${who} ${base}`);
         for (let i = 2; used.has(name); i++) name = `${i} ${name}`;
         used.add(name);
-        zip.addReadStream(createReadStream(media.path(m.id, 'original')), name, { compress: false, mtime: new Date(m.taken_at) });
+        // addFile opens each file only when its turn comes, so an aborted
+        // download leaves no open files behind.
+        zip.addFile(file, name, { compress: false, mtime: new Date(m.taken_at) });
+        added++;
       }
+      if (!added) throw new ApiError(404, 'not_found', 'No photos or videos for this day.');
       zip.end();
       reply.header('Content-Type', 'application/zip');
       reply.header('Content-Disposition', `attachment; filename="corduroy-${date}.zip"`);

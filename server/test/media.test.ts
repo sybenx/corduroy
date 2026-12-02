@@ -222,6 +222,28 @@ describe('media files', () => {
     expect(res.rawPayload.includes(priv.original)).toBe(true);
     expect((await t.app.inject(`/api/trips/${t.trip.id}/days/2020-01-01/media.zip`)).statusCode).toBe(404);
   });
+
+  it('leaves out originals missing on disk and survives a broken file', async () => {
+    const { mkdirSync, rmSync } = await import('node:fs');
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const keep = await photo(a);
+    const gone = await photo(a);
+    rmSync(t.ctx.media.path(gone.id, 'original'));
+    const zipUrl = `/api/trips/${t.trip.id}/days/${t.today}/media.zip`;
+    let res = await t.app.inject(zipUrl);
+    expect(res.statusCode).toBe(200);
+    expect(res.rawPayload.includes(keep.original)).toBe(true);
+
+    // A path that is not a file: the zip fails, the server keeps going.
+    rmSync(t.ctx.media.path(keep.id, 'original'));
+    mkdirSync(t.ctx.media.path(keep.id, 'original'));
+    try { await t.app.inject(zipUrl); } catch { /* the download is cut off */ }
+    expect((await t.app.inject('/api/health')).statusCode).toBe(200);
+
+    rmSync(t.ctx.media.path(keep.id, 'original'), { recursive: true });
+    res = await t.app.inject(zipUrl);
+    expect(res.statusCode).toBe(404);
+  });
 });
 
 describe('media position', () => {

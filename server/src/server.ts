@@ -4,6 +4,10 @@ import { loadConfig } from './config.js';
 const cfg = loadConfig();
 const { app, ctx } = await buildApp(cfg);
 
+// One bad request must never take the server down unnoticed.
+process.on('uncaughtException', (err) => app.log.error({ err }, 'uncaught exception'));
+process.on('unhandledRejection', (err) => app.log.error({ err }, 'unhandled rejection'));
+
 const queued = ctx.processor.catchUp();
 if (queued) app.log.info({ queued }, 'queued unprocessed days');
 
