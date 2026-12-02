@@ -222,6 +222,45 @@ describe('features', () => {
     expect(r2.stats.named_runs).toEqual(['Juniper']);
   });
 
+  it('copes with lifts drawn top to bottom', () => {
+    const fc = featureCollections();
+    const flipped: ResortFeatures = {
+      runs: fc.runs,
+      lifts: {
+        type: 'FeatureCollection',
+        features: fc.lifts.features.map((f) => (f.geometry.type === 'LineString' ? { ...f, geometry: { ...f.geometry, coordinates: [...f.geometry.coordinates].reverse() } } : f)),
+      },
+    };
+    for (const name of ['chairlift', 'download', 'mid-station', 'magic-carpet', 'owntracks']) {
+      const sc = byName(name);
+      const want = processRiderDay(sc.points, sc.events, sc.features).segments.map((s) => `${s.type} ${s.name}`);
+      const got = processRiderDay(sc.points, sc.events, flipped).segments.map((s) => `${s.type} ${s.name}`);
+      expect(got, name).toEqual(want);
+    }
+  });
+
+  it('keeps one ride when a gondola is mapped as two ways meeting at its mid-station', () => {
+    const fc = featureCollections();
+    const split: GeoJSON.Feature[] = [];
+    for (const f of fc.lifts.features) {
+      const p = f.properties as Record<string, unknown>;
+      if (p.name !== 'Gondola One' || f.geometry.type !== 'LineString') {
+        split.push(f);
+        continue;
+      }
+      const c = f.geometry.coordinates;
+      split.push({ ...f, properties: { ...p, osm_id: 'way/2001', name: 'Gondola One' }, geometry: { type: 'LineString', coordinates: c.slice(0, 2) } });
+      split.push({ ...f, properties: { ...p, osm_id: 'way/2101', name: 'Gondola One' }, geometry: { type: 'LineString', coordinates: c.slice(1) } });
+    }
+    const features: ResortFeatures = { runs: fc.runs, lifts: { type: 'FeatureCollection', features: split } };
+    for (const name of ['gondola', 'download', 'mid-station', 'full-day']) {
+      const sc = byName(name);
+      const want = processRiderDay(sc.points, sc.events, sc.features).segments.map((s) => `${s.type} ${s.name}`);
+      const got = processRiderDay(sc.points, sc.events, features).segments.map((s) => `${s.type} ${s.name}`);
+      expect(got, name).toEqual(want);
+    }
+  });
+
   it('splits the same with an empty package as with none, just without names', () => {
     const sc = byName('chairlift');
     const empty: ResortFeatures = { runs: { type: 'FeatureCollection', features: [] }, lifts: { type: 'FeatureCollection', features: [] } };

@@ -65,10 +65,20 @@ export class Polyline {
     this.cum = new Float64Array(X.length);
     for (let i = 1; i < X.length; i++) this.cum[i] = this.cum[i - 1] + Math.hypot(X[i] - X[i - 1], Y[i] - Y[i - 1]);
     this.length = X.length ? this.cum[X.length - 1] : 0;
-    this.minX = Math.min(...X);
-    this.maxX = Math.max(...X);
-    this.minY = Math.min(...Y);
-    this.maxY = Math.max(...Y);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < X.length; i++) {
+      if (X[i] < minX) minX = X[i];
+      if (X[i] > maxX) maxX = X[i];
+      if (Y[i] < minY) minY = Y[i];
+      if (Y[i] > maxY) maxY = Y[i];
+    }
+    this.minX = minX;
+    this.maxX = maxX;
+    this.minY = minY;
+    this.maxY = maxY;
   }
 
   get valid(): boolean {

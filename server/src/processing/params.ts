@@ -146,6 +146,10 @@ export const P = {
 
   // Up rides matched to a lift line.
   UP_MATCHED: { cv: 0.45, latP90: 40, minMoving: 20, minProgress: 60, minProgressShare: 0.2 },
+  // Rides on a lift line where altitude cannot tell up from down (OwnTracks
+  // without altitude, a carpet under GPS noise): with no climb as evidence,
+  // the ride must look like a cable.
+  GUESSED_DIR: { cv: 0.25, latP90: 25, minMoving: 30, minProgress: 100, minProgressShare: 0.3 },
   // Up rides with no line (no package, or a lift OSM is missing).
   UP_UNMATCHED: {
     minClimb: { baro: 25, gps: 45 } as Record<string, number>,
@@ -169,7 +173,7 @@ export const P = {
   DOWN_MATCHED: { cv: 0.22, dopCv: 0.1, latP90: 22, minMoving: 60, minProgress: 150, minProgressShare: 0.35, minDrop: 20 },
   // Downloading with no line: only something very steady and straight, with reported speeds to prove it.
   DOWN_UNMATCHED: { cv: 0.12, dopCv: 0.08, latP90: 10, minMoving: 120, minDrop: 80, vMin: 2.5, vMax: 7.5 },
-  /** A ride down must be within this share of the speed the same lift was ridden up today. */
+  /** Rides down, and rides whose direction is a guess, must be within this share of the line's speed. */
   DOWN_SPEED_MATCH: 0.15,
   /** Join consecutive lift pieces across a stall or mid-station within this long... */
   JOIN_MAX_S: 900,
@@ -238,6 +242,8 @@ export const P = {
   DIR_PENALTY: 20,
   /** Unnamed pistes count this much toward the primary name. */
   UNNAMED_WEIGHT: 0.5,
+  /** Each meter dropped on a piste counts like this many meters travelled toward its name. */
+  NAME_DROP_WEIGHT: 3,
   /** The primary piste must cover this share of the run's distance. */
   MIN_NAME_SHARE: 0.15,
   /** Loose fallback for open bowls drawn as a single line. */

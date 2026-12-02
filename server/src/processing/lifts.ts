@@ -404,7 +404,19 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
   const fail = (cond: boolean, why: string) => {
     if (cond) reasons.push(why);
   };
-  if (dir > 0 && c.line) {
+  if (c.line && !(hasAlt && Math.abs(m.climb) >= noise)) {
+    // Altitude cannot say up or down: only the drawing does, and a few OSM
+    // lifts are drawn backwards. With no climb as evidence, the ride has to
+    // look like a cable either way: steady and on the line.
+    const R = P.GUESSED_DIR;
+    const [vlo, vhi] = speedRange(c.line.kind);
+    fail(m.vMed < vlo || m.vMed > vhi, `speed ${m.vMed.toFixed(2)} outside ${vlo.toFixed(2)}-${vhi.toFixed(2)} for ${c.line.kind}`);
+    fail(m.cv > R.cv + cvNoise, `unsteady cv ${m.cv.toFixed(2)} with no climb to go by`);
+    fail(m.latP90 > latAllow(R.latP90), `off line p90 ${m.latP90.toFixed(0)} m with no climb to go by`);
+    fail(m.movingS < R.minMoving && !m.open, `moving only ${m.movingS} s`);
+    const minProg = Math.min(R.minProgress, R.minProgressShare * c.line.line.length);
+    fail(m.progress < minProg && !m.open, `progress ${m.progress.toFixed(0)} m`);
+  } else if (dir > 0 && c.line) {
     const R = P.UP_MATCHED;
     const [vlo, vhi] = speedRange(c.line.kind);
     fail(m.vMed < vlo || m.vMed > vhi, `speed ${m.vMed.toFixed(2)} outside ${vlo.toFixed(2)}-${vhi.toFixed(2)} for ${c.line.kind}`);
@@ -457,23 +469,36 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
 }
 
 /**
- * A ride down must go at the speed the same lift was ridden up today: a
- * skier straight down under a chair at a different pace is skiing.
+ * A lift runs at one line speed, up or down. On each line, rides down and
+ * rides whose direction is only a guess must match that speed: a skier
+ * straight down under a chair at a different pace is skiing. The line speed
+ * comes from rides up that the altitude confirmed, else from the steadiest
+ * ride seen on the line today.
  */
-function checkDownSpeeds(ctx: Ctx, rides: Ride[]): Ride[] {
-  const up = new Map<number, number[]>();
-  for (const r of rides) if (r.dir > 0 && r.line) (up.get(r.line.idx) ?? up.set(r.line.idx, []).get(r.line.idx)!).push(r.m.vMed);
+function checkLineSpeeds(ctx: Ctx, rides: Ride[]): Ride[] {
+  const known = (r: Ride) => r.m.q > 0 && Math.abs(r.m.climb) >= (r.m.q === 2 ? 3 : 20);
+  const speed = new Map<number, number>();
+  const byLine = new Map<number, Ride[]>();
+  for (const r of rides) if (r.line) (byLine.get(r.line.idx) ?? byLine.set(r.line.idx, []).get(r.line.idx)!).push(r);
+  for (const [idx, rs] of byLine) {
+    const up = rs.filter((r) => r.dir > 0 && known(r)).map((r) => r.m.vMed);
+    if (up.length) speed.set(idx, median(up));
+    else {
+      const steadiest = rs.reduce((a, b) => (b.m.cv < a.m.cv ? b : a));
+      speed.set(idx, steadiest.m.vMed);
+    }
+  }
   return rides.filter((r) => {
-    if (r.dir > 0 || !r.line) return true;
-    const vs = up.get(r.line.idx);
-    if (!vs) return true;
-    const vUp = median(vs);
-    const ok = Math.abs(r.m.vMed - vUp) <= P.DOWN_SPEED_MATCH * vUp + 0.3;
+    if (!r.line) return true;
+    const guessed = !known(r);
+    if (r.dir > 0 && !guessed) return true;
+    const v = speed.get(r.line.idx)!;
+    const ok = Math.abs(r.m.vMed - v) <= P.DOWN_SPEED_MATCH * v + 0.3;
     if (!ok && ctx.explain) {
-      const c = ctx.explain.candidates.find((x) => x.ok && x.origin.endsWith('down') && x.t0 === ctx.g.tc[r.kb]);
+      const c = ctx.explain.candidates.find((x) => x.ok && x.t0 === ctx.g.tc[r.kb] && x.t1 === ctx.g.tc[r.ku]);
       if (c) {
         c.ok = false;
-        c.reasons.push(`speed ${r.m.vMed.toFixed(2)} but ridden up at ${vUp.toFixed(2)}`);
+        c.reasons.push(`speed ${r.m.vMed.toFixed(2)} but the lift runs at ${v.toFixed(2)}`);
       }
     }
     return ok;
@@ -614,8 +639,13 @@ function lineCandidates(ctx: Ctx, out: Cand[]): void {
             const a = v[start];
             const b = v[lastMove];
             const prog = (sArr.get(b)! - sArr.get(a)!) * want;
-            if (prog >= (want > 0 ? minUp : minDown)) {
-              out.push({ a, b, ref: refOfLine(L), sigma: want, line: L, origin: want > 0 ? 'line' : 'line-down', dirHint: want });
+            // Up or down: from altitude when it is clear, else from the drawing
+            // (OSM lifts are drawn bottom to top; a few are drawn backwards).
+            const dz = zNear(g, b, 6) - zNear(g, a, 6);
+            const clear = zQuality(g, a, b) === 2 ? 3 : 20;
+            const dir: 1 | -1 = Number.isFinite(dz) && Math.abs(dz) >= clear ? (dz > 0 ? 1 : -1) : want;
+            if (prog >= (dir > 0 ? minUp : minDown)) {
+              out.push({ a, b, ref: refOfLine(L), sigma: want, line: L, origin: dir > 0 ? 'line' : 'line-down', dirHint: dir });
             }
           }
           start = -1;
@@ -676,7 +706,8 @@ function resolve(ctx: Ctx, rides: Ride[]): Ride[] {
     if (prev && r.kb <= prev.ku) {
       if (sameLift(prev, r) || (r.dir === prev.dir && (!r.line || !prev.line))) {
         const keep = prev.line ? prev : r.line ? r : strength(prev) >= strength(r) ? prev : r;
-        out[out.length - 1] = { ...keep, kb: Math.min(prev.kb, r.kb), ku: Math.max(prev.ku, r.ku) };
+        const union = { ...keep, kb: Math.min(prev.kb, r.kb), ku: Math.max(prev.ku, r.ku) };
+        out[out.length - 1] = union.kb === keep.kb && union.ku === keep.ku ? union : remeasure(ctx, union);
       } else {
         const overlap = Math.min(prev.ku, r.ku) - r.kb + 1;
         const weaker = strength(prev) >= strength(r) ? r : prev;
@@ -768,5 +799,5 @@ export function detectLifts(g: Grid, F: Features | null, fixes: Fix[] | null, ex
     const r = evaluate(ctx, c);
     if (r) rides.push(r);
   }
-  return resolve(ctx, checkDownSpeeds(ctx, rides));
+  return resolve(ctx, checkLineSpeeds(ctx, rides));
 }

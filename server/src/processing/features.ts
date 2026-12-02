@@ -187,7 +187,11 @@ export function matchRun(g: Grid, a: number, b: number, F: Features): RunMatch {
   for (let k = a; k <= b; k++) {
     if (g.kind[k] === HOLE || !g.moving[k]) continue;
     const kn = Math.min(b, k + 1);
-    const w = kn > k && g.kind[kn] !== HOLE ? Math.hypot(g.x[kn] - g.x[k], g.y[kn] - g.y[k]) : g.vh[k] * g.stepS;
+    const step = kn > k && g.kind[kn] !== HOLE ? Math.hypot(g.x[kn] - g.x[k], g.y[kn] - g.y[k]) : g.vh[k] * g.stepS;
+    // Distance plus the drop, weighted: a run is named for where the skiing
+    // happened, not for the cat track that took longest to cross.
+    const drop = kn > k && Number.isFinite(g.z[k]) && Number.isFinite(g.z[kn]) ? Math.max(0, g.z[k] - g.z[kn]) : 0;
+    const w = step + P.NAME_DROP_WEIGHT * drop;
     if (w <= 0) continue;
     total += w;
     const x = g.x[k];
