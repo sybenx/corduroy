@@ -716,4 +716,29 @@ class TrackerMachineTest {
         feed(15) { i -> fix(lon = farEast + 0.001 + i * 0.00001) }
         assertTrue(m.session.outsideConfirmed)
     }
+
+    /** Review fix 4: while tracking, a config with no trip or area is ignored; no area means nothing is recordable. */
+    @Test fun configWithoutAreaIsIgnoredWhileTracking() {
+        started()
+        m.updateConfig(config.copy(trip = null, area = null, tunables = tunables.copy(liveIntervalS = 20)))
+        assertNotNull(m.config!!.area)
+        assertEquals("tunables still taken", 20L, m.config!!.tunables.liveIntervalS)
+        val before = ports.recorded.size
+        clock.advance(1000); m.onFix(fix(lon = farEast))
+        assertEquals("the old boundary still guards recording", before, ports.recorded.size)
+        assertNotNull(m.session.outsideSince)
+        // A garbled closing time is ignored the same way.
+        m.updateConfig(config.copy(trip = trip.copy(liftsClose = "late")))
+        assertEquals("16:00", m.config!!.trip!!.liftsClose)
+    }
+
+    @Test fun noAreaMeansNothingIsRecorded() {
+        started()
+        val saved = ports.saved!!
+        val ports2 = FakePorts()
+        val m2 = TrackerMachine(clock, battery, ports2)
+        m2.restore(config.copy(area = null), saved)
+        clock.advance(1000); m2.onFix(fix())
+        assertTrue(ports2.recorded.isEmpty())
+    }
 }
