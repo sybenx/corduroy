@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.2.5
+  version: 0.2.6
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1422,6 +1422,13 @@ components:
       required: [rider_id, t, lat, lon, alt, spd, src]
       properties:
         rider_id: { $ref: "#/components/schemas/Id" }
+        full:
+          type: boolean
+          description: |
+            Only in a `since` top-up. True when this rider's merged track
+            changed other than by adding points (for example a Garmin import
+            replaced phone fixes): the arrays then hold the rider's whole
+            track for the day and the client replaces, not merges.
         t: { type: array, items: { type: integer, format: int64 } }
         lat: { type: array, items: { type: number } }
         lon: { type: array, items: { type: number } }
