@@ -71,11 +71,17 @@ data class Session(
     val checking: Boolean = false,
     val checkStartedAt: Long = 0,
     val checkSawGood: Boolean = false,
+    /** Good fixes seen in the current check. */
+    val checkGoodFixes: Int = 0,
+    /** The current (or next) check was started by a motion signal: look longer, keep the next gap short. */
+    val checkByMotion: Boolean = false,
     val nextCheckAt: Long = 0,
     val checkGapS: Long = 0,
     val lastCheckEndAt: Long = 0,
     /** The pause came from missing fixes (no good fix for the whole window): checks stay frequent. */
     val pausedNoFix: Boolean = false,
+    /** Checks in a row that found no good fix at all. */
+    val fixlessChecks: Int = 0,
     /** Barometer reading at the last check (or the pause), hPa. */
     val checkPressure: Double? = null,
     val fault: TrackerFault? = null,
@@ -278,16 +284,16 @@ class TrackerMachine(
         if (s.state != TrackerState.PAUSED) return
         val now = clock.now()
         if (s.checking) {
-            session = s.copy(checkGapS = t.pausedCheckMinS)
+            session = s.copy(checkGapS = t.pausedCheckMinS, checkByMotion = true)
             return
         }
         ports.log("Motion signal while paused: checking now")
         val earliest = s.lastCheckEndAt + t.pausedCheckMinS * 1000
         if (now >= earliest) {
-            session = s.copy(checkGapS = t.pausedCheckMinS)
+            session = s.copy(checkGapS = t.pausedCheckMinS, checkByMotion = true)
             startCheck(now)
         } else {
-            session = s.copy(checkGapS = t.pausedCheckMinS, nextCheckAt = min(s.nextCheckAt, earliest))
+            session = s.copy(checkGapS = t.pausedCheckMinS, checkByMotion = true, nextCheckAt = min(s.nextCheckAt, earliest))
             persist()
         }
     }
@@ -366,7 +372,7 @@ class TrackerMachine(
         val old = config
         val s = session
         val now = clock.now()
-        if (s.state.active && (cfg.area == null || dayPlan(cfg, now) == null)) {
+        if (s.state.active && !ConfigRules.usable(cfg)) {
             ports.log("New settings have no usable trip or area; keeping today's")
             config = (old ?: cfg).copy(tunables = cfg.tunables, serverTime = cfg.serverTime)
         } else {
@@ -402,6 +408,11 @@ class TrackerMachine(
         if (!saved.state.active) return
         val now = clock.now()
         ports.log("Picked up ${saved.state.wire} after a restart")
+        if (!ConfigRules.usable(cfg)) {
+            // Same guard as updateConfig: without a usable boundary nothing counts as inside,
+            // so nothing is recorded or sent until a usable config arrives.
+            ports.log("Saved settings have no usable trip or area; recording waits for new ones")
+        }
         if (checkStops(now)) return
         when (saved.state) {
             TrackerState.RIDING -> {
@@ -443,8 +454,8 @@ class TrackerMachine(
     }
 
     private fun startCheck(now: Long) {
-        session = session.copy(checking = true, checkStartedAt = now, checkSawGood = false, beyond = 0)
-        ports.log("Paused check: GPS on for up to ${t.gpsWindowS} s")
+        session = session.copy(checking = true, checkStartedAt = now, checkSawGood = false, checkGoodFixes = 0, beyond = 0)
+        ports.log("Paused check${if (session.checkByMotion) " (motion)" else ""}: GPS on for up to ${t.gpsWindowS} s")
         ports.gps(true, t.fixIntervalMs)
         persist()
     }
@@ -455,7 +466,7 @@ class TrackerMachine(
             persistThrottled(now)
             return
         }
-        session = session.copy(checkSawGood = true)
+        session = session.copy(checkSawGood = true, checkGoodFixes = session.checkGoodFixes + 1)
         val s = session
         val sharp = fix.acc != null && fix.acc <= t.goodFixAccuracyM
         val spot = s.ref ?: s.lastFix
@@ -472,7 +483,11 @@ class TrackerMachine(
             return
         }
         session = s.copy(beyond = k)
-        if (sharp) endCheck(now) else persistThrottled(now)
+        // After a motion signal the rider may just be starting off (a car pulling out of its
+        // spot): don't settle on the first near fix, give the move a few seconds to show.
+        val settled = !s.checkByMotion ||
+            (now - s.checkStartedAt >= Rules.MOTION_CHECK_MIN_MS && s.checkGoodFixes >= Rules.MOTION_CHECK_MIN_FIXES)
+        if (sharp && settled) endCheck(now) else persistThrottled(now)
     }
 
     /**
@@ -489,19 +504,25 @@ class TrackerMachine(
         val climbing = pNow != null && pPrev != null && abs(pNow - pPrev) >= Rules.PRESSURE_MOTION_HPA
         val doubled = min(max(s.checkGapS, t.pausedCheckMinS) * 2, t.pausedCheckMaxS)
         val (gap, why) = when {
+            s.checkByMotion -> t.pausedCheckMinS to "moved a little, looking again soon"
             s.checkSawGood -> doubled to "still in the same spot"
             climbing -> t.pausedCheckMinS to "no fix, but the barometer moved"
-            s.pausedNoFix && (pNow == null || pPrev == null) -> t.pausedCheckMinS to "no fix yet"
+            // No barometer to tell a gondola from a lodge: stay frequent for a while, then back off
+            // so a phone sitting indoors doesn't keep GPS on half the lunch.
+            s.pausedNoFix && (pNow == null || pPrev == null) && s.fixlessChecks + 1 <= Rules.FIXLESS_MIN_CHECKS ->
+                t.pausedCheckMinS to "no fix yet"
             else -> doubled to "no fix, barometer steady"
         }
         session = s.copy(
             checking = false,
             checkSawGood = false,
+            checkByMotion = false,
             beyond = 0,
             checkGapS = gap,
             nextCheckAt = now + gap * 1000,
             lastCheckEndAt = now,
             pausedNoFix = s.pausedNoFix && !s.checkSawGood,
+            fixlessChecks = if (s.checkSawGood) 0 else s.fixlessChecks + 1,
             checkPressure = pNow ?: pPrev,
         )
         ports.log("Paused check done: $why; next in $gap s")
@@ -550,6 +571,7 @@ class TrackerMachine(
             checkSawGood = false,
             beyond = 0,
             pausedNoFix = noFix,
+            fixlessChecks = 0,
             checkGapS = t.pausedCheckMinS,
             nextCheckAt = now + t.pausedCheckMinS * 1000,
             lastCheckEndAt = 0,

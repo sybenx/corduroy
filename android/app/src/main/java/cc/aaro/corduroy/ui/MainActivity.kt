@@ -71,9 +71,14 @@ class MainActivity : ComponentActivity() {
             try {
                 val r = Api(prefs.server, token).trackerConfig(10_000)
                 if (r.ok) {
-                    Json.parseConfig(r.body)
-                    prefs.configJson = r.body
-                    ConfigHub.version.value++
+                    val cfg = Json.parseConfig(r.body)
+                    // While tracking, never let an unusable config replace the day's on disk.
+                    if (cc.aaro.corduroy.core.ConfigRules.mayPersist(prefs.session().state.active, cfg)) {
+                        prefs.configJson = r.body
+                        ConfigHub.version.value++
+                    } else {
+                        DebugLog.log("New settings have no usable trip or area; keeping today's")
+                    }
                 } else if (r.code == 401) {
                     DebugLog.log("Server no longer knows this phone (401)")
                     prefs.needsJoin = true

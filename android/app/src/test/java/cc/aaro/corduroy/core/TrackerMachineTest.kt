@@ -323,8 +323,9 @@ class TrackerMachineTest {
         clock.advance(5000)
         m.onMotion()
         assertTrue(m.session.checking)
-        clock.advance(2000); m.onFix(fix())
-        assertEquals(60L, m.session.checkGapS) // min, then doubled after this still check
+        repeat(10) { clock.advance(1000); m.onFix(fix()) }
+        assertFalse(m.session.checking)
+        assertEquals("after a motion signal the next check stays at the minimum", 30L, m.session.checkGapS)
     }
 
     @Test fun twoHourLunchNeverStopsTracking() {
@@ -740,6 +741,79 @@ class TrackerMachineTest {
         m2.restore(config.copy(area = null), saved)
         clock.advance(1000); m2.onFix(fix())
         assertTrue(ports2.recorded.isEmpty())
+    }
+
+    /** Review fix (GO round): a motion check gives a starting move a few seconds before settling. */
+    @Test fun motionCheckLooksLongerAndKeepsTheNextCheckSoon() {
+        pausedStill()
+        m.onMotion()
+        val started = clock.now()
+        clock.advance(1000); m.onFix(fix())
+        assertTrue("a motion check does not end on its first near fix", m.session.checking)
+        while (m.session.checking && clock.now() - started < 20_000) {
+            clock.advance(1000); m.onFix(fix())
+        }
+        assertFalse(m.session.checking)
+        assertTrue(clock.now() - started >= Rules.MOTION_CHECK_MIN_MS)
+        assertEquals(tunables.pausedCheckMinS, m.session.checkGapS)
+        assertEquals(clock.now() + tunables.pausedCheckMinS * 1000, m.session.nextCheckAt)
+        // A check without a motion signal still settles on its first sharp near fix.
+        wake()
+        clock.advance(1000); m.onFix(fix())
+        assertFalse(m.session.checking)
+    }
+
+    /** Review fix (GO round): pulling out of a parking spot resumes in the first check, no 30-60 s hole. */
+    @Test fun pullingOutOfAParkingSpotResumesInTheFirstCheck() {
+        pausedStill()
+        m.onMotion()
+        for (d in listOf(0.0, 2.0, 6.0, 12.0, 20.0, 30.0, 42.0, 56.0)) {
+            clock.advance(1000)
+            m.onFix(fix(lat = CLAT + d / 111_000))
+            if (m.session.state == TrackerState.RIDING) break
+        }
+        assertEquals(TrackerState.RIDING, m.session.state)
+    }
+
+    /** Review fix (GO round): a phone without a barometer indoors stops checking every 30 s after a while. */
+    @Test fun fixlessChecksWithoutABarometerBackOffAfterAWhile() {
+        started()
+        feed(121) { null }
+        val gaps = mutableListOf<Long>()
+        repeat(13) {
+            wake()
+            assertTrue(m.session.checking)
+            clock.advance(tunables.gpsWindowS * 1000)
+            m.tick()
+            gaps += m.session.checkGapS
+        }
+        assertEquals(List(Rules.FIXLESS_MIN_CHECKS) { 30L } + listOf(60L, 120L, 240L), gaps)
+    }
+
+    /** Review fix (GO round): the boundary guard holds across a restart too. */
+    @Test fun restoreWithAnUnusableConfigRecordsNothingUntilAUsableOneArrives() {
+        started()
+        val saved = ports.saved!!
+        val ports2 = FakePorts()
+        val m2 = TrackerMachine(clock, battery, ports2)
+        m2.restore(config.copy(trip = null, area = null), saved)
+        assertEquals(TrackerState.RIDING, m2.session.state)
+        clock.advance(1000); m2.onFix(fix())
+        assertTrue(ports2.recorded.isEmpty())
+        m2.updateConfig(config)
+        clock.advance(1000); m2.onFix(fix())
+        assertEquals(1, ports2.recorded.size)
+    }
+
+    @Test fun onlyUsableConfigsAreSavedWhileTracking() {
+        assertTrue(ConfigRules.usable(config))
+        assertFalse(ConfigRules.usable(config.copy(area = null)))
+        assertFalse(ConfigRules.usable(config.copy(trip = null)))
+        assertFalse(ConfigRules.usable(config.copy(trip = trip.copy(liftsClose = "4pm"))))
+        assertFalse(ConfigRules.usable(config.copy(trip = trip.copy(timezone = "Nowhere/Else"))))
+        assertFalse(ConfigRules.mayPersist(active = true, cfg = config.copy(area = null)))
+        assertTrue(ConfigRules.mayPersist(active = true, cfg = config))
+        assertTrue("idle: saved anyway, START explains what's wrong", ConfigRules.mayPersist(active = false, cfg = config.copy(area = null)))
     }
 
     // ---------------------------------------------------------------- nits

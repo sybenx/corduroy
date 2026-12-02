@@ -14,6 +14,7 @@ import android.util.Size
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import cc.aaro.corduroy.core.MediaRules
 import cc.aaro.corduroy.data.Api
 import cc.aaro.corduroy.data.HttpResult
 import cc.aaro.corduroy.data.MediaRow
@@ -74,17 +75,34 @@ object MediaPrep {
     }
 
     /**
-     * Where it was taken, from the file itself (EXIF for photos, the video's
-     * location tag). Null when absent, or when it is outside the resort area
-     * plus buffer: then the server places it from the track instead.
+     * The URI to read the file through: the unredacted original (location
+     * included) when the rider allowed photo locations, else the redacted one.
+     * The preview position, the original's hash and its upload all use it.
      */
-    fun position(c: Context, row: MediaRow): Pair<Double, Double>? {
-        var uri = Uri.parse(row.storeUri)
-        if (Build.VERSION.SDK_INT >= 29 &&
+    fun readUri(c: Context, row: MediaRow): Uri {
+        val uri = Uri.parse(row.storeUri)
+        return if (Build.VERSION.SDK_INT >= 29 &&
             ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
         ) {
-            uri = MediaStore.setRequireOriginal(uri)
+            MediaStore.setRequireOriginal(uri)
+        } else {
+            uri
         }
+    }
+
+    /**
+     * Where it was taken, from the file itself (EXIF for photos, the video's
+     * location tag), and what that means for sending it (MediaRules.placement):
+     * inside the area it goes with its position, without one it goes without,
+     * outside the area it is never sent.
+     */
+    fun placement(c: Context, row: MediaRow): MediaRules.Placement {
+        val cfg = Prefs(c).config()
+        return MediaRules.placement(position(c, row), cfg?.area, cfg?.trip?.bufferM ?: 0.0)
+    }
+
+    private fun position(c: Context, row: MediaRow): Pair<Double, Double>? {
+        val uri = readUri(c, row)
         val pos = runCatching {
             if (row.kind == "photo") {
                 c.contentResolver.openInputStream(uri)?.use { s ->
@@ -101,11 +119,7 @@ object MediaPrep {
                 }
             }
         }.getOrNull() ?: return null
-        if (pos.first == 0.0 && pos.second == 0.0) return null
-        val cfg = Prefs(c).config() ?: return null
-        val area = cfg.area ?: return null
-        val past = area.distanceOutsideM(pos.first, pos.second) - (cfg.trip?.bufferM ?: 0.0)
-        return if (past <= 0) pos else null
+        return if (pos.first == 0.0 && pos.second == 0.0) null else pos
     }
 
     /** "+45.1000-115.2000/" style. */
@@ -143,6 +157,8 @@ private class ChunkSender(private val api: Api, private val chunk: Int) {
     sealed class Outcome {
         data object Done : Outcome()
         data object Redeclare : Outcome()
+        /** The server's checksum didn't match what was sent: the file changed after it was declared. */
+        data object Mismatch : Outcome()
         data class Retry(val why: String) : Outcome()
     }
 
@@ -157,7 +173,7 @@ private class ChunkSender(private val api: Api, private val chunk: Int) {
             when {
                 r.code == 200 -> offset = r.header("Upload-Offset")?.toLongOrNull() ?: (offset + n)
                 r.code == 409 -> offset = r.header("Upload-Offset")?.toLongOrNull() ?: return Outcome.Retry("offset unknown")
-                r.code == 422 -> offset = 0 // checksum mismatch: the server reset this variant
+                r.code == 422 -> return Outcome.Mismatch // the server reset this variant; don't loop on it
                 r.code == 404 -> return Outcome.Redeclare
                 else -> return Outcome.Retry("HTTP ${r.code} ${r.errorCode() ?: ""}")
             }
@@ -211,12 +227,23 @@ class MediaPreviewWorker(context: Context, params: WorkerParameters) : Coroutine
             var row = start
             try {
                 if (!row.positionRead) {
-                    val pos = MediaPrep.position(c, row)
-                    row = row.copy(lat = pos?.first, lon = pos?.second, positionRead = true)
+                    when (val place = MediaPrep.placement(c, row)) {
+                        MediaRules.Placement.Skip -> {
+                            DebugLog.log("Photo ${row.id.take(8)} was taken outside the area; not sending it")
+                            dao.updateMedia(row.copy(positionRead = true, dropped = true, note = "outside the area"))
+                            continue
+                        }
+                        is MediaRules.Placement.With -> row = row.copy(lat = place.lat, lon = place.lon, positionRead = true)
+                        MediaRules.Placement.Without -> row = row.copy(positionRead = true)
+                    }
                     dao.updateMedia(row)
                 }
                 val file = row.previewPath?.let(::File)
                 if (file == null || !file.exists() || row.previewSha == null) {
+                    if (!MediaRules.enoughSpace(c.filesDir.usableSpace, 2L * 1024 * 1024)) {
+                        DebugLog.log("Photos: phone nearly full; previews wait")
+                        return Result.retry()
+                    }
                     val f = MediaPrep.makePreview(c, row)
                     val (bytes, sha) = f.inputStream().use(MediaPrep::sha256)
                     row = row.copy(previewPath = f.path, previewBytes = bytes, previewSha = sha)
@@ -271,11 +298,22 @@ class MediaPreviewWorker(context: Context, params: WorkerParameters) : Coroutine
                     return null
                 }
                 ChunkSender.Outcome.Redeclare -> Unit // declare again and resend
+                ChunkSender.Outcome.Mismatch -> {
+                    // Our own preview file: make it again under a fresh try next time.
+                    row.previewPath?.let { File(it).delete() }
+                    return "preview checksum mismatch"
+                }
                 is ChunkSender.Outcome.Retry -> return outcome.why
             }
         }
         return "kept losing the upload"
     }
+}
+
+private fun unmetered(c: Context): Boolean {
+    val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+    return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }
 
 /** Originals on wifi, or on any network when the rider allows cell uploads. */
@@ -290,8 +328,13 @@ class MediaOriginalWorker(context: Context, params: WorkerParameters) : Coroutin
         val chunk = (prefs.config()?.tunables?.maxChunkBytes ?: 8_388_608L).coerceAtMost(8_388_608L).toInt()
         var retry = false
         for (start in dao.mediaNeedingOriginal()) {
+            // One at a time, and only while it may be sent: wifi, or cell when the rider allows it.
+            if (!MediaRules.mayPrepareOriginal(unmetered(c), prefs.cellUpload)) {
+                DebugLog.log("Originals wait for wifi")
+                return Result.retry()
+            }
             var row = start
-            val uri = Uri.parse(row.storeUri)
+            val uri = MediaPrep.readUri(c, row)
             try {
                 if (row.originalSha == null) {
                     val (bytes, sha) = c.contentResolver.openInputStream(uri)?.use(MediaPrep::sha256) ?: error("gone")
@@ -338,6 +381,11 @@ class MediaOriginalWorker(context: Context, params: WorkerParameters) : Coroutin
                     dao.updateMedia(row.copy(originalDone = true))
                     row.previewPath?.let { File(it).delete() }
                     DebugLog.log("Original ${row.id.take(8)} uploaded (${row.originalBytes / 1024} KB)")
+                }
+                ChunkSender.Outcome.Mismatch -> {
+                    // Edited or replaced after it was declared: the preview stays, the original can't follow.
+                    DebugLog.log("Original ${row.id.take(8)} changed on the phone; keeping only the preview")
+                    dao.updateMedia(row.copy(dropped = true, note = "original changed"))
                 }
                 else -> {
                     DebugLog.log("Original ${row.id.take(8)}: $outcome")

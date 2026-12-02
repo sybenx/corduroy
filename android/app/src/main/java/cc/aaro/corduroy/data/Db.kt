@@ -89,9 +89,16 @@ interface TrackDao {
     @Query("SELECT DISTINCT batchId FROM points WHERE batchId IS NOT NULL AND batchId NOT LIKE 'q:%'")
     fun openBatches(): List<String>
 
-    /** A batch the server refused for good (413/422): kept on the phone, out of the way of the rest. */
-    @Query("UPDATE points SET batchId = 'q:' || batchId WHERE batchId = :batchId")
-    fun quarantine(batchId: String)
+    /** Renames a batch: setting one aside (to a Quarantine tag) or bringing it back for a retry. */
+    @Query("UPDATE points SET batchId = :to WHERE batchId = :from")
+    fun renameBatch(from: String, to: String)
+
+    /** Batches set aside after a 413/422 (Quarantine tags). */
+    @Query("SELECT DISTINCT batchId FROM points WHERE batchId LIKE 'q:%'")
+    fun quarantinedTags(): List<String>
+
+    @Query("SELECT COUNT(*) FROM points WHERE batchId LIKE 'q:%'")
+    fun quarantinedCount(): Int
 
     @Query("SELECT COUNT(*) FROM points WHERE batchId IS NULL OR batchId NOT LIKE 'q:%'")
     fun pendingPointCount(): Int

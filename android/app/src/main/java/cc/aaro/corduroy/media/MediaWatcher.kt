@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import cc.aaro.corduroy.core.MediaRules
 import cc.aaro.corduroy.data.MediaRow
 import cc.aaro.corduroy.data.TrackDb
 import cc.aaro.corduroy.log.DebugLog
@@ -37,6 +38,18 @@ class MediaWatcher(private val context: Context) {
     }
 
     private val scanSoon = Runnable { scan() }
+
+    /** Items seen and skipped this session (other apps' pictures), so they are not looked at again. */
+    private val notOurs = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** Whether the photo names the camera that took it (EXIF Make or Model). */
+    private fun cameraExif(uri: Uri): Boolean = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { s ->
+            val e = android.media.ExifInterface(s)
+            !e.getAttribute(android.media.ExifInterface.TAG_MAKE).isNullOrBlank() ||
+                !e.getAttribute(android.media.ExifInterface.TAG_MODEL).isNullOrBlank()
+        } ?: false
+    }.getOrDefault(false)
 
     fun start(sessionStartMs: Long) {
         if (!canRead(context)) {
@@ -105,6 +118,15 @@ class MediaWatcher(private val context: Context) {
                 MediaStore.MediaColumns.SIZE,
             )
             if (video) cols += MediaStore.Video.VideoColumns.DURATION
+            // Where it was saved and by which app, to keep only this phone's camera.
+            if (Build.VERSION.SDK_INT >= 29) {
+                cols += MediaStore.MediaColumns.RELATIVE_PATH
+                cols += MediaStore.MediaColumns.IS_PENDING
+            } else {
+                @Suppress("DEPRECATION")
+                cols += MediaStore.MediaColumns.DATA
+            }
+            if (Build.VERSION.SDK_INT >= 30) cols += MediaStore.MediaColumns.OWNER_PACKAGE_NAME
             // DATE_ADDED is in seconds; take a minute of slack and filter on the taken time below.
             val sel = "${MediaStore.MediaColumns.DATE_ADDED} >= ?"
             val args = arrayOf(((since - 60_000) / 1000).toString())
@@ -118,11 +140,25 @@ class MediaWatcher(private val context: Context) {
                 val iH = c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
                 val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
                 val iDur = if (video) c.getColumnIndexOrThrow(MediaStore.Video.VideoColumns.DURATION) else -1
+                @Suppress("DEPRECATION")
+                val iPath = c.getColumnIndex(if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA)
+                val iPending = if (Build.VERSION.SDK_INT >= 29) c.getColumnIndex(MediaStore.MediaColumns.IS_PENDING) else -1
+                val iOwner = if (Build.VERSION.SDK_INT >= 30) c.getColumnIndex(MediaStore.MediaColumns.OWNER_PACKAGE_NAME) else -1
                 while (c.moveToNext()) {
                     val taken = if (c.isNull(iTaken) || c.getLong(iTaken) <= 0) c.getLong(iAdded) * 1000 else c.getLong(iTaken)
                     if (taken < since || taken > until + 60_000) continue
                     if (!c.isNull(iSize) && c.getLong(iSize) <= 0) continue // still being written
+                    if (iPending >= 0 && !c.isNull(iPending) && c.getInt(iPending) != 0) continue
                     val uri = ContentUris.withAppendedId(base, c.getLong(iId))
+                    if (uri.toString() in notOurs) continue
+                    val path = if (iPath >= 0 && !c.isNull(iPath)) c.getString(iPath) else null
+                    val owner = if (iOwner >= 0 && !c.isNull(iOwner)) c.getString(iOwner) else null
+                    val exif = if (MediaRules.needsExif(path, owner, kind)) cameraExif(uri) else null
+                    if (!MediaRules.fromThisCamera(path, owner, exif)) {
+                        notOurs += uri.toString()
+                        DebugLog.log("Photos: skipping one not taken with this phone's camera (${path ?: "?"}, ${owner ?: "?"})")
+                        continue
+                    }
                     out += MediaRow(
                         id = UUID.randomUUID().toString(),
                         storeUri = uri.toString(),

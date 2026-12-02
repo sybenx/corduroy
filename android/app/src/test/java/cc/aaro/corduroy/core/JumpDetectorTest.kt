@@ -6,56 +6,66 @@ import org.junit.Test
 
 class JumpDetectorTest {
     private val jumps = mutableListOf<Pair<Long, Long>>()
-    private val d = JumpDetector { t, air -> jumps += t to air }
+    private var params = JumpParams() // contract 0.3.3 defaults
+    private val d = JumpDetector({ params }) { t, air -> jumps += t to air }
     private var t = 1_000_000L
 
-    /** 50 Hz samples of the given magnitude, straight down the y axis. */
-    private fun run(ms: Long, g: Float) {
+    /** 50 Hz samples of the given magnitude (in g), straight down the y axis. */
+    private fun run(ms: Long, g: Double) {
         val end = t + ms
         while (t < end) {
-            d.onSample(t, 0f, g * 9.81f, 0f)
+            d.onSample(t, 0f, (g * JumpDetector.G).toFloat(), 0f)
             t += 20
         }
     }
 
     @Test fun aJumpIsFreeFallEndedByALanding() {
-        run(2000, 1.0f) // skiing along
+        run(2000, 1.0) // skiing along
         val takeoff = t
-        run(600, 0.05f) // in the air
-        run(100, 3.0f) // landing
-        run(1000, 1.0f)
+        run(600, 0.05) // in the air
+        run(100, 3.0) // landing
+        run(1000, 1.0)
         assertEquals(1, jumps.size)
         assertEquals(takeoff, jumps[0].first)
-        assertTrue("${jumps[0].second}", jumps[0].second in 560L..600L)
+        assertEquals(600L, jumps[0].second)
     }
 
-    @Test fun aBlipMidAirDoesNotSplitTheJump() {
-        run(500, 1.0f)
-        run(300, 0.1f)
-        run(40, 0.6f) // arm swing
-        run(300, 0.1f)
-        run(100, 2.5f)
+    @Test fun aBlipAboveContactShorterThan60MsDoesNotEndTheJump() {
+        run(500, 1.0)
+        run(300, 0.1)
+        run(40, 0.8) // an arm swing: above contact, but only 40 ms
+        run(300, 0.1)
+        run(100, 2.5)
         assertEquals(1, jumps.size)
-        assertTrue("${jumps[0].second}", jumps[0].second in 600L..660L)
+        assertEquals(640L, jumps[0].second)
     }
 
-    @Test fun tinyDipsAndLongFallsAreNotJumps() {
-        run(500, 1.0f)
-        run(60, 0.1f) // a bump in the snow
-        run(500, 1.0f)
-        run(5000, 0.0f) // phone thrown or dropped down a long way
-        run(200, 3.0f)
+    @Test fun betweenFreeFallAndContactStillCountsAsAir() {
+        run(500, 1.0)
+        run(200, 0.1)
+        run(200, 0.5) // above free fall, below contact: still in the air
+        run(100, 1.5)
+        assertEquals(400L, jumps.single().second)
+    }
+
+    @Test fun tooShortOrTooLongIsNotAJump() {
+        run(500, 1.0)
+        run(200, 0.1) // a bump in the snow: under jump_min_airtime_ms
+        run(500, 1.0)
+        run(5000, 0.0) // longer than jump_max_airtime_ms: a dropped phone
+        run(200, 3.0)
         assertTrue(jumps.isEmpty())
     }
 
-    @Test fun twoJumpsInARow() {
-        run(500, 1.0f)
-        run(400, 0.1f)
-        run(200, 2.0f)
-        run(800, 1.0f)
-        run(900, 0.1f)
-        run(200, 2.0f)
-        assertEquals(2, jumps.size)
-        assertTrue(jumps[1].second > jumps[0].second)
+    @Test fun thresholdsComeFromTheTunables() {
+        params = JumpParams(freefallG = 0.45, contactG = 0.7, minAirtimeMs = 100, maxAirtimeMs = 1000)
+        run(500, 1.0)
+        run(300, 0.4) // free fall only with the looser 0.45 g threshold
+        run(100, 2.0)
+        run(500, 1.0)
+        run(1500, 0.1) // over this config's 1000 ms maximum
+        run(100, 2.0)
+        assertEquals(listOf(300L), jumps.map { it.second })
+        assertEquals(JumpParams(0.35, 0.6, 250, 4000), JumpParams.from(Tunables()))
     }
 }

@@ -26,6 +26,17 @@ class PreflightAndLeaveTest {
         assertNotNull(LeaveRules.unsentWarning(5, 1))
     }
 
+    /** Review fix (GO round): points set aside after a 413/422 still count, and come back once a day. */
+    @Test fun setAsidePointsCountAndRetryDaily() {
+        assertNotNull("set-aside points alone still warn", LeaveRules.unsentWarning(0, 0, setAside = 40))
+        val today = Quarantine.day(1_796_000_000_000L)
+        val tag = Quarantine.tag("b-1", today)
+        assertNull("not again the same day", Quarantine.dueForRetry(tag, today))
+        assertEquals("b-1", Quarantine.dueForRetry(tag, today + 1))
+        assertEquals("tags from 0.2.0 have no day: retry now", "4f0e9c2a-77aa", Quarantine.dueForRetry("q:4f0e9c2a-77aa", today))
+        assertNull(Quarantine.dueForRetry("b-2", today))
+    }
+
     @Test fun iso6709VideoLocations() {
         assertEquals(45.1 to -115.2, parse("+45.1000-115.2000/"))
         assertEquals(-33.8688 to 151.2093, parse("-33.8688+151.2093+012.000/"))

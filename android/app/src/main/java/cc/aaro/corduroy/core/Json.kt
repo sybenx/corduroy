@@ -47,6 +47,9 @@ object Json {
             batteryLowFixIntervalMs = o.optLong("battery_low_fix_interval_ms", d.batteryLowFixIntervalMs).coerceAtLeast(200),
             batteryStopPct = o.optInt("battery_stop_pct", d.batteryStopPct),
             jumpMinAirtimeMs = o.optLong("jump_min_airtime_ms", d.jumpMinAirtimeMs),
+            jumpFreefallG = o.optDouble("jump_freefall_g", d.jumpFreefallG),
+            jumpContactG = o.optDouble("jump_contact_g", d.jumpContactG),
+            jumpMaxAirtimeMs = o.optLong("jump_max_airtime_ms", d.jumpMaxAirtimeMs),
             batchMaxPoints = o.optInt("batch_max_points", d.batchMaxPoints).coerceIn(1, 100_000),
             maxChunkBytes = o.optLong("max_chunk_bytes", d.maxChunkBytes).coerceAtLeast(64 * 1024),
             moveRadiusM = o.optDouble("move_radius_m", d.moveRadiusM),
@@ -135,10 +138,13 @@ object Json {
         put("checking", s.checking)
         put("checkStartedAt", s.checkStartedAt)
         put("checkSawGood", s.checkSawGood)
+        put("checkGoodFixes", s.checkGoodFixes)
+        put("checkByMotion", s.checkByMotion)
         put("nextCheckAt", s.nextCheckAt)
         put("checkGapS", s.checkGapS)
         put("lastCheckEndAt", s.lastCheckEndAt)
         put("pausedNoFix", s.pausedNoFix)
+        put("fixlessChecks", s.fixlessChecks)
         s.checkPressure?.let { put("checkPressure", it) }
         s.fault?.let { put("fault", it.wire) }
     }.toString()
@@ -167,10 +173,13 @@ object Json {
             checking = o.optBoolean("checking"),
             checkStartedAt = o.optLong("checkStartedAt"),
             checkSawGood = o.optBoolean("checkSawGood"),
+            checkGoodFixes = o.optInt("checkGoodFixes"),
+            checkByMotion = o.optBoolean("checkByMotion"),
             nextCheckAt = o.optLong("nextCheckAt"),
             checkGapS = o.optLong("checkGapS"),
             lastCheckEndAt = o.optLong("lastCheckEndAt"),
             pausedNoFix = o.optBoolean("pausedNoFix"),
+            fixlessChecks = o.optInt("fixlessChecks"),
             checkPressure = if (o.has("checkPressure")) o.getDouble("checkPressure") else null,
             fault = TrackerFault.fromWire(o.optString("fault", "")),
         )
