@@ -636,4 +636,37 @@ class TrackerMachineTest {
             }
         }
     }
+
+    // ---------------------------------------------------------------- review fixes
+
+    /** Review fix 1: a pause that came from missing fixes (a gondola cabin) keeps checking at the minimum. */
+    @Test fun checksStayFrequentWhenThePauseCameFromMissingFixes() {
+        started()
+        feed(121) { null }
+        assertTrue(m.session.pausedNoFix)
+        repeat(4) {
+            wake()
+            assertTrue(m.session.checking)
+            clock.advance(tunables.gpsWindowS * 1000)
+            m.tick() // no fix in the whole window
+            assertFalse(m.session.checking)
+            assertEquals(tunables.pausedCheckMinS, m.session.checkGapS)
+        }
+        // Out of the cabin: a check sees the rider 600 m on and goes back to Riding.
+        wake()
+        clock.advance(1000)
+        m.onFix(fix(lat = CLAT + 0.0055))
+        assertEquals(TrackerState.RIDING, m.session.state)
+    }
+
+    /** Review fix 1, lodge side: no fixes but a steady barometer lets the gap grow. */
+    @Test fun steadyBarometerLetsNoFixChecksBackOff() {
+        started()
+        m.onPressure(750.0)
+        feed(121) { null }
+        wake(); m.onPressure(750.1); clock.advance(tunables.gpsWindowS * 1000); m.tick()
+        assertEquals(60L, m.session.checkGapS)
+        wake(); m.onPressure(749.4); clock.advance(tunables.gpsWindowS * 1000); m.tick() // climbing: a lift
+        assertEquals(tunables.pausedCheckMinS, m.session.checkGapS)
+    }
 }
