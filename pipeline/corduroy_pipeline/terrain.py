@@ -14,7 +14,6 @@ height_m = -10000 + (R * 65536 + G * 256 + B) * 0.1, lossless PNG, 512 px.
 from __future__ import annotations
 
 import json
-import math
 import re
 import urllib.parse
 from pathlib import Path
@@ -24,8 +23,8 @@ from osgeo import gdal, ogr, osr
 
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
-from .util import (aligned_bounds, bbox_to_merc, env_threads, http_json, log,
-                   pixel_size, short_hash, ground_res)
+from .util import (aligned_bounds, bbox_to_merc, env_threads, ground_res, http_json, log,
+                   merc_to_bbox, pixel_size, short_hash)
 
 gdal.UseExceptions()
 
@@ -162,12 +161,9 @@ def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: 
     return out, info
 
 
-def coarse_mosaic(cache: Path, extent: list[float], cells: list[dict], res: float, pad_m: float) -> Path:
-    """Low-resolution DEM over a wide area, for the low zooms."""
-    mx = bbox_to_merc(extent)
-    lat = (extent[1] + extent[3]) / 2
-    pad = pad_m / math.cos(math.radians(lat))
-    bounds = (mx[0] - pad, mx[1] - pad, mx[2] + pad, mx[3] + pad)
+def coarse_mosaic(cache: Path, bounds, cells: list[dict], res: float) -> Path:
+    """Low-resolution DEM over every tile of the lowest zoom (3857 bounds),
+    so the low zooms show real ground to their edges."""
     key = short_hash({"b": [round(v) for v in bounds], "r": res, "c": [c["downloadURL"] for c in cells]})
     out = cache / "terrain" / f"coarse_{key}.tif"
     if out.exists():
@@ -194,9 +190,11 @@ def encode_terrain_rgb(h: np.ndarray) -> bytes:
 def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
           out: Path, cfg: dict) -> dict:
     lat = (extent[1] + extent[3]) / 2
-    pad_m = float(cfg.get("wide_pad_m", 40000))
-    wide_res = pixel_size(10, TILE_PX)
-    wide_bbox = geo.bbox(geo.buffer_m(geo.bbox_polygon(extent), pad_m))
+    zmin = int(cfg.get("min_zoom", 8))
+    # The low zooms' tiles reach far past the resort: cover all of them.
+    wide_merc = aligned_bounds(zmin, bbox_to_merc(extent))
+    wide_bbox = merc_to_bbox(wide_merc)
+    wide_res = max(pixel_size(10, TILE_PX), pixel_size(zmin + 2, TILE_PX))
 
     log("terrain: looking up USGS 3DEP products")
     cells = latest_13_cells(wide_bbox)
@@ -205,11 +203,10 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     lidar = [] if cfg.get("lidar") is False else sorted(
         tnm_products(DS_1M, extent), key=lambda t: t["publicationDate"])
     zmax = int(cfg.get("max_zoom") or (14 if lidar else 13))
-    zmin = int(cfg.get("min_zoom", 8))
     fine_cells = latest_13_cells(extent)
 
     fine, info = fine_mosaic(cache, boundary, extent, zmax, fine_cells, lidar)
-    coarse = coarse_mosaic(cache, extent, cells, wide_res, pad_m)
+    coarse = coarse_mosaic(cache, wide_merc, cells, wide_res)
     sources = [gdal.Open(str(coarse)), gdal.Open(str(fine))]
 
     def render(z, x, y):

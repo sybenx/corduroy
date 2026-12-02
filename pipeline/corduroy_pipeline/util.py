@@ -96,6 +96,18 @@ def lonlat_to_merc(lon: float, lat: float) -> tuple[float, float]:
     return x, y
 
 
+def merc_to_lonlat(x: float, y: float) -> tuple[float, float]:
+    lon = x * 180.0 / ORIGIN
+    lat = math.degrees(2 * math.atan(math.exp(y * math.pi / ORIGIN)) - math.pi / 2)
+    return lon, lat
+
+
+def merc_to_bbox(b) -> list[float]:
+    w, s = merc_to_lonlat(b[0], b[1])
+    e, n = merc_to_lonlat(b[2], b[3])
+    return [w, s, e, n]
+
+
 def bbox_to_merc(bbox: list[float]) -> tuple[float, float, float, float]:
     x0, y0 = lonlat_to_merc(bbox[0], bbox[1])
     x1, y1 = lonlat_to_merc(bbox[2], bbox[3])
