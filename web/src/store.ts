@@ -53,8 +53,10 @@ export interface State {
   panel: Panel;
   viewer: string | null;
   toast: string | null;
-  /** bumps whenever track geometry changes */
+  /** bumps when tracks change other than by new points at the end (redraw all) */
   tracksRev: number;
+  /** bumps when live points were appended (redraw only the recent tail) */
+  tailRev: number;
 }
 
 function readNum(key: string): number {
@@ -92,6 +94,7 @@ export const state: State = {
   viewer: null,
   toast: null,
   tracksRev: 0,
+  tailRev: 0,
 };
 
 type Listener = () => void;
@@ -146,6 +149,14 @@ export function mergeTrack(riderId: string, inc: Pick<Track, 't' | 'lat' | 'lon'
     state.tracks.set(riderId, cur);
   }
   const last = cur.t.length ? cur.t[cur.t.length - 1] : -Infinity;
+  const fresh = cur.t.length === 0;
+  if (inc.t.length === 1 && inc.t[0] === last) {
+    // The same fix again (a repeated ping): refresh it in place.
+    const i = cur.t.length - 1;
+    cur.lat[i] = inc.lat[0]; cur.lon[i] = inc.lon[0]; cur.alt[i] = inc.alt[0] ?? cur.alt[i]; cur.spd[i] = inc.spd[0] ?? cur.spd[i];
+    state.tailRev++;
+    return;
+  }
   if (inc.t[0] > last) {
     // Common case: new points after the end.
     for (let i = 0; i < inc.t.length; i++) {
@@ -166,6 +177,10 @@ export function mergeTrack(riderId: string, inc: Pick<Track, 't' | 'lat' | 'lon'
     rows.sort((a, b) => a[0] - b[0]);
     cur.t = rows.map((r) => r[0]); cur.lat = rows.map((r) => r[1]); cur.lon = rows.map((r) => r[2]);
     cur.alt = rows.map((r) => r[3]); cur.spd = rows.map((r) => r[4]);
+    state.tracksRev++;
+    return;
   }
-  state.tracksRev++;
+  // Appended at the end: only the tail needs drawing.
+  if (fresh) state.tracksRev++;
+  else state.tailRev++;
 }

@@ -8,6 +8,7 @@
 //   MOCK_SCENARIO=boundary-only         # package with no runs or lifts
 //   MOCK_SCENARIO=3d                    # adds made-up terrain and imagery
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
+//   MOCK_STEP_MS=1000                   # track density (default one fix every 3 s)
 //   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
 import { createServer, request as httpRequest } from 'node:http';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
@@ -232,7 +233,7 @@ function lastSeen(riderId, now = Date.now()) {
   };
 }
 
-function trackFor(riderId, from, to, step = 3000) {
+function trackFor(riderId, from, to, step = Number(process.env.MOCK_STEP_MS || 3000)) {
   const tr = { rider_id: riderId, t: [], lat: [], lon: [], alt: [], spd: [], src: [] };
   const end = Math.min(to, STOP_AT[riderId] ?? to);
   for (let t = Math.ceil(from / step) * step; t <= end; t += step) {
