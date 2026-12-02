@@ -17,19 +17,33 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
   const sf = since !== null ? ' AND seq > @since' : '';
   const params = { trip: trip.id, day: date, rider: riderFilter, since };
 
-  // Tracks, columnar per rider.
-  const pts = db.prepare(
-    `SELECT rider_id, src, t, lat, lon, COALESCE(alt_best, alt) AS alt, spd FROM points
-     WHERE trip_id = @trip AND day = @day AND merged = 1${rf}${sf} ORDER BY rider_id, t, src`,
-  ).all(params) as PtRow[];
+  // Tracks, columnar per rider. On a top-up, a rider whose track lost fixes
+  // since the cursor (processing replaced them) gets the whole day, `full`.
+  const fullRiders = new Set<string>(since === null ? [] : (db.prepare(
+    `SELECT rider_id FROM day_stats WHERE trip_id = @trip AND day = @day${rf} AND reset_seq > @since`,
+  ).all(params) as Array<{ rider_id: string }>).map((r) => r.rider_id));
+  const cols = 'rider_id, src, t, lat, lon, COALESCE(alt_best, alt) AS alt, spd';
+  let pts = (db.prepare(
+    `SELECT ${cols} FROM points WHERE trip_id = @trip AND day = @day AND merged = 1${rf}${sf} ORDER BY rider_id, t, src`,
+  ).all(params) as PtRow[]).filter((p) => !fullRiders.has(p.rider_id));
+  if (fullRiders.size) {
+    const whole = db.prepare(`SELECT ${cols} FROM points WHERE trip_id = @trip AND day = @day AND merged = 1 AND rider_id = @r ORDER BY t, src`);
+    for (const r of fullRiders) pts = pts.concat(whole.all({ ...params, r }) as PtRow[]);
+    pts.sort((a, b) => (a.rider_id < b.rider_id ? -1 : a.rider_id > b.rider_id ? 1 : a.t - b.t || a.src - b.src));
+  }
   const tracks: Track[] = [];
   let cur: Track | null = null;
   for (const p of pts) {
     if (!cur || cur.rider_id !== p.rider_id) {
       cur = { rider_id: p.rider_id, t: [], lat: [], lon: [], alt: [], spd: [], src: [] };
+      if (fullRiders.has(p.rider_id)) cur.full = true;
       tracks.push(cur);
     }
     cur.t.push(p.t); cur.lat.push(p.lat); cur.lon.push(p.lon); cur.alt.push(p.alt); cur.spd.push(p.spd); cur.src.push(p.src);
+  }
+  // A replaced track with nothing left still has to reach the map as empty.
+  for (const r of fullRiders) {
+    if (!tracks.some((x) => x.rider_id === r)) tracks.push({ rider_id: r, full: true, t: [], lat: [], lon: [], alt: [], spd: [], src: [] });
   }
 
   const events: Event[] = (db.prepare(

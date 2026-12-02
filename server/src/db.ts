@@ -227,6 +227,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE last_seen ADD COLUMN state_since INTEGER;
   `,
+  // 4: contract 0.2.6. Change number of the last processing that took fixes
+  // out of a rider's merged track; a top-up from before it gets the whole track.
+  `
+  ALTER TABLE day_stats ADD COLUMN reset_seq INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDb(path: string): DB {

@@ -94,11 +94,13 @@ export class Processor {
       const seq = this.seq.next();
       const update = this.db.prepare('UPDATE points SET merged = ?, alt_best = ?, seq = ? WHERE rider_id = ? AND src = ? AND t = ?');
       let processedUntil = 0;
+      let removed = false;
       this.db.transaction(() => {
         for (const r of rows) {
           if (r.t > processedUntil) processedUntil = r.t;
           const m = mergedBy.get(`${r.src}|${r.t}`);
           const merged = m ? 1 : 0;
+          if (r.merged === 1 && merged === 0) removed = true;
           const altBest = m && m.alt !== undefined && m.alt !== r.alt ? m.alt : null;
           if (merged !== r.merged || altBest !== r.alt_best) update.run(merged, altBest, seq, key.riderId, r.src, r.t);
         }
@@ -110,13 +112,14 @@ export class Processor {
         result.segments.forEach((s, i) => ins.run(key.riderId, key.tripId, key.day, i, s.type, s.start, s.end, s.osm_id, s.name, s.difficulty, s.vertical_m, s.distance_m, s.top_speed_mps));
         const st = result.stats;
         this.db.prepare(
-          `INSERT INTO day_stats (rider_id, trip_id, day, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms, processed_until, processed_seq, seq)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO day_stats (rider_id, trip_id, day, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms, processed_until, processed_seq, seq, reset_seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(rider_id, trip_id, day) DO UPDATE SET vertical_m = excluded.vertical_m, distance_m = excluded.distance_m,
              top_speed_mps = excluded.top_speed_mps, run_count = excluded.run_count, named_runs = excluded.named_runs,
              biggest_air_ms = excluded.biggest_air_ms, processed_until = excluded.processed_until,
-             processed_seq = excluded.processed_seq, seq = excluded.seq`,
-        ).run(key.riderId, key.tripId, key.day, st.vertical_m, st.distance_m, st.top_speed_mps, st.run_count, JSON.stringify(st.named_runs), st.biggest_air_ms, processedUntil, processedSeq, seq);
+             processed_seq = excluded.processed_seq, seq = excluded.seq,
+             reset_seq = CASE WHEN excluded.reset_seq > 0 THEN excluded.reset_seq ELSE day_stats.reset_seq END`,
+        ).run(key.riderId, key.tripId, key.day, st.vertical_m, st.distance_m, st.top_speed_mps, st.run_count, JSON.stringify(st.named_runs), st.biggest_air_ms, processedUntil, processedSeq, seq, removed ? seq : 0);
       })();
       this.log.info?.({ rider: key.riderId, day: key.day, points: rows.length, segments: result.segments.length, ms: took }, 'processed day');
       this.hub.broadcast(key.groupId, { type: 'day_updated', trip_id: key.tripId, date: key.day, rider_id: key.riderId });
