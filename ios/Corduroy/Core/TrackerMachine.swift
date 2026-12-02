@@ -39,6 +39,25 @@ enum Mechanics {
     static let recordToleranceMs: Int64 = 100
 }
 
+/// When the app's one wake-up timer should fire. Pure, so it is unit tested.
+enum WakePlanner {
+    /// Ticks run at most this often.
+    static let minTickGapMs: Int64 = 1_000
+    /// Even with nothing due, wake this often (battery check, safety-net notification, uploads).
+    static let heartbeatMs: Int64 = 60_000
+
+    /// The fire time (UTC ms) to arm, or nil to keep the armed timer.
+    /// - An armed timer is never pushed later: location callbacks arriving every second must not
+    ///   starve a check that is due.
+    /// - The one-second floor counts from the last tick, not from now, for the same reason.
+    static func plan(nextWake: Int64?, now: Int64, lastTick: Int64?, armed: Int64?) -> Int64? {
+        var target = min(nextWake ?? now + heartbeatMs, now + heartbeatMs)
+        if let lastTick { target = max(target, lastTick + minTickGapMs) }
+        if let armed, armed <= target + 500 { return nil }
+        return target
+    }
+}
+
 /// A short stretch of best-accuracy GPS while the hardware is otherwise coarse.
 struct GPSWindow: Codable, Equatable {
     enum Purpose: String, Codable { case probe, sample }
@@ -538,6 +557,8 @@ struct TrackerMachine {
         let next = min(max(cur * 2, t.pausedCheckMin), t.pausedCheckMax)
         s.probeIntervalS = next
         s.nextWindowAt = now + Int64(next) * 1000
+        let seen = f.map { "±\(Int($0.acc ?? -1)) m fix" } ?? "no good fix"
+        emit(.log("GPS check: \(seen), no movement; next in \(next) s"))
     }
 
     private mutating func resumeRiding(_ f: Fix, evidence: Movement, now: Int64) {

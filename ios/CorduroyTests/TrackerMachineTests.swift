@@ -803,6 +803,42 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertNotNil(h.m.s.outsideSince)
     }
 
+    // MARK: - Wake-up timer
+
+    func testWakeIsNotStarvedByOneHertzCallbacks() {
+        // Run 2 in the simulator: Paused, a GPS check due at 45.08 s, and a location callback every
+        // second re-planning the timer. The check must still happen on time.
+        var armed: Int64?
+        var lastTick: Int64?
+        var nextWake: Int64 = 45_080
+        var fired: [Int64] = []
+        // Callbacks land just before the due time each second, as they did in the simulator.
+        for now in stride(from: Int64(35_000), through: 70_000, by: 1_000) {
+            if let a = armed, a + 50 <= now {  // the run loop fires the timer (50 ms after its time)
+                fired.append(a)
+                lastTick = now
+                armed = nil
+                nextWake = now + 20_000  // the check ran; the next one is later
+            }
+            if let t = WakePlanner.plan(nextWake: nextWake, now: now, lastTick: lastTick, armed: armed) { armed = t }
+        }
+        XCTAssertEqual(fired.first, 45_080, "fires when due, not pushed back a second at a time")
+        XCTAssertEqual(fired.count, 2)
+    }
+
+    func testWakePlannerRules() {
+        XCTAssertEqual(WakePlanner.plan(nextWake: nil, now: 0, lastTick: nil, armed: nil), 60_000, "heartbeat")
+        XCTAssertEqual(WakePlanner.plan(nextWake: 500_000, now: 0, lastTick: nil, armed: nil), 60_000)
+        XCTAssertEqual(WakePlanner.plan(nextWake: 10_200, now: 10_100, lastTick: 10_000, armed: nil), 11_000,
+                       "at most one tick a second")
+        XCTAssertEqual(WakePlanner.plan(nextWake: 5_000, now: 0, lastTick: nil, armed: 30_000), 5_000,
+                       "an earlier need moves the timer earlier")
+        XCTAssertNil(WakePlanner.plan(nextWake: 30_000, now: 0, lastTick: nil, armed: 5_000),
+                     "a later need never pushes an armed timer back")
+        XCTAssertEqual(WakePlanner.plan(nextWake: 1_000, now: 5_000, lastTick: 2_000, armed: nil), 3_000,
+                       "an overdue wake fires right away once a second has passed since the last tick")
+    }
+
     func testMachineStateSurvivesDisk() throws {
         let h = Harness()
         h.startAndPause()
