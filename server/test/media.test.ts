@@ -140,6 +140,19 @@ describe('media files', () => {
     expect((await t.app.inject(`/api/media/${randomUUID()}/original`)).statusCode).toBe(404);
   });
 
+  it('downloads under any file name', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const id = randomUUID();
+    const orig = randomBytes(300);
+    await create(a, { id, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(randomBytes(10)), original: spec(orig), file_name: 'Gipfel – Schnee ☃ 雪.JPG' });
+    expect((await chunk(a, id, 'original', 0, orig)).statusCode).toBe(200);
+    const res = await t.app.inject(`/api/media/${id}/original?download=1`);
+    expect(res.statusCode).toBe(200);
+    const cd = res.headers['content-disposition'] as string;
+    expect(cd).toMatch(/^attachment; filename="[\x20-\x7e]+"; filename\*=UTF-8''/);
+    expect(decodeURIComponent(cd.split("UTF-8''")[1])).toBe('Gipfel – Schnee ☃ 雪.JPG');
+  });
+
   it('never serves a stored file as a page', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     const id = randomUUID();

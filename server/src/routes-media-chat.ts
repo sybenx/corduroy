@@ -47,6 +47,13 @@ function safeName(s: string): string {
   return s.replace(/[\u0000-\u001f"\\/:*?<>|]+/g, '_').slice(0, 120) || 'file';
 }
 
+/** Plain ASCII `filename` for old clients, the real name in `filename*`. */
+export function contentDisposition(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  const utf8 = encodeURIComponent(name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+
 const EXT: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/heic': '.heic', 'video/mp4': '.mp4', 'video/quicktime': '.mov' };
 
 export async function registerMediaChatRoutes(app: FastifyInstance, ctx: Ctx, h: Helpers): Promise<void> {
@@ -125,7 +132,7 @@ export async function registerMediaChatRoutes(app: FastifyInstance, ctx: Ctx, h:
       reply.header('Cache-Control', media.isPublic(m) ? 'public, max-age=86400' : 'private, max-age=86400');
       if (download || !inline) {
         const name = v === 'original' && m.file_name ? safeName(m.file_name) : `${m.id}-${v}${EXT[spec.mime] ?? ''}`;
-        reply.header('Content-Disposition', `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+        reply.header('Content-Disposition', contentDisposition(name));
       }
       if (req.headers['if-none-match'] === `"${spec.sha256}"`) return reply.code(304).send();
       return sendRange(req, reply, file.path, file.size);
