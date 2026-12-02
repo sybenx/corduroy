@@ -5,12 +5,14 @@
 //   node dev/mock-server.mjs            # http://localhost:8787, serves ../dist too
 //   PORT=9000 node dev/mock-server.mjs
 //   MOCK_SCENARIO=boundary-only         # package with no runs or lifts
+//   MOCK_SCENARIO=3d                    # adds made-up terrain and imagery
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildMockTiles } from './mock-tiles.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DIST = join(here, '..', 'dist');
@@ -81,6 +83,10 @@ const runsGeo = fc(SCENARIO === 'boundary-only' ? [] : Object.values(RUNS).map((
 const liftsGeo = fc(SCENARIO === 'boundary-only' ? [] : Object.values(LIFTS).map((l) => ({
   type: 'Feature', properties: { osm_id: `way/${osm++}`, name: l.name, aerialway: l.aerialway }, geometry: { type: 'LineString', coordinates: l.coords },
 })));
+
+const tiles = SCENARIO === '3d'
+  ? buildMockTiles({ bounds: [-113.1318, 47.1849, -113.0742, 47.2165], center: [-113.103, 47.2007], peaks: [[...PEAK_W, 520], [...PEAK_E, 480], [-113.1003, 47.2122, 300]] })
+  : null;
 
 const pkgFiles = {
   boundary: JSON.stringify(boundaryGeo),
@@ -283,13 +289,20 @@ const server = createServer(async (req, res) => {
       for (const [k, body] of Object.entries(pkgFiles)) {
         files[k] = { url: `/packages/${RESORT_ID}/${k}.geojson`, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') };
       }
+      if (tiles) {
+        for (const k of ['terrain', 'imagery']) {
+          files[k] = { url: `/packages/${RESORT_ID}/${k}.pmtiles`, bytes: tiles[k].length, sha256: createHash('sha256').update(tiles[k]).digest('hex') };
+        }
+      }
       return json(res, 200, {
         resort, version: 'dev-1', built_at: START,
         bbox: [-113.1318, 47.1849, -113.0742, 47.2165], center: [-113.103, 47.2007],
         files, attribution: ['© OpenStreetMap contributors'],
       });
     }
-    let m = p.match(/^\/packages\/([^/]+)\/(boundary|runs|lifts)\.geojson$/);
+    let m = p.match(/^\/packages\/([^/]+)\/(terrain|imagery)\.pmtiles$/);
+    if (m && tiles && m[1] === RESORT_ID) return sendRange(req, res, tiles[m[2]]);
+    m = p.match(/^\/packages\/([^/]+)\/(boundary|runs|lifts)\.geojson$/);
     if (m && m[1] === RESORT_ID) {
       res.writeHead(200, { 'content-type': 'application/geo+json', 'cache-control': 'public, max-age=60' });
       return res.end(pkgFiles[m[2]]);
@@ -317,6 +330,17 @@ const server = createServer(async (req, res) => {
     err(res, 500, 'server_error', String(e));
   }
 });
+
+function sendRange(req, res, buf) {
+  const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+  const head = { 'content-type': 'application/vnd.pmtiles', 'accept-ranges': 'bytes', 'cache-control': 'public, max-age=60' };
+  if (!r) { res.writeHead(200, { ...head, 'content-length': buf.length }); return res.end(buf); }
+  const start = +r[1];
+  const end = Math.min(r[2] ? +r[2] : buf.length - 1, buf.length - 1);
+  if (start >= buf.length) { res.writeHead(416, { 'content-range': `bytes */${buf.length}` }); return res.end(); }
+  res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${buf.length}`, 'content-length': end - start + 1 });
+  res.end(buf.subarray(start, end + 1));
+}
 
 async function serveStatic(p, res) {
   const rel = normalize(decodeURIComponent(p)).replace(/^(\.\.[/\\])+/, '');
@@ -353,6 +377,6 @@ setInterval(() => { for (const c of clients) c.write(': keepalive\n\n'); }, 20_0
 setInterval(() => {
   const r = RIDERS[Math.floor(Math.random() * 2)];
   for (const c of clients) send(c, 'day_updated', { trip_id: TRIP_ID, date: localDate(Date.now()), rider_id: r.id });
-}, 30_000);
+}, Number(process.env.MOCK_DAY_UPDATED_MS || 30_000));
 
 server.listen(PORT, () => console.log(`mock Corduroy server on http://localhost:${PORT} (${SCENARIO})`));

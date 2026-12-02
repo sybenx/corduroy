@@ -86,12 +86,12 @@ function Controls() {
       {hasTerrain && (
         <div class="ctl-group glass">
           <button class="ctl ctl-text" aria-label="Switch between 3D and flat"
-            onClick={() => map.easeTo({ pitch: view.pitch > 5 ? 0 : 55, duration: 600 })}>{view.pitch > 5 ? '2D' : '3D'}</button>
+            onClick={() => map.easeTo({ pitch: view.pitch > 5 ? 0 : 55, duration: 600, freezeElevation: true })}>{view.pitch > 5 ? '2D' : '3D'}</button>
         </div>
       )}
       {tilted && (
         <div class="ctl-group glass">
-          <button class="ctl" aria-label="Face north" onClick={() => map.easeTo({ bearing: 0, pitch: hasTerrain ? view.pitch : 0, duration: 500 })}>
+          <button class="ctl" aria-label="Face north" onClick={() => map.easeTo({ bearing: 0, pitch: hasTerrain ? view.pitch : 0, duration: 500, freezeElevation: true })}>
             <IconCompass bearing={view.bearing} />
           </button>
         </div>

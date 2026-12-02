@@ -3,7 +3,7 @@ import { Protocol } from 'pmtiles';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { ResortPackage } from '../api';
 import { absUrl } from '../api';
-import { state } from '../store';
+import { changed, state } from '../store';
 import { baseStyle } from './style';
 
 let protocolAdded = false;
@@ -28,7 +28,9 @@ export function createMap(container: HTMLElement): MLMap {
     fadeDuration: 150,
   });
   map.touchZoomRotate.enableRotation();
+  map.on('movestart', (e) => { if ((e as { originalEvent?: Event }).originalEvent) userMoved = true; });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+  (window as unknown as { corduroyMap: MLMap }).corduroyMap = map; // handy for debugging and tests
   return map;
 }
 
@@ -53,6 +55,7 @@ async function fetchGeo(url: string): Promise<FC> {
 
 export let resortBounds: maplibregl.LngLatBounds | null = null;
 export let hasTerrain = false;
+let userMoved = false;
 
 function boundsOf(fc: FC): maplibregl.LngLatBounds | null {
   const b = new maplibregl.LngLatBounds();
@@ -93,11 +96,12 @@ export async function showResort(pkg: ResortPackage) {
   }
   if (pkg.files.terrain) {
     const url = 'pmtiles://' + absUrl(pkg.files.terrain.url);
+    // One elevation source feeds the hillshade and, once its tiles are in,
+    // the 3D terrain. Turning 3D on before the heights arrive leaves the
+    // camera at sea level, under the mountain.
     map.addSource('terrain', { type: 'raster-dem', url, encoding: 'mapbox', tileSize: 256 });
-    // Separate source for hillshade, as MapLibre recommends.
-    map.addSource('hillshade', { type: 'raster-dem', url, encoding: 'mapbox', tileSize: 256 });
     map.addLayer({
-      id: 'hillshade', type: 'hillshade', source: 'hillshade',
+      id: 'hillshade', type: 'hillshade', source: 'terrain',
       paint: {
         'hillshade-exaggeration': pkg.files.imagery ? 0.2 : 0.45,
         'hillshade-shadow-color': '#4a5466',
@@ -105,9 +109,18 @@ export async function showResort(pkg: ResortPackage) {
         'hillshade-accent-color': '#8090a8',
       },
     }, 'boundary-glow');
-    map.setTerrain({ source: 'terrain', exaggeration: 1.25 });
-    map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
-    hasTerrain = true;
+    const enable3d = () => {
+      if (hasTerrain || !map.isSourceLoaded('terrain')) return;
+      map.off('sourcedata', onData);
+      map.setTerrain({ source: 'terrain', exaggeration: 1.25 });
+      map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
+      hasTerrain = true;
+      changed();
+      // Tilt into 3D unless the viewer has already moved the map.
+      if (!userMoved) fitResort(true);
+    };
+    const onData = (e: maplibregl.MapSourceDataEvent) => { if (e.sourceId === 'terrain') enable3d(); };
+    map.on('sourcedata', onData);
   }
 
   resortBounds = boundsOf(boundary) ?? new maplibregl.LngLatBounds(pkg.bbox.slice(0, 2) as [number, number], pkg.bbox.slice(2, 4) as [number, number]);
@@ -133,18 +146,19 @@ export function fitResort(animate = true) {
     bearing: 0,
     duration: animate ? 900 : 0,
     maxZoom: 16,
+    freezeElevation: true,
   });
 }
 
 export function fitPoints(points: [number, number][]) {
   if (!points.length) return;
   if (points.length === 1) {
-    map.easeTo({ center: points[0], zoom: Math.max(map.getZoom(), 15), duration: 800, padding: uiPadding() });
+    focusOn(points[0][0], points[0][1], 15, 800);
     return;
   }
   const b = new maplibregl.LngLatBounds();
   points.forEach((p) => b.extend(p));
-  map.fitBounds(b, { padding: uiPadding(), maxZoom: 16, duration: 900 });
+  map.fitBounds(b, { padding: uiPadding(), maxZoom: 16, duration: 900, freezeElevation: true });
 }
 
 const GAP_MS = 10 * 60_000;
@@ -176,5 +190,10 @@ export function drawTracks() {
 
 /** Center on a spot, keeping it clear of the floating UI. */
 export function focusOn(lon: number, lat: number, minZoom?: number, duration = 700) {
-  map.easeTo({ center: [lon, lat], zoom: minZoom ? Math.max(map.getZoom(), minZoom) : undefined, padding: uiPadding(), duration });
+  // An offset rather than camera padding, which would stick to the map.
+  // freezeElevation on every camera move: without it MapLibre leaves the
+  // ground height frozen after an ease, and with 3D terrain the next move
+  // can put the camera under the mountain.
+  const p = uiPadding();
+  map.easeTo({ center: [lon, lat], zoom: minZoom ? Math.max(map.getZoom(), minZoom) : undefined, offset: [(p.left - p.right) / 2, (p.top - p.bottom) / 2], duration, freezeElevation: true });
 }

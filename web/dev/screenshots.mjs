@@ -19,11 +19,11 @@ let browser = null;
 
 async function startMock(scenario) {
   mock = spawn(process.execPath, [join(here, 'mock-server.mjs')], {
-    env: { ...process.env, PORT: String(PORT), MOCK_SCENARIO: scenario, MOCK_PING_MS: '1500' },
+    env: { ...process.env, PORT: String(PORT), MOCK_SCENARIO: scenario, MOCK_PING_MS: '1500', MOCK_DAY_UPDATED_MS: '4000' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('mock did not start')), 10_000);
+    const t = setTimeout(() => reject(new Error('mock did not start')), 30_000);
     mock.stdout.on('data', (d) => { if (String(d).includes('mock Corduroy')) { clearTimeout(t); resolve(); } });
     mock.on('exit', (c) => reject(new Error('mock exited ' + c)));
   });
@@ -70,6 +70,38 @@ const tapRider = (rider) => async (page) => {
   await page.locator('.chip', { hasText: rider }).first().click();
 };
 
+// Token handover, live top-up and reconnect, checked in one phone page.
+async function checkLiveBehaviour() {
+  const ctx = await browser.newContext({ ...PHONE, locale: 'en-US', timezoneId: 'America/Denver' });
+  const page = await ctx.newPage();
+  const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${what}`); if (!cond) process.exitCode = 1; };
+  try {
+    const streamAuth = page.waitForRequest((r) => r.url().includes('/api/stream') && !!r.headers()['authorization'], { timeout: 15_000 }).catch(() => null);
+    await page.goto(BASE + '/?x=1#token=dev-token&keep=1', { waitUntil: 'load' });
+    await page.waitForSelector('.rdot', { timeout: 20_000 });
+    ok(!(await page.evaluate(() => location.hash.includes('token'))), 'token removed from the address bar');
+    ok(await page.evaluate(() => location.hash === '#keep=1'), 'other fragment parts kept');
+    ok((await page.evaluate(() => localStorage.getItem('corduroy.token'))) === 'dev-token', 'token stored');
+    ok(!!(await streamAuth), 'live stream sent with the token header');
+    const topUp = await page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}\?since=/.test(r.url()), { timeout: 15_000 }).catch(() => null);
+    ok(!!topUp, 'day topped up after day_updated');
+    const before = await page.evaluate(() => document.querySelector('.rdot')?.parentElement?.style.transform);
+    await page.waitForTimeout(3500);
+    const after = await page.evaluate(() => document.querySelector('.rdot')?.parentElement?.style.transform);
+    ok(before !== after, 'a rider dot moved with live pings');
+    // Server goes away: the map says so, then recovers on its own.
+    stopMock();
+    await page.waitForSelector('.pill.warn', { timeout: 60_000 });
+    await page.screenshot({ path: join(OUT, 'phone-reconnecting.png') });
+    console.log('saved', join(OUT, 'phone-reconnecting.png'));
+    ok(true, 'shows Reconnecting when the server is gone');
+    await startMock('full');
+    await page.waitForSelector('.pill.live', { timeout: 45_000 }).then(() => ok(true, 'back to Live after the server returns'), () => ok(false, 'back to Live after the server returns'));
+  } finally {
+    await ctx.close();
+  }
+}
+
 try {
   browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   await startMock('full');
@@ -82,9 +114,14 @@ try {
     { name: 'live' },
     { name: 'rider', run: tapRider('Maya'), wait: 1500 },
   ]);
+  await checkLiveBehaviour();
   stopMock();
   await startMock('boundary-only');
   await shoot('phone', PHONE, [{ name: 'boundary-only' }]);
+  stopMock();
+  await startMock('3d');
+  await shoot('phone', PHONE, [{ name: '3d', wait: 4000 }]);
+  await shoot('desktop', DESKTOP, [{ name: '3d', wait: 4000 }, { name: '3d-rider', run: tapRider('Theo'), wait: 3000 }]);
 } catch (e) {
   console.error(e);
   process.exitCode = 1;
