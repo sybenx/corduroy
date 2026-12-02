@@ -1,8 +1,9 @@
 # Contract requests from the iPhone tracker
 
-`schema/openapi.yaml` (0.2.1) is unchanged by the iPhone work. These are the changes and
-clarifications the tracker needs, in priority order. Until they land, the iPhone app does what each
-item says under "iPhone today", so Android can match it now.
+`schema/openapi.yaml` is unchanged by the iPhone work. The app was built against 0.2.1; nothing the
+tracker sends or reads changed through 0.2.5. These are the changes and clarifications the tracker
+needs, in priority order. Until they land, the iPhone app does what each item says under "iPhone
+today", so Android can match it now.
 
 ## 1. Tunables for the movement rule and the paused checks (needed for Android parity)
 
@@ -53,8 +54,8 @@ conditions as "inside the boundary, with a current trip"; please add this one.
 
 The contract says pings go out every `live_interval_s` while Riding and on state changes, so a Paused
 rider sends nothing more and becomes `stale` after `stale_after_s` (180 s). A long lunch then shows as
-"stale" on the map rather than "paused", and "paused riders look different" only lasts three minutes.
-Options:
+"stale" on the map rather than "paused", and "paused riders look different" only lasts three minutes,
+which also cuts short 0.2.3's "On a break for 12 min" (`LastSeen.state_since`). Options:
 
 - (a) Trackers send a ping every `stale_after_s / 2` while Paused (cheap: one small request every
   90 s), or
