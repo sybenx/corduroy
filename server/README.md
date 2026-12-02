@@ -17,7 +17,8 @@ Tests: `npm test` (vitest, no network, no Docker).
 
 After the contract changes: `npm run gen` (copies `schema/openapi.yaml` into
 `src/generated/openapi.json` and regenerates `src/generated/api.ts`), then
-build and test.
+build and test. `node scripts/gen-contract.mjs <file>` reads another copy of
+the contract instead.
 
 ### Settings
 
@@ -84,8 +85,9 @@ docker exec corduroy node dist/cli.js resort create --name "<Resort>" \
   --boundary /data/<boundary>.geojson --timezone America/Denver --lifts-close 16:00 --buffer-m 200
 
 # Or a full package from the pipeline (folder with manifest.json, boundary,
-# runs, lifts, optional terrain/imagery PMTiles). --id updates an existing
-# resort in place, keeping its trips.
+# runs, lifts, optional terrain/imagery PMTiles). The manifest's resort id is
+# kept, so importing a rebuild updates the same resort and its trips; --id
+# picks a different one. Tile size and zoom range are passed on to the map.
 docker exec corduroy node dist/cli.js resort import --dir /data/import/<folder> [--id <resort id>]
 
 docker exec corduroy node dist/cli.js trip create --group "Family" --resort "<Resort>" --start 2026-12-07 --end 2026-12-12
