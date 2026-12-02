@@ -1,6 +1,7 @@
 package cc.aaro.corduroy.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -15,6 +16,14 @@ class PreflightAndLeaveTest {
         assertNull(Preflight.backgroundBlocker(true, true, true, 36))
         assertNull(Preflight.runBlocker(true, false))
         assertEquals(TrackerFault.NO_PERMISSION, Preflight.runBlocker(false, false))
+    }
+
+    /** Review fix 6: "Join as someone else" warns before deleting anything unsent. */
+    @Test fun leavingWarnsOnlyWhenSomethingIsUnsent() {
+        assertNull(LeaveRules.unsentWarning(0, 0))
+        assertNotNull(LeaveRules.unsentWarning(12, 0))
+        assertNotNull(LeaveRules.unsentWarning(0, 2))
+        assertNotNull(LeaveRules.unsentWarning(5, 1))
     }
 
     @Test fun iso6709VideoLocations() {
