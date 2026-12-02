@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.2.1
+  version: 0.2.3
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1103,17 +1103,39 @@ components:
         url: { type: string, format: uri-reference }
         bytes: { type: integer, format: int64 }
         sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        tile_size: { type: integer, enum: [256, 512], description: "Tile archives only. Pixel size of each tile." }
+        minzoom: { type: integer, description: "Tile archives only." }
+        maxzoom: { type: integer, description: "Tile archives only." }
+        encoding: { type: string, enum: [mapbox], description: "Terrain only. Terrain-RGB encoding as MapLibre raster-dem expects." }
 
     PackageFiles:
       type: object
       description: |
-        `boundary`: boundary.geojson. `runs`: runs.geojson (OSM piste features;
-        properties carry osm_id, name, difficulty). `lifts`: lifts.geojson (OSM
-        aerialway features; properties carry osm_id, name, aerialway).
+        `boundary`: boundary.geojson, a FeatureCollection with one Feature
+        (Polygon or MultiPolygon, properties `name`).
+
+        `runs`: runs.geojson, a FeatureCollection of OSM pistes as LineString,
+        MultiLineString, Polygon or MultiPolygon. Properties: `osm_id`,
+        `name`, `piste:type`, `piste:difficulty`, `difficulty` (same value as
+        `piste:difficulty`), `piste:grooming`. Absent keys are omitted.
+
+        `lifts`: lifts.geojson, a FeatureCollection of LineString. Properties:
+        `osm_id`, `name`, `aerialway`.
+
+        `osm_id` is `way/<n>` or `relation/<n>`; `Segment.osm_id` uses the
+        same string.
+
         `terrain`: Terrain-RGB elevation tiles, PMTiles. `imagery`: raster
-        imagery tiles, PMTiles. `terrain` and `imagery` are absent when the
-        package has none (a quick test area); `runs` and `lifts` may be empty
-        collections. The map must still work with only a boundary.
+        imagery tiles, PMTiles. Both carry `tile_size`, `minzoom`, `maxzoom`.
+        `terrain` and `imagery` are absent when the package has none (a quick
+        test area); `runs` and `lifts` may be empty collections. The map must
+        still work with only a boundary.
+
+        In the pipeline's `manifest.json` on disk, `url` is a bare file name.
+        In the manifest served by `/api/resorts/{id}/package`, the server
+        rewrites each `url` to an absolute path (`/packages/<id>/<file>`) and
+        fills `resort` (id, name, package_version and the rest) from its own
+        records.
       required: [boundary, runs, lifts]
       properties:
         boundary: { $ref: "#/components/schemas/PackageFile" }
@@ -1450,6 +1472,9 @@ components:
         rider_id: { $ref: "#/components/schemas/Id" }
         t: { $ref: "#/components/schemas/TimeMs", description: "When the last ping arrived." }
         state: { $ref: "#/components/schemas/TrackerState" }
+        state_since:
+          $ref: "#/components/schemas/TimeMs"
+          description: When the rider entered `state` (for "On a break for 12 min"). Absent if unknown.
         reason: { $ref: "#/components/schemas/StopReason" }
         low_power: { type: boolean }
         batt:

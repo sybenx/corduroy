@@ -1,0 +1,79 @@
+import type { LastSeen, Rider } from '../api';
+import { serverNow, state } from '../store';
+
+const imperial = (() => {
+  try {
+    const loc = new Intl.Locale(navigator.language || 'en-US');
+    const region = (loc as Intl.Locale & { region?: string }).region ?? (navigator.language === 'en' ? 'US' : '');
+    return ['US', 'LR', 'MM'].includes(region ?? '');
+  } catch {
+    return true;
+  }
+})();
+
+export const fmt = {
+  speed(mps: number | null | undefined): string {
+    if (mps == null) return '–';
+    return imperial ? `${Math.round(mps * 2.23694)} mph` : `${Math.round(mps * 3.6)} km/h`;
+  },
+  height(m: number | null | undefined): string {
+    if (m == null) return '–';
+    return imperial ? `${Math.round(m * 3.28084).toLocaleString()} ft` : `${Math.round(m).toLocaleString()} m`;
+  },
+  distance(m: number): string {
+    return imperial ? `${(m / 1609.34).toFixed(1)} mi` : `${(m / 1000).toFixed(1)} km`;
+  },
+  ago(t: number): string {
+    const s = Math.max(0, (serverNow() - t) / 1000);
+    if (s < 45) return 'just now';
+    const m = Math.round(s / 60);
+    if (m < 60) return `${m} min ago`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} h ${m % 60 ? (m % 60) + ' min ' : ''}ago`;
+    return 'over a day ago';
+  },
+  clock(t: number): string {
+    const tz = state.trip?.resort.timezone;
+    try {
+      return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone: tz }).format(t);
+    } catch {
+      return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+  },
+};
+
+export type Look = 'riding' | 'paused' | 'stopped' | 'stale' | 'none';
+
+export function lookOf(ls: LastSeen | undefined): Look {
+  if (!ls) return 'none';
+  if (ls.stale) return 'stale';
+  return ls.state;
+}
+
+const REASON: Record<string, string> = {
+  boundary: 'Left the area',
+  day_over: 'Done for the day',
+  user: 'Stopped',
+  low_battery: 'Stopped, battery low',
+};
+
+/** One short line about what a rider is doing. */
+export function statusLine(ls: LastSeen | undefined): string {
+  if (!ls) return 'Not out today';
+  if (ls.stale) return `Last seen ${fmt.ago(ls.t)}`;
+  if (ls.state === 'paused') return 'Taking a break';
+  if (ls.state === 'stopped') return REASON[ls.reason ?? 'user'] ?? 'Stopped';
+  const spd = ls.fix?.spd;
+  return spd != null && spd > 0.8 ? `Riding · ${fmt.speed(spd)}` : 'Riding';
+}
+
+export function initials(r: Rider): string {
+  return r.name.trim().slice(0, 1).toUpperCase() || '?';
+}
+
+/** Readable text color on top of a rider color. */
+export function onColor(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 170 ? '#1b1f26' : '#ffffff';
+}

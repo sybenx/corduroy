@@ -1,0 +1,13 @@
+{
+  "slug": "vail",
+  "name": "Vail",
+  "timezone": "America/Denver",
+  "lifts_close": "16:00",
+  "buffer_m": 500,
+  "geofabrik_region": "north-america/us/colorado",
+  "boundary": {
+    "osm_winter_sports_area": { "names": ["Vail", "Vail Ski Resort", "Vail Mountain"] }
+  },
+  "terrain": { "enabled": true },
+  "imagery": { "enabled": true }
+}

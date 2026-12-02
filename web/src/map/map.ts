@@ -1,0 +1,213 @@
+import maplibregl, { type LngLatBoundsLike, type GeoJSONSource, type Map as MLMap } from 'maplibre-gl';
+import { Protocol } from 'pmtiles';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import type { ResortPackage } from '../api';
+import { absUrl } from '../api';
+import { changed, state } from '../store';
+import { baseStyle } from './style';
+
+let protocolAdded = false;
+export let map: MLMap;
+
+export function createMap(container: HTMLElement): MLMap {
+  if (!protocolAdded) {
+    const protocol = new Protocol();
+    maplibregl.addProtocol('pmtiles', protocol.tile);
+    protocolAdded = true;
+  }
+  const glyphs = new URL(import.meta.env.BASE_URL + 'glyphs/{fontstack}/{range}.pbf', location.origin).href
+    .replace('%7Bfontstack%7D', '{fontstack}').replace('%7Brange%7D', '{range}');
+  map = new maplibregl.Map({
+    container,
+    style: baseStyle(glyphs),
+    center: [0, 20],
+    zoom: 1.5,
+    attributionControl: false,
+    maxPitch: 75,
+    pitchWithRotate: true,
+    fadeDuration: 150,
+  });
+  map.touchZoomRotate.enableRotation();
+  map.on('movestart', (e) => { if ((e as { originalEvent?: Event }).originalEvent) userMoved = true; });
+  map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+  (window as unknown as { corduroyMap: MLMap }).corduroyMap = map; // handy for debugging and tests
+  return map;
+}
+
+export function whenLoaded(): Promise<void> {
+  return new Promise((r) => (map.loaded() || map.isStyleLoaded() ? r() : map.once('load', () => r())));
+}
+
+type FC = GeoJSON.FeatureCollection;
+const emptyFC = (): FC => ({ type: 'FeatureCollection', features: [] });
+
+async function fetchGeo(url: string): Promise<FC> {
+  try {
+    const res = await fetch(absUrl(url));
+    if (!res.ok) return emptyFC();
+    const g = await res.json();
+    if (g?.type === 'FeatureCollection') return g;
+    if (g?.type === 'Feature') return { type: 'FeatureCollection', features: [g] };
+    if (g?.type) return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: g }] };
+  } catch { /* fall through */ }
+  return emptyFC();
+}
+
+export let resortBounds: maplibregl.LngLatBounds | null = null;
+export let hasTerrain = false;
+let userMoved = false;
+
+function boundsOf(fc: FC): maplibregl.LngLatBounds | null {
+  const b = new maplibregl.LngLatBounds();
+  let any = false;
+  const walk = (c: unknown): void => {
+    if (Array.isArray(c) && typeof c[0] === 'number') { b.extend(c as [number, number]); any = true; }
+    else if (Array.isArray(c)) c.forEach(walk);
+  };
+  for (const f of fc.features) if (f.geometry && 'coordinates' in f.geometry) walk(f.geometry.coordinates);
+  return any ? b : null;
+}
+
+type PackageFile = ResortPackage['files']['boundary'];
+
+/** Tile size and zoom range from the manifest; real packages use 512 px tiles. */
+function tileOpts(file: PackageFile) {
+  return {
+    tileSize: file.tile_size ?? 512,
+    ...(file.minzoom != null ? { minzoom: file.minzoom } : {}),
+    ...(file.maxzoom != null ? { maxzoom: file.maxzoom } : {}),
+  };
+}
+
+export async function showResort(pkg: ResortPackage) {
+  await whenLoaded();
+  const [boundary, runs, lifts] = await Promise.all([
+    fetchGeo(pkg.files.boundary.url),
+    fetchGeo(pkg.files.runs.url),
+    fetchGeo(pkg.files.lifts.url),
+  ]);
+  (map.getSource('boundary') as GeoJSONSource).setData(boundary);
+  (map.getSource('runs') as GeoJSONSource).setData(runs);
+  (map.getSource('lifts') as GeoJSONSource).setData(lifts);
+  const stations: GeoJSON.Feature[] = [];
+  for (const f of lifts.features) {
+    if (f.geometry?.type === 'LineString' && f.geometry.coordinates.length > 1) {
+      const c = f.geometry.coordinates;
+      stations.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: c[0] } });
+      stations.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: c[c.length - 1] } });
+    }
+  }
+  (map.getSource('stations') as GeoJSONSource).setData({ type: 'FeatureCollection', features: stations });
+
+  if (pkg.files.imagery) {
+    const im = pkg.files.imagery;
+    map.addSource('imagery', { type: 'raster', url: 'pmtiles://' + absUrl(im.url), ...tileOpts(im) });
+    map.addLayer({ id: 'imagery', type: 'raster', source: 'imagery', paint: { 'raster-saturation': -0.15, 'raster-contrast': 0.05, 'raster-fade-duration': 150 } }, 'boundary-fill');
+    map.setPaintProperty('boundary-fill', 'fill-opacity', 0);
+    map.setPaintProperty('bg', 'background-color', '#d9dcd6');
+  }
+  if (pkg.files.terrain) {
+    const dem = pkg.files.terrain;
+    const url = 'pmtiles://' + absUrl(dem.url);
+    // One elevation source feeds the hillshade and, once its tiles are in,
+    // the 3D terrain. Turning 3D on before the heights arrive leaves the
+    // camera at sea level, under the mountain.
+    map.addSource('terrain', { type: 'raster-dem', url, encoding: dem.encoding ?? 'mapbox', ...tileOpts(dem) });
+    map.addLayer({
+      id: 'hillshade', type: 'hillshade', source: 'terrain',
+      paint: {
+        'hillshade-exaggeration': pkg.files.imagery ? 0.2 : 0.45,
+        'hillshade-shadow-color': '#4a5466',
+        'hillshade-highlight-color': '#ffffff',
+        'hillshade-accent-color': '#8090a8',
+      },
+    }, 'boundary-glow');
+    const enable3d = () => {
+      if (hasTerrain || !map.isSourceLoaded('terrain')) return;
+      map.off('sourcedata', onData);
+      map.setTerrain({ source: 'terrain', exaggeration: 1.25 });
+      map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
+      hasTerrain = true;
+      changed();
+      // Tilt into 3D once the heights under the camera are in, unless the
+      // viewer has already moved the map.
+      map.once('idle', () => { if (!userMoved) fitResort(true); });
+    };
+    const onData = (e: maplibregl.MapSourceDataEvent) => { if (e.sourceId === 'terrain') enable3d(); };
+    map.on('sourcedata', onData);
+  }
+
+  resortBounds = boundsOf(boundary) ?? new maplibregl.LngLatBounds(pkg.bbox.slice(0, 2) as [number, number], pkg.bbox.slice(2, 4) as [number, number]);
+  fitResort(false);
+}
+
+/** Room the floating UI takes, so fitted things are not hidden under it. */
+export function uiPadding() {
+  const css = getComputedStyle(document.documentElement);
+  const top = parseFloat(css.getPropertyValue('--ui-top')) || 72;
+  const bottom = parseFloat(css.getPropertyValue('--ui-bottom')) || 120;
+  const wide = window.innerWidth >= 900;
+  // On wide screens the rider panel sits on the left.
+  const left = wide ? 440 : 16;
+  return { top: top + 16, bottom: (wide ? 0 : bottom) + 16, left, right: wide ? 80 : 16 };
+}
+
+export function fitResort(animate = true) {
+  if (!resortBounds) return;
+  map.fitBounds(resortBounds as LngLatBoundsLike, {
+    padding: uiPadding(),
+    pitch: hasTerrain ? 50 : 0,
+    bearing: 0,
+    duration: animate ? 900 : 0,
+    maxZoom: 16,
+    freezeElevation: true,
+  });
+}
+
+export function fitPoints(points: [number, number][]) {
+  if (!points.length) return;
+  if (points.length === 1) {
+    focusOn(points[0][0], points[0][1], 15, 800);
+    return;
+  }
+  const b = new maplibregl.LngLatBounds();
+  points.forEach((p) => b.extend(p));
+  map.fitBounds(b, { padding: uiPadding(), maxZoom: 16, duration: 900, freezeElevation: true });
+}
+
+const GAP_MS = 10 * 60_000;
+
+/** Redraw every rider's track for the open day. */
+export function drawTracks() {
+  const src = map?.getSource('tracks') as GeoJSONSource | undefined;
+  if (!src) return;
+  const features: GeoJSON.Feature[] = [];
+  for (const [id, tr] of state.tracks) {
+    const rider = state.riders.get(id);
+    if (!rider || tr.t.length < 2) continue;
+    const opacity = state.selected && state.selected !== id ? 0.25 : 0.9;
+    let line: [number, number][] = [];
+    const flush = () => {
+      if (line.length > 1) features.push({ type: 'Feature', properties: { rider: id, color: rider.color, opacity }, geometry: { type: 'LineString', coordinates: line } });
+      line = [];
+    };
+    for (let i = 0; i < tr.t.length; i++) {
+      if (i > 0 && tr.t[i] - tr.t[i - 1] > GAP_MS) flush();
+      line.push([tr.lon[i], tr.lat[i]]);
+    }
+    flush();
+  }
+  // Selected rider on top.
+  features.sort((a, b) => (a.properties!.rider === state.selected ? 1 : 0) - (b.properties!.rider === state.selected ? 1 : 0));
+  src.setData({ type: 'FeatureCollection', features });
+}
+
+/** Center on a spot, keeping it clear of the floating UI. */
+export function focusOn(lon: number, lat: number, minZoom?: number, duration = 700) {
+  // An offset rather than camera padding, which would stick to the map.
+  // freezeElevation on every camera move: without it MapLibre leaves the
+  // ground height frozen after an ease, and with 3D terrain the next move
+  // can put the camera under the mountain.
+  const p = uiPadding();
+  map.easeTo({ center: [lon, lat], zoom: minZoom ? Math.max(map.getZoom(), minZoom) : undefined, offset: [(p.left - p.right) / 2, (p.top - p.bottom) / 2], duration, freezeElevation: true });
+}
