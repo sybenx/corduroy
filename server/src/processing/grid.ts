@@ -157,31 +157,80 @@ function smoothObservedAltitude(g: Grid, zRaw: Float64Array): void {
     while (b + 1 < m && (g.tc[idx[b + 1]] - t <= half || b - j < minSide) && g.tc[idx[b + 1]] - t <= 3 * half) b++;
     return [a, b];
   };
+  // Both passes fit a straight line through the window rather than taking a
+  // plain average or median: a rider on a lift or a run changes altitude
+  // steadily, and a flat estimate is biased wherever the window is one-sided
+  // (next to a hole, a change of source, the ends of the day).
+  /** Least-squares line through same-quality cells [a, b] (skipping one): [value at t, slope per s]. */
+  const fit = (a: number, b: number, q: number, vals: (i: number) => number, skip: number, t: number): [number, number] => {
+    let st = 0;
+    let sz = 0;
+    let stt = 0;
+    let stz = 0;
+    let c = 0;
+    for (let i = a; i <= b; i++) {
+      if (i === skip || g.zq[idx[i]] !== q) continue;
+      const ti = (g.tc[idx[i]] - t) / 1000;
+      const zi = vals(i);
+      st += ti;
+      sz += zi;
+      stt += ti * ti;
+      stz += ti * zi;
+      c++;
+    }
+    if (!c) return [NaN, 0];
+    const den = c * stt - st * st;
+    if (c < 3 || Math.abs(den) < 1e-9) return [sz / c, 0];
+    const slope = (c * stz - st * sz) / den;
+    return [(sz - slope * st) / c, slope];
+  };
+  const raw = (i: number) => zRaw[idx[i]];
   for (let j = 0; j < m; j++) {
     const k = idx[j];
     const q = g.zq[k] as AltQ;
     const [a, b] = window(j, P.ALT_HAMPEL_HALF, 2);
+    const t = g.tc[k];
+    // This cell against the line through its neighbours, compared with how
+    // far the neighbours themselves sit from the line through all of them.
+    const [line] = fit(a, b, q, raw, j, t);
+    if (!Number.isFinite(line)) {
+      clean[j] = zRaw[k];
+      continue;
+    }
+    let same = 0;
+    for (let i = a; i <= b; i++) if (i !== j && g.zq[idx[i]] === q) same++;
+    if (same < P.ALT_HAMPEL_DENSE) {
+      // Sparse (live pings): a line through a few points 45 s apart cuts real
+      // summits short, so compare with the plain median, which scales itself.
+      win.length = 0;
+      for (let i = a; i <= b; i++) if (g.zq[idx[i]] === q) win.push(raw(i));
+      const med = median(win);
+      dev.length = 0;
+      for (const v of win) dev.push(Math.abs(v - med));
+      const mad = 1.4826 * median(dev);
+      const thr = P.ALT_HAMPEL_K * Math.max(mad, byQ(P.ALT_HAMPEL_FLOOR, q));
+      clean[j] = win.length >= 3 && Math.abs(zRaw[k] - med) > thr ? med : zRaw[k];
+      continue;
+    }
+    const [at, slope] = fit(a, b, q, raw, -1, t);
     win.length = 0;
-    for (let i = a; i <= b; i++) if (g.zq[idx[i]] === q) win.push(zRaw[idx[i]]);
+    for (let i = a; i <= b; i++) {
+      if (i === j || g.zq[idx[i]] !== q) continue;
+      win.push(raw(i) - (at + (slope * (g.tc[idx[i]] - t)) / 1000));
+    }
     const med = median(win);
     dev.length = 0;
     for (const v of win) dev.push(Math.abs(v - med));
     const mad = 1.4826 * median(dev);
-    const thr = P.ALT_HAMPEL_K * Math.max(mad, byQ(P.ALT_HAMPEL_FLOOR, q));
-    clean[j] = win.length >= 3 && Math.abs(zRaw[k] - med) > thr ? med : zRaw[k];
+    const thr = P.ALT_HAMPEL_K * Math.max(Number.isFinite(mad) ? mad : 0, byQ(P.ALT_HAMPEL_FLOOR, q));
+    clean[j] = Math.abs(zRaw[k] - line) > thr ? line : zRaw[k];
   }
   for (let j = 0; j < m; j++) {
     const k = idx[j];
     const q = g.zq[k] as AltQ;
     const [a, b] = window(j, byQ(P.ALT_SMOOTH_HALF, q), q === 2 ? 0 : 1);
-    let s = 0;
-    let c = 0;
-    for (let i = a; i <= b; i++) {
-      if (g.zq[idx[i]] !== q) continue;
-      s += clean[i];
-      c++;
-    }
-    g.z[k] = s / c;
+    const [v] = fit(a, b, q, (i) => clean[i], -1, g.tc[k]);
+    g.z[k] = Number.isFinite(v) ? v : clean[j];
   }
 }
 

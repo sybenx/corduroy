@@ -29,6 +29,13 @@ export const P = {
   COVER_GAP: { garmin: 60, phone: 120, owntracks: 300 } as Record<string, number>,
   /** Overlap samples needed before shifting one source's altitude onto another's. */
   ALIGN_MIN_SAMPLES: 20,
+  /** Each fix is shifted by the median over this many overlap samples nearest it in time... */
+  ALIGN_LOCAL_SAMPLES: 300,
+  /** ...but never more than this (m) away from the day's overall shift. */
+  ALIGN_LOCAL_MAX: 30,
+  /** Right at a handover, the nearest this many samples set the shift, fading out over this many seconds. */
+  ALIGN_HANDOVER_SAMPLES: 20,
+  ALIGN_HANDOVER_S: 120,
 
   // ---------------------------------------------------------------- bad fixes
   /** Fastest plausible movement between two fixes (skiers top out near 40). */
@@ -60,6 +67,8 @@ export const P = {
   /** Hampel filter on cell altitude: half window (s), and MAD multiplier. */
   ALT_HAMPEL_HALF: 60,
   ALT_HAMPEL_K: 3.5,
+  /** Neighbours in the window for the line-based check; sparser data uses a plain median. */
+  ALT_HAMPEL_DENSE: 8,
   /** Floor for the MAD so flat stretches do not flag tiny wiggles (m). */
   ALT_HAMPEL_FLOOR: { baro: 1.5, gps: 6 } as Record<string, number>,
   /** Smoothing half window on cell altitude (s). GPS altitude is noisy for tens of meters. */

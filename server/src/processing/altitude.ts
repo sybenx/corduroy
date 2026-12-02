@@ -74,11 +74,15 @@ export function fuseSourceAltitude(fixes: Fix[]): void {
   }
 }
 
-/** Altitude of a time-sorted series at t, if fixes sit within maxGap on both sides. */
+/**
+ * Altitude of a time-sorted series at t, interpolated between two of its
+ * fixes at most maxGap apart. Never extrapolated: past the end of a series
+ * the rider keeps moving, and a held value would bias the comparison.
+ */
 function altAt(ref: Fix[], t: number, maxGapMs: number): number {
   let lo = 0;
   let hi = ref.length - 1;
-  if (hi < 0 || t < ref[0].t - maxGapMs || t > ref[hi].t + maxGapMs) return NaN;
+  if (hi < 0 || t < ref[0].t || t > ref[hi].t) return NaN;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
     if (ref[mid].t <= t) lo = mid;
@@ -88,15 +92,17 @@ function altAt(ref: Fix[], t: number, maxGapMs: number): number {
   const b = ref[hi];
   if (a.t === t) return a.alt;
   if (b.t === t) return b.alt;
-  if (t < a.t || t > b.t) return Math.abs(t - a.t) <= maxGapMs ? a.alt : Math.abs(t - b.t) <= maxGapMs ? b.alt : NaN;
-  if (b.t - a.t > 2 * maxGapMs) return NaN;
+  if (t < a.t || t > b.t || b.t - a.t > maxGapMs) return NaN;
   return a.alt + ((t - a.t) / (b.t - a.t)) * (b.alt - a.alt);
 }
 
 /**
  * Shifts each lower-priority source's altitude onto the preferred one, using
  * the median difference where both recorded at once, so switching sources
- * mid-day adds no fake vertical. Returns the shift applied per rank.
+ * mid-day adds no fake vertical. GPS altitude error wanders over minutes, so
+ * each fix takes the median of the overlap nearest it in time (the handover
+ * then joins up); the shift is clamped to the day's overall offset plus a
+ * margin. Returns the overall shift per rank.
  */
 export function alignSources(src: Fix[][]): number[] {
   const shifts = [0, 0, 0];
@@ -107,16 +113,49 @@ export function alignSources(src: Fix[][]): number[] {
       .filter((f) => !Number.isNaN(f.alt))
       .sort((a, b) => a.t - b.t);
     if (!ref.length) continue;
+    const ts: number[] = [];
     const diffs: number[] = [];
     for (const f of src[r]) {
       if (Number.isNaN(f.alt)) continue;
       const a = altAt(ref, f.t, 10_000);
-      if (!Number.isNaN(a)) diffs.push(a - f.alt);
+      if (Number.isNaN(a)) continue;
+      ts.push(f.t);
+      diffs.push(a - f.alt);
     }
     if (diffs.length < P.ALIGN_MIN_SAMPLES) continue;
-    const off = median(diffs);
-    shifts[r] = off;
-    for (const f of src[r]) if (!Number.isNaN(f.alt)) f.alt += off;
+    const overall = median(diffs);
+    shifts[r] = overall;
+    const clampOff = (v: number) => Math.max(overall - P.ALIGN_LOCAL_MAX, Math.min(overall + P.ALIGN_LOCAL_MAX, v));
+    // Local offsets from the overlap samples nearest each fix in time: a wide
+    // window for the level, a narrow one right at a handover so it joins up.
+    const wide = nearestMedians(ts, diffs, src[r], Math.min(diffs.length, P.ALIGN_LOCAL_SAMPLES), 20);
+    const narrow = nearestMedians(ts, diffs, src[r], Math.min(diffs.length, P.ALIGN_HANDOVER_SAMPLES), 1);
+    let j = 0;
+    for (let i = 0; i < src[r].length; i++) {
+      const f = src[r][i];
+      if (Number.isNaN(f.alt)) continue;
+      while (j + 1 < ts.length && Math.abs(ts[j + 1] - f.t) <= Math.abs(ts[j] - f.t)) j++;
+      const w = Math.exp(-Math.abs(ts[j] - f.t) / (P.ALIGN_HANDOVER_S * 1000));
+      f.alt += clampOff(w * narrow[i] + (1 - w) * wide[i]);
+    }
   }
   return shifts;
+}
+
+/** For each fix, the median of the n samples nearest it in time (recomputed when the window moves `every` samples). */
+function nearestMedians(ts: number[], vals: number[], fixes: Fix[], n: number, every: number): Float64Array {
+  const out = new Float64Array(fixes.length).fill(NaN);
+  let lo = 0;
+  let key = -1;
+  let val = NaN;
+  for (let i = 0; i < fixes.length; i++) {
+    const t = fixes[i].t;
+    while (lo + n < ts.length && Math.abs(ts[lo + n] - t) < Math.abs(ts[lo] - t)) lo++;
+    if (key < 0 || Math.abs(lo - key) >= every) {
+      val = median(vals.slice(lo, lo + n));
+      key = lo;
+    }
+    out[i] = val;
+  }
+  return out;
 }
