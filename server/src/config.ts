@@ -58,7 +58,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     codeGlobalAttempts: num('CODE_GLOBAL_ATTEMPTS', 100),
     defaultGroupId: process.env.DEFAULT_GROUP_ID || null,
     logLevel: process.env.LOG_LEVEL ?? 'info',
-    vapidSubject: process.env.VAPID_SUBJECT || 'mailto:corduroy@example.com',
+    vapidSubject: process.env.VAPID_SUBJECT || 'https://ski.aaro.cc',
     fcmServiceAccount: process.env.FCM_SERVICE_ACCOUNT || null,
   };
   const cfg = { ...base, ...overrides };

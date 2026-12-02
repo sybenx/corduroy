@@ -153,6 +153,41 @@ describe('media files', () => {
     expect(decodeURIComponent(cd.split("UTF-8''")[1])).toBe('Gipfel – Schnee ☃ 雪.JPG');
   });
 
+  it('treats a repeated query key as its first value', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const { id } = await photo(a, { public: false });
+    const url = (await t.app.inject({ url: `/api/trips/${t.trip.id}/days/${t.today}`, headers: a.auth })).json().media[0].preview_url as string;
+    expect((await t.app.inject(`${url}&sig=nope`)).statusCode).toBe(200);
+    expect((await t.app.inject(`/api/media/${id}/preview?sig=nope&sig=${url.split('sig=')[1]}`)).statusCode).toBe(404);
+    expect((await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}/media.zip?sig=a&sig=b`)).statusCode).toBe(404);
+    expect((await t.app.inject('/api/group/riders?code=a&code=b')).statusCode).toBe(403);
+  });
+
+  it('clears uploads left unfinished for days', async () => {
+    const { existsSync } = await import('node:fs');
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const half = randomUUID();
+    const p = randomBytes(1000);
+    await create(a, { id: half, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(p) });
+    await chunk(a, half, 'preview', 0, p.subarray(0, 500));
+    const done = await photo(a, { original: false });
+    const orig = randomBytes(800);
+    await create(a, { id: done.id, kind: 'photo', taken_at: Date.now() - 60_000, preview: spec(done.preview), file_name: 'IMG_0001.JPG', original: spec(orig) });
+    await chunk(a, done.id, 'original', 0, orig.subarray(0, 400));
+    const fresh = randomUUID();
+    await create(a, { id: fresh, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(p) });
+
+    expect(t.ctx.media.sweepIncomplete(3 * 86_400_000)).toEqual({ removed: 0, reset: 0 });
+    t.ctx.db.prepare('UPDATE media SET created_at = ? WHERE id IN (?, ?)').run(Date.now() - 4 * 86_400_000, half, done.id);
+    expect(t.ctx.media.sweepIncomplete(3 * 86_400_000)).toEqual({ removed: 1, reset: 1 });
+    expect(t.ctx.media.get(half)).toBeUndefined();
+    expect(existsSync(t.ctx.media.path(half, 'preview'))).toBe(false);
+    expect(t.ctx.media.get(done.id)?.original_offset).toBe(0);
+    expect(t.ctx.media.get(fresh)).toBeDefined();
+    // The phone resumes the original from 0.
+    expect((await chunk(a, done.id, 'original', 0, orig)).json().original.complete).toBe(true);
+  });
+
   it('never serves a stored file as a page', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     const id = randomUUID();

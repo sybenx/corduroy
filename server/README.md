@@ -34,7 +34,7 @@ the contract instead.
 | `SSE_KEEPALIVE_MS` | `20000` | Comment line on open streams so proxies keep them. |
 | `CODE_ATTEMPTS` / `CODE_WINDOW_MS` | `10` / 10 min | Wrong group codes allowed per address (IPv6: per /64) before `429`. |
 | `CODE_GLOBAL_ATTEMPTS` | `100` | Wrong group codes allowed from everywhere together per window. |
-| `VAPID_SUBJECT` | `mailto:corduroy@example.com` | Contact sent with web pushes (`mailto:` or `https:`). |
+| `VAPID_SUBJECT` | `https://ski.aaro.cc` | Sent with web pushes so push services know who runs the server (`https:` URL or `mailto:`). |
 | `FCM_SERVICE_ACCOUNT` | first `.json` in `<data>/secrets/` | Firebase service account for Android pushes. Without one, Android pushes are skipped and everything else works. |
 
 ### What is in the data folder

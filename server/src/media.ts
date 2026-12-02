@@ -108,8 +108,8 @@ export class MediaService {
     return `${exp.toString(36)}.${mac}`;
   }
 
-  checkSig(subject: string, sig: string | undefined, now = Date.now()): boolean {
-    if (!sig) return false;
+  checkSig(subject: string, sig: unknown, now = Date.now()): boolean {
+    if (typeof sig !== 'string' || !sig) return false;
     const [e, mac] = sig.split('.');
     const exp = parseInt(e ?? '', 36);
     if (!Number.isFinite(exp) || exp < now || !mac) return false;
@@ -277,6 +277,27 @@ export class MediaService {
       if (g) this.hub.broadcast(g, { type: 'day_updated', trip_id: done.trip_id, date: done.day, rider_id: done.rider_id });
     }
     return this.upload(done);
+  }
+
+  /**
+   * Clears uploads left unfinished for `maxAgeMs`: items whose preview never
+   * completed go entirely; a half-sent original starts again from 0.
+   */
+  sweepIncomplete(maxAgeMs: number, now = Date.now()): { removed: number; reset: number } {
+    const old = this.db.prepare('SELECT * FROM media WHERE deleted = 0 AND created_at < ?').all(now - maxAgeMs) as MediaRow[];
+    let removed = 0, reset = 0;
+    for (const m of old) {
+      if (!this.complete(m, 'preview')) {
+        this.db.prepare('DELETE FROM media WHERE id = ?').run(m.id);
+        rmSync(join(this.mediaDir, m.id), { recursive: true, force: true });
+        removed++;
+      } else if (m.original_spec && !this.complete(m, 'original') && m.original_offset > 0) {
+        this.db.prepare('UPDATE media SET original_offset = 0 WHERE id = ?').run(m.id);
+        rmSync(this.path(m.id, 'original'), { force: true });
+        reset++;
+      }
+    }
+    return { removed, reset };
   }
 
   // ------------------------------------------------------------ change

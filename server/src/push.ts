@@ -78,6 +78,7 @@ export async function defaultTransport(vapid: VapidKeys, subject: string, servic
       try {
         await webpush.sendNotification(subscription, JSON.stringify(note), {
           TTL: 6 * 3600,
+          timeout: 10_000,
           vapidDetails: { subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey },
           topic: note.tag,
         });

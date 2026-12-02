@@ -110,6 +110,12 @@ export class CodeLimiter {
   }
 }
 
+export function firstValues(str: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of new URLSearchParams(str)) if (k !== '__proto__' && !(k in out)) out[k] = v;
+  return out;
+}
+
 export function createContext(cfg: Config, log: { error: (o: object, m: string) => void; info?: (o: object, m: string) => void }): Ctx {
   const db = openDb(cfg.dbPath);
   const store = new Store(db);
@@ -145,6 +151,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
     },
     trustProxy: cfg.trustProxy,
     bodyLimit: 1024 * 1024,
+    // A repeated query key (?sig=a&sig=b) keeps its first value, so every
+    // handler sees plain strings.
+    routerOptions: { querystringParser: firstValues },
   });
   const ctx = createContext(cfg, app.log);
   const { store, ingest, hub, db, seq } = ctx;
