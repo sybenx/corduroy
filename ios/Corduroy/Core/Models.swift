@@ -232,7 +232,7 @@ struct Rider: Codable, Equatable, Identifiable {
     }
 }
 
-struct Group: Codable, Equatable {
+struct GroupInfo: Codable, Equatable {
     var id: String
     var name: String
     var riders: [Rider]
@@ -249,7 +249,7 @@ struct PaletteColor: Codable, Equatable {
 }
 
 struct JoinScreen: Codable, Equatable {
-    var group: Group
+    var group: GroupInfo
     var palette: [PaletteColor]
 }
 
@@ -274,7 +274,7 @@ struct JoinResponse: Codable, Equatable {
     var token: String
     var rider: Rider
     var deviceId: String
-    var group: Group
+    var group: GroupInfo
 
     enum CodingKeys: String, CodingKey {
         case token, rider, group

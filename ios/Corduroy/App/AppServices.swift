@@ -1,0 +1,108 @@
+import Foundation
+import UIKit
+
+/// Where Corduroy keeps its files: Application Support/Corduroy. Files are readable after the
+/// first unlock, so a relaunch by iOS in the background (phone locked in a pocket) still works.
+struct AppPaths {
+    let dir: URL
+
+    init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        dir = base.appendingPathComponent("Corduroy", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        try? FileManager.default.createDirectory(at: batches, withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var excluded = dir
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
+    }
+
+    var log: URL { dir.appendingPathComponent("log.txt") }
+    var state: URL { dir.appendingPathComponent("tracker-state.json") }
+    var config: URL { dir.appendingPathComponent("tracker-config.json") }
+    var identity: URL { dir.appendingPathComponent("identity.json") }
+    var database: URL { dir.appendingPathComponent("track.sqlite") }
+    var batches: URL { dir.appendingPathComponent("batches", isDirectory: true) }
+}
+
+/// The app's long-lived objects. Built once at launch, before any UI, because iOS may relaunch the
+/// app in the background (location event, finished upload) with no screen at all.
+@MainActor
+final class AppServices {
+    static let shared = AppServices()
+
+    let paths: AppPaths
+    let log: DebugLog
+    let store: TrackStore?
+    let model: AppModel
+    let network: NetworkMonitor
+    let notifier: Notifier
+    let uploader: Uploader
+    let tracker: TrackerController
+
+    private init() {
+        paths = AppPaths()
+        log = DebugLog(url: paths.log)
+        var opened: TrackStore?
+        do {
+            opened = try TrackStore(path: paths.database.path)
+        } catch {
+            log.add("store", "could not open the track database: \(error)")
+        }
+        store = opened
+        model = AppModel(paths: paths, log: log)
+        network = NetworkMonitor()
+        notifier = Notifier(log: log)
+        uploader = Uploader(store: store, model: model, network: network, paths: paths, log: log)
+        tracker = TrackerController(paths: paths, log: log, store: store, model: model,
+                                    uploader: uploader, notifier: notifier, network: network)
+        wire()
+    }
+
+    private func wire() {
+        model.onConfig = { [weak tracker] c in tracker?.configUpdated(c) }
+        model.onCellChanged = { [weak uploader] in uploader?.cellSettingChanged() }
+        network.onChange = { [weak self] in
+            guard let self else { return }
+            self.log.add("net", self.network.summary)
+            if self.network.isOnline {
+                Task { await self.model.refreshConfig(reason: "online") }
+                self.uploader.flush(reason: "online")
+                self.tracker.resendStatePingIfOwed()
+            }
+        }
+    }
+
+    /// Debug-build hooks for the simulator route test, set with launch arguments
+    /// (`-CorduroyTestServer http://127.0.0.1:8787` and friends). Web pages cannot set these.
+    func applyTestHooks() {
+        #if DEBUG
+        let d = UserDefaults.standard
+        if let server = d.string(forKey: "CorduroyTestServer"), model.identity == nil {
+            model.serverText = server
+        }
+        if d.bool(forKey: "CorduroyTestSkipSetup") { model.setupDone = true }
+        if let join = d.string(forKey: "CorduroyTestJoin"), model.identity == nil {
+            let parts = join.split(separator: "|").map(String.init)
+            if parts.count == 3 {
+                Task {
+                    do {
+                        _ = try await model.lookup(code: parts[0])
+                        try await model.joinNew(code: parts[0], name: parts[1], color: parts[2])
+                        log.add("test", "joined as \(parts[1])")
+                        if d.bool(forKey: "CorduroyTestStart") { tracker.startTapped() }
+                    } catch {
+                        log.add("test", "test join failed: \(error)")
+                    }
+                }
+                return
+            }
+        }
+        if d.bool(forKey: "CorduroyTestStart"), model.identity != nil, !tracker.isTracking {
+            tracker.startTapped()
+        }
+        #endif
+    }
+}

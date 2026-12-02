@@ -1,7 +1,8 @@
 import Foundation
 
 /// A small rolling text log the rider can share. Kept under `maxBytes` by dropping the oldest half.
-final class DebugLog {
+/// Safe from any thread: the line buffer is locked and file writes go through one serial queue.
+final class DebugLog: @unchecked Sendable {
     let url: URL
     let maxBytes: Int
     private let queue = DispatchQueue(label: "cc.aaro.corduroy.log")
