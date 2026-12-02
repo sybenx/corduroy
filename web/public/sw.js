@@ -10,12 +10,12 @@
 // - Trips, days, chat and the group: network first, last copy when offline.
 // - The live stream is never cached.
 
-const SHELL = 'corduroy-shell-v1';
+const SHELL = 'corduroy-shell-v2';
 const DATA = 'corduroy-data-v1';
 const PKG_PREFIX = 'corduroy-pkg-';
 
 const GLYPHS = ['inter-500', 'inter-700'].flatMap((f) => ['0-255', '256-511', '8192-8447'].map((r) => `/glyphs/${f}/${r}.pbf`));
-const STATIC = ['/', '/manifest.webmanifest', '/icon.svg', '/icons/icon-192.png', '/icons/apple-touch-icon.png', ...GLYPHS];
+const STATIC = ['/', '/manifest.webmanifest', '/icon.svg', '/icons/icon-large.svg', '/icons/icon-192.png', '/icons/apple-touch-icon.png', ...GLYPHS];
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
