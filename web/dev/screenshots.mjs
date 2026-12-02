@@ -239,16 +239,23 @@ try {
   }
 
   if (want('offline')) {
+    // Review fix 2: after one visit, "Map saved" means a reload with no signal works.
     await session('phone', PHONE, '/', async (page, shot, ctx) => {
-      // First open saves the map; then the connection goes away.
-      const cached = await page.waitForFunction(async () => (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')), null, { timeout: 20_000, polling: 500 }).then(() => true, () => false);
-      ok(cached, 'resort package saved on first open');
-      await page.waitForTimeout(5000);
+      const saved = await page.waitForSelector('.toast:has-text("Map saved")', { timeout: 40_000 }).then(() => true, () => false);
+      ok(saved, '"Map saved" shows after the first visit');
       await ctx.setOffline(true);
       await page.reload({ waitUntil: 'load' }).catch(() => {});
-      await page.waitForTimeout(4000);
-      const lines = await page.evaluate(() => window.corduroyMap?.querySourceFeatures?.('runs').length ?? 0);
-      ok(lines > 0, `map draws with no signal (${lines} run pieces)`);
+      const ready = await page.waitForFunction(() => {
+        const m = window.corduroyMap;
+        return document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && !document.querySelector('.notice')
+          && m?.querySourceFeatures('runs').length > 0 && m?.querySourceFeatures('tracks').length > 0;
+      }, null, { timeout: 20_000, polling: 500 }).then(() => true, () => false);
+      ok(ready, 'with no signal the reloaded map has the trip, runs and today\'s tracks');
+      await page.locator('.ctl[title="Chat"]').click();
+      const msgs = await page.waitForSelector('.chat .msg', { timeout: 5000 }).then(() => true, () => false);
+      ok(msgs, 'with no signal chat shows the last messages');
+      await page.locator('.chat-head .icon-btn').click();
+      ok(await page.locator('.pill.warn', { hasText: 'Offline' }).count() === 1, 'top bar says Offline');
       await shot('offline', 500);
       await ctx.setOffline(false);
     });

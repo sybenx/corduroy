@@ -41,29 +41,8 @@ self.addEventListener('activate', (event) => {
 });
 
 // ---------------------------------------------------------------- package cache
-
-async function cachePackage(manifest) {
-  const resortId = manifest?.resort?.id;
-  const version = manifest?.version ?? manifest?.resort?.package_version;
-  if (!resortId || !version || !manifest.files) return { done: false };
-  const name = `${PKG_PREFIX}${resortId}-${version}`;
-  const cache = await caches.open(name);
-  const urls = Object.values(manifest.files).filter(Boolean).map((f) => new URL(f.url, self.location.origin).href);
-  urls.push(new URL(`/api/resorts/${resortId}/package`, self.location.origin).href);
-  let fetched = 0;
-  for (const u of urls) {
-    if (await cache.match(u)) continue;
-    try {
-      const res = await fetch(u, { cache: 'no-store' });
-      if (res.status === 200) { await cache.put(u, res); fetched++; }
-    } catch { return { done: false }; }
-  }
-  // Older versions of this resort's package are no longer needed.
-  for (const k of await caches.keys()) {
-    if (k.startsWith(`${PKG_PREFIX}${resortId}-`) && k !== name) await caches.delete(k);
-  }
-  return { done: true, fetched };
-}
+// The page fills `corduroy-pkg-<resort>-<version>` itself (src/offline.ts);
+// the worker only reads it.
 
 async function matchPackage(request) {
   for (const k of await caches.keys()) {
@@ -103,12 +82,6 @@ self.addEventListener('message', (event) => {
         if (!(await cache.match(url.href))) await cache.add(url.href).catch(() => {});
       }
     }));
-  }
-  if (msg?.type === 'cache-package') {
-    const job = cachePackage(msg.manifest).then((r) => {
-      event.source?.postMessage({ type: 'package-cached', ...r, version: msg.manifest?.version });
-    });
-    event.waitUntil?.(job);
   }
 });
 

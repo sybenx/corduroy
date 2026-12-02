@@ -1,9 +1,11 @@
-// Service worker hookup: register it, hand it the resort package to keep,
-// and say once when the map is saved for use without signal.
+// Offline: register the service worker, keep the resort package's files, and
+// say "Map saved" only once a reload with no signal would really work.
 import type { ResortPackage } from './api';
+import { keepTrying } from './retry';
 import { toast, update } from './store';
 
 let registration: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null);
+let primer: (() => Promise<unknown>) | null = null;
 
 export function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || !import.meta.env.PROD) return;
@@ -12,17 +14,14 @@ export function registerServiceWorker() {
     return null;
   });
   navigator.serviceWorker.addEventListener('message', (e) => {
-    const msg = e.data;
-    if (msg?.type === 'package-cached' && msg.done && msg.fetched > 0) {
-      toast('Map saved. It works without signal now.');
-    }
-    if (msg?.type === 'open-chat') update({ panel: 'chat' });
+    if (e.data?.type === 'open-chat') update({ panel: 'chat' });
   });
   // Hand over what this first visit already loaded, so the next open works offline.
   void navigator.serviceWorker.ready.then((reg) => {
     setTimeout(() => {
       const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => /\/(assets|glyphs|icons)\//.test(u));
-      reg.active?.postMessage({ type: 'cache-urls', urls });
+      const isMap = !document.documentElement.classList.contains('page');
+      reg.active?.postMessage({ type: 'cache-urls', urls, prune: isMap });
     }, 4000);
   });
 }
@@ -33,11 +32,57 @@ export async function swRegistration(): Promise<ServiceWorkerRegistration | null
   return navigator.serviceWorker.ready;
 }
 
-/** Ask the service worker to keep this package's files (whole) for offline use. */
+/** The map's data loads (trips, chat, the day...), run again through the worker so it keeps copies. */
+export function setPrimer(fn: () => Promise<unknown>) {
+  primer = fn;
+}
+
+/** Resolves true once the service worker controls this page (it claims it on first install). */
+function whenControlled(timeoutMs = 20_000): Promise<boolean> {
+  if (!('serviceWorker' in navigator)) return Promise.resolve(false);
+  if (navigator.serviceWorker.controller) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(!!navigator.serviceWorker.controller), timeoutMs);
+    navigator.serviceWorker.addEventListener('controllerchange', () => { clearTimeout(t); resolve(true); }, { once: true });
+  });
+}
+
+let saving: string | null = null;
+
+/**
+ * Keep every file of this package (whole) in `corduroy-pkg-<resort>-<version>`,
+ * fetched from the page (a long download inside a worker message can be cut
+ * short). Older versions of the same resort are dropped.
+ */
 export function cachePackage(pkg: ResortPackage) {
+  if (!('caches' in window) || !window.isSecureContext || !import.meta.env.PROD) return;
+  const name = `corduroy-pkg-${pkg.resort.id}-${pkg.version}`;
+  if (saving === name) return;
+  saving = name;
   void (async () => {
-    const reg = await swRegistration();
-    const sw = reg?.active ?? navigator.serviceWorker?.controller;
-    sw?.postMessage({ type: 'cache-package', manifest: pkg });
+    const urls = Object.values(pkg.files).filter(Boolean).map((f) => new URL(f!.url, location.href).href);
+    urls.push(new URL(`/api/resorts/${pkg.resort.id}/package`, location.href).href);
+    let fetched = 0;
+    const done = await keepTrying(async () => {
+      const cache = await caches.open(name);
+      for (const u of urls) {
+        if (await cache.match(u)) continue;
+        const res = await fetch(u, { cache: 'no-store' });
+        if (res.status !== 200) throw new Error(`package file ${res.status}`);
+        await cache.put(u, res);
+        fetched++;
+      }
+      return true;
+    }, { label: 'save package', stillWanted: () => saving === name });
+    if (!done) return;
+    for (const k of await caches.keys()) {
+      if (k.startsWith(`corduroy-pkg-${pkg.resort.id}-`) && k !== name) await caches.delete(k);
+    }
+    try { await navigator.storage?.persist?.(); } catch { /* fine */ }
+    // The trip, chat and day were fetched before the worker was in charge;
+    // fetch them again through it so a reload with no signal has them too.
+    if (!(await whenControlled())) return;
+    try { await primer?.(); } catch { return; }
+    if (fetched > 0) toast('Map saved. It works without signal now.');
   })();
 }

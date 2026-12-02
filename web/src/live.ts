@@ -6,7 +6,7 @@ import { getToken, onTokenChange } from './auth';
 import { LiveStream } from './stream';
 import { changed, mergeTrack, serverNow, state, update, type ChatItem } from './store';
 import { refitIfUntouched, showResort } from './map/map';
-import { cachePackage } from './offline';
+import { cachePackage, setPrimer } from './offline';
 import { keepTrying } from './retry';
 import { localDate, tripDays } from './time';
 
@@ -19,6 +19,16 @@ function pickTrip(trips: Trip[]): Trip | null {
     trips[0] ??
     null
   );
+}
+
+// The last trip list, so the map opens with no signal even where the
+// service worker has nothing (first visit, plain http).
+const TRIPS_KEY = 'corduroy.trips';
+function saveTrips(trips: Trip[]) {
+  try { localStorage.setItem(TRIPS_KEY, JSON.stringify(trips)); } catch { /* fine */ }
+}
+function savedTrips(): Trip[] | null {
+  try { const t = JSON.parse(localStorage.getItem(TRIPS_KEY) ?? 'null'); return Array.isArray(t) ? t : null; } catch { return null; }
 }
 
 function todayOf(trip: Trip) {
@@ -319,11 +329,26 @@ export async function startLive() {
 
   // The stream's snapshot names the current trip; the trip list covers the
   // time before it arrives and days with no current trip.
+  setPrimer(() => Promise.all([
+    api.trips().then((r) => saveTrips(r.trips)),
+    api.messages(),
+    api.group(),
+    getToken() ? api.me() : null,
+    state.trip ? api.pkg(state.trip.resort.id) : null,
+    state.trip && state.date ? api.day(state.trip.id, state.date) : null,
+  ]));
   const res = await keepTrying(() => api.trips(), {
     label: 'trips',
     stillWanted: () => !state.trip,
-    onFail: () => { if (!state.trip) update({ phase: 'error' }); },
+    onFail: () => {
+      if (state.trip) return;
+      const saved = savedTrips();
+      const t = saved && pickTrip(saved);
+      if (t) void useTrip(t);
+      else update({ phase: 'error' });
+    },
   });
+  if (res) saveTrips(res.trips);
   if (res && !state.trip) {
     const t = pickTrip(res.trips);
     if (t) await useTrip(t);
