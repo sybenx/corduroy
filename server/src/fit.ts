@@ -37,17 +37,31 @@ export function readFit(bytes: Buffer): Point[] {
   return out;
 }
 
+/**
+ * Imports a FIT file. Points are keyed by rider, source and time, so running
+ * the same file again stores nothing twice; that is what makes it idempotent.
+ * A file is remembered only once it stored something, so a file sent before
+ * its trip existed can be sent again later.
+ */
 export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, bytes: Buffer): FitImportResult {
   const sha = createHash('sha256').update(bytes).digest('hex');
-  const prior = db.prepare('SELECT result FROM fit_imports WHERE rider_id = ? AND sha256 = ?').get(rider.id, sha) as { result: string } | undefined;
-  if (prior) return { ...(JSON.parse(prior.result) as FitImportResult), duplicate: true };
   const points = readFit(bytes);
   if (!points.length) throw new FitError('The file has no positions.');
   let start = Infinity, end = -Infinity;
   for (const p of points) { if (p.t < start) start = p.t; if (p.t > end) end = p.t; }
   const r = ingest.storePoints(rider, SRC.garmin, points, true);
+  const prior = db.prepare('SELECT result FROM fit_imports WHERE rider_id = ? AND sha256 = ?').get(rider.id, sha) as { result: string } | undefined;
+  if (r.accepted === 0 && r.duplicates > 0) {
+    if (prior) return { ...(JSON.parse(prior.result) as FitImportResult), duplicate: true };
+    return { import_id: randomUUID(), points: 0, dropped: r.dropped, start, end, duplicate: true };
+  }
   const result: FitImportResult = { import_id: randomUUID(), points: r.accepted, dropped: r.dropped, start, end, duplicate: false };
-  db.prepare('INSERT INTO fit_imports (id, rider_id, sha256, result, created_at) VALUES (?, ?, ?, ?, ?)').run(result.import_id, rider.id, sha, JSON.stringify(result), Date.now());
+  if (r.accepted > 0) {
+    db.prepare(
+      `INSERT INTO fit_imports (id, rider_id, sha256, result, created_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(rider_id, sha256) DO UPDATE SET id = excluded.id, result = excluded.result, created_at = excluded.created_at`,
+    ).run(result.import_id, rider.id, sha, JSON.stringify(result), Date.now());
+  }
   for (const t of r.touched.values()) hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
   return result;
 }
