@@ -44,8 +44,11 @@ def emu(*args):
     return adb("emu", *args)
 
 
-def geo(lat, lon, alt=2500):
-    emu("geo", "fix", f"{lon:.6f}", f"{lat:.6f}", str(alt), "12")
+def geo(lat, lon, alt=2500, knots=None):
+    args = ["geo", "fix", f"{lon:.6f}", f"{lat:.6f}", str(alt), "12"]
+    if knots is not None:
+        args.append(str(knots))
+    emu(*args)
 
 
 def server_state():
@@ -181,20 +184,26 @@ def main():
     find(text="Paused", timeout=10)
     step("Paused on the server and on screen")
 
-    step("shaking the phone (motion sensor)")
+    step("walking off (a motion signal starts a GPS check, the check sees the move)")
+    moved = (LAT0 + 0.0025, LON0)  # about 110 m from the pause spot
+
     def shaken():
+        geo(*moved)
         for i in range(12):
             emu("sensor", "set", "acceleration", "3.5:12.5:1.5" if i % 2 else "-2.0:6.5:-1.0")
             time.sleep(0.35)
+        geo(*moved)
         return len(events("riding")) >= 2
-    if not wait_for("riding again after motion", shaken, 60):
+    if not wait_for("riding again after motion", shaken, 90):
         raise AssertionError("motion did not wake the tracker")
     emu("sensor", "set", "acceleration", "0:9.81:0")
     find(text="Recording", timeout=20)
+    log = app_log()
+    assert "Motion signal while paused" in log and "Paused check" in log, "expected a motion-triggered check"
     step("Riding again")
 
     step("riding east out of the area")
-    lat = LAT0 + 0.0015
+    lat = LAT0 + 0.0025
     ride([(lat, LON0 + 0.0005 * i) for i in range(1, 45)])  # to -115.178, about 550 m past the edge
     outside = (lat, LON0 + 0.022)
     step("staying outside (stop after 30 s)")
