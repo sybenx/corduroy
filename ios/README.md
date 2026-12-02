@@ -152,6 +152,19 @@ A typical day (6 hours riding, a long lunch) uses roughly 30 to 45% on top of no
 batteries drain faster: an inside pocket helps. The test day should replace these guesses with real
 numbers: every live ping line in the log carries the battery level.
 
+## A 20-minute check on the real iPhone
+
+The simulator does not suspend apps the way a phone does, so before the trip, with the test resort
+drawn around home:
+
+1. Tap START, lock the phone, put it in a pocket and walk for 5 minutes.
+2. Sit still for 5 minutes, then walk again for 5 minutes.
+3. Open the gear sheet and tap **Send the tracking log**. Expect `riding -> paused` about two minutes
+   into sitting, a `GPS check` line every so often while sitting, and `paused -> riding` within a
+   minute of walking again. The map should show the walk.
+4. Swipe Corduroy away in the app switcher: the "Corduroy was closed" notification should appear
+   at once. Open it again: tracking carries on without START.
+
 ## Troubleshooting
 
 Gear button > **Send the tracking log** shares a text file: a status header (permissions, Low Power
