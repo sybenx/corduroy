@@ -34,6 +34,10 @@ describe('admin CLI', () => {
     expect(cli('trip', 'create', '--group', 'Family', '--resort', 'Example Peak', '--start', '2026-12-07', '--end', '2026-12-12')).toMatch(/2026-12-07 to 2026-12-12/);
     expect(cli('trip', 'list')).toMatch(/Family\s+Example Peak\s+2026-12-07\.\.2026-12-12/);
     expect(cli('group', 'tunables', '--group', 'Family', '--set', 'live_interval_s=30')).toMatch(/"live_interval_s": 30/);
+    const tun = cli('group', 'tunables', '--group', 'Family', '--set', 'paused_stale_after_s=600', '--set', 'record_max_accuracy_m=80');
+    expect(tun).toMatch(/"paused_stale_after_s": 600/);
+    expect(tun).toMatch(/"record_max_accuracy_m": 80/);
+    expect(tun).toMatch(/"watchdog_s": 600/);
 
     const db = openDb(join(dataDir, 'corduroy.db'));
     const store = new Store(db);

@@ -232,6 +232,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE day_stats ADD COLUMN reset_seq INTEGER NOT NULL DEFAULT 0;
   `,
+  // 5: contract 0.3.0, why a phone cannot record right now.
+  `
+  ALTER TABLE last_seen ADD COLUMN fault TEXT;
+  ALTER TABLE events ADD COLUMN fault TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {
