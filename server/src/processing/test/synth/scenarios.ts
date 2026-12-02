@@ -1,7 +1,7 @@
 // Scripted ski days on Test Peak, one per behaviour the processing must get
 // right, each with the segments a person would say happened.
 import type { ProcEvent, ProcPoint, ResortFeatures } from '../../index.js';
-import { Rider, type TruthSeg } from './rider.js';
+import { Rider, type Sample, type TruthSeg } from './rider.js';
 import { garmin, owntracks, phone, type PhoneOpts } from './sensors.js';
 import { along, BOWL_LINE, featureCollections, LIFTS, OFFPISTE, pathLength, PISTES, RIDGE_WALK, ROADS, TO_EAGLE, type XY } from './world.js';
 
@@ -12,6 +12,8 @@ export interface Scenario {
   events: ProcEvent[];
   features: ResortFeatures | null;
   truth: TruthSeg[];
+  /** The rider's true 1 Hz trajectory (local meters, true altitude). */
+  track: Sample[];
   /** Boundary tolerance, seconds. */
   tolS: number;
   truthStats: { runs: number; vertical: number; topSpeed: number; biggestAir: number | null };
@@ -70,6 +72,7 @@ function finish(
     events,
     features,
     truth,
+    track: r.samples,
     tolS: o.tolS ?? 20,
     truthStats: {
       runs: runs.length,
@@ -403,8 +406,57 @@ export function scenarios(k = 0): Scenario[] {
     out.push(finish('no-baro', 'A phone without a barometer: GPS altitude only.', r, { phone: { seed: 15 + K, baro: false }, vertTol: 0.1 }));
   }
 
+  {
+    // The detailed batch has arrived for the first lap only; the rest is live pings.
+    const r = chairDay(39 + K);
+    const cut = r.truth.filter((t) => t.type === 'run')[0].end;
+    const dense = phone(r, { seed: 17 + K, until: cut });
+    const coarse = phone(r, { seed: 18 + K, coarse: true, from: cut + 1000 });
+    out.push(
+      finish('mixed-density', 'Detailed batch for the morning, only live pings after: one day, two densities.', r, {
+        phone: false,
+        extra: [...dense.points, ...coarse.points],
+        events: [...dense.events, ...coarse.events],
+        tolS: 60,
+        vertTol: 0.08,
+        speedTol: null,
+      }),
+    );
+  }
+
+  {
+    const r = chairDay(41 + K);
+    out.push(finish('garmin-only', 'Only a Garmin watch: 1 s fixes, barometric altitude, no accuracy.', r, { phone: false, extra: garmin(r, { seed: 19 + K, altBias: -12 }) }));
+  }
+
+  {
+    // The phone tracker misbehaved after the first lap; the rider switched to OwnTracks.
+    const r = chairDay(42 + K);
+    const cut = r.truth.filter((t) => t.type === 'lift')[1].start - 100_000;
+    const ph = phone(r, { seed: 20 + K, until: cut });
+    const ot = owntracks(r, { seed: 21 + K, withAlt: true }).filter((p) => p.t > cut - 600_000);
+    out.push(
+      finish('phone-then-owntracks', 'Phone for the first lap, OwnTracks after (overlapping by 10 min): phone preferred, OwnTracks fills in.', r, {
+        phone: false,
+        extra: [...ph.points, ...ot],
+        events: ph.events,
+        tolS: 90,
+        vertTol: 0.15,
+        speedTol: null,
+      }),
+    );
+  }
+
   out.push(fullDay(40 + K));
   return out;
+}
+
+/** A long day of laps with no pauses: about 30k fixes, for timing. */
+export function marathonDay(seed = 50): Scenario {
+  const r = new Rider(DAY0, [-905, 1320], seed);
+  while (r.t < DAY0 + 8.4 * 3_600_000) eagleLap(r, { queue: 40, topStand: 10 });
+  r.stand(60);
+  return finish('marathon', 'Eagle Express laps from 9:00 to 17:30 with short lines.', r, { phone: { seed: seed + 1, pauseAfterS: 10_000 } });
 }
 
 /** A whole day: bus in, 7 lifts of 5 kinds, lunch, off-piste, cat track, bus out. */
@@ -431,9 +483,9 @@ export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario
   r.queue(60, bottom(L.ptarmigan));
   r.ride(L.ptarmigan, { stallAt: 0.5, stallS: 150 });
   r.ski(PISTES.ptarmigan.pts, { name: 'Ptarmigan', stops: [{ at: 0.5, dur: 90 }] });
-  r.walk([[910, 920], [960, 880]]);
+  r.walk([[910, 920], [985, 925]]); // along the slope to the lodge
   r.gap(55 * 60);
-  r.walk([[960, 880], [910, 905]]);
+  r.walk([[985, 925], [910, 905]]);
   r.stand(12, { type: 'run' });
   r.ski(PISTES.lowerMain.pts, { name: 'Lower Main' });
   r.walk([[25, 35], [0, -8]]);
@@ -459,5 +511,5 @@ export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario
   r.expectName('Big Dipper');
   r.walk([[20, 30], [-20, -60], [-40, -120]]);
   r.drive([...ROADS.valley].reverse(), { speed: 11, stops: [0.5] });
-  return finish('full-day', 'A full day, 8 h 40 min: bus, 7 lifts of 5 kinds, stall, lunch, bowl, off-piste, cat track.', r, { phone: { seed: 16 + seed, ...phoneOpts } });
+  return finish('full-day', 'A full day (4 h 20 min of it riding): bus, 9 rides on 5 lifts (gondola, chairs, T-bar), stall, lunch, bowl, off-piste, cat track.', r, { phone: { seed: 16 + seed, ...phoneOpts } });
 }
