@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.2.0
+  version: 0.2.1
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1111,8 +1111,10 @@ components:
         properties carry osm_id, name, difficulty). `lifts`: lifts.geojson (OSM
         aerialway features; properties carry osm_id, name, aerialway).
         `terrain`: Terrain-RGB elevation tiles, PMTiles. `imagery`: raster
-        imagery tiles, PMTiles.
-      required: [boundary, runs, lifts, terrain, imagery]
+        imagery tiles, PMTiles. `terrain` and `imagery` are absent when the
+        package has none (a quick test area); `runs` and `lifts` may be empty
+        collections. The map must still work with only a boundary.
+      required: [boundary, runs, lifts]
       properties:
         boundary: { $ref: "#/components/schemas/PackageFile" }
         runs: { $ref: "#/components/schemas/PackageFile" }
