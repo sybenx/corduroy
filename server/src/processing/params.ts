@@ -56,6 +56,46 @@ export const P = {
   LOCAL_WIN_S: 6,
   /** Neighbours needed in the window before a fix is judged (sparse data is left to the chain test). */
   LOCAL_MIN_NEIGHBOURS: 4,
+  /**
+   * Sparse data (fixes over LOCAL_WIN_S apart, neighbours within
+   * SPARSE_MAX_SPAN_S). With reported speeds, a fix is a spike when reaching
+   * it and leaving it both need more than SPARSE_SPEED_K times the fastest
+   * reported speed plus SPARSE_SPEED_SLACK, or when the neighbours were
+   * SPARSE_STRAIGHT straight (their distance over the time matches the
+   * reported speed) and it sits SPARSE_OFF_LINE (or SPARSE_ACC_K times its
+   * accuracy plus a neighbour's) off their line. Without speeds, and only
+   * while standing (SPARSE_STILL_M): at least SPARSE_MIN_JUMP from both
+   * neighbours with a detour SPARSE_RATIO times their own distance (out and
+   * straight back). A fix with no speed of its own among fixes with one (a
+   * Wi-Fi or cell position) gets that out-and-back test too, when the trip
+   * is faster than either neighbour reported. Spikes that hold for up to
+   * SPARSE_PLATEAU_MAX fixes are judged the same ways, and also go when one
+   * jump between cable-steady speeds needs over SPARSE_STEADY_K times them
+   * plus SPARSE_STEADY_SLACK.
+   */
+  SPARSE_MAX_SPAN_S: 150,
+  SPARSE_SPEED_K: 1.5,
+  SPARSE_SPEED_SLACK: 3,
+  SPARSE_STRAIGHT: 0.85,
+  /** ...and the way into and out of the neighbours lines up with the line between them within this (degrees)... */
+  SPARSE_STRAIGHT_DEG: 20,
+  /** ...and the three reported speeds are steady like a cable's: at least this (m/s), the fastest within this ratio of the slowest. */
+  SPARSE_STEADY_MIN: 0.5,
+  SPARSE_STEADY_RATIO: 1.35,
+  SPARSE_OFF_LINE: 60,
+  /** ...or this share of the neighbours' distance (a piste bows between fixes 90 s apart; a lift does not). */
+  SPARSE_OFF_SHARE: 0.15,
+  SPARSE_MIN_JUMP: 150,
+  /** With no speeds at all, the fixes either side count as standing still within this (m, plus their accuracies). */
+  SPARSE_STILL_M: 50,
+  SPARSE_ACC_K: 3,
+  SPARSE_RATIO: 4,
+  SPARSE_PLATEAU_MAX: 3,
+  /** A jump between two fixes with cable-steady speeds is too fast above this times the fastest reported speed plus this (m/s). */
+  SPARSE_STEADY_K: 1.2,
+  SPARSE_STEADY_SLACK: 1.5,
+  /** A held spike that goes out and straight back needs a trip faster than SPARSE_SPEED_K times the reported speed plus this (m/s). */
+  SPARSE_TRIP_SLACK: 1,
 
   // ---------------------------------------------------------------- altitude
   /** Barometer calibration: median (GPS - baro) over this window... */
@@ -188,6 +228,8 @@ export const P = {
   JOIN_MAX_S: 900,
   /** ...if the rider stays this close to where the first piece ended... */
   JOIN_MAX_WANDER: 60,
+  /** ...judged on this quantile of the fixes in between (one wild live ping does not decide it)... */
+  JOIN_WANDER_Q: 0.8,
   /** ...and did not descend more than this in between. */
   JOIN_MAX_DROP: { baro: 10, gps: 25 } as Record<string, number>,
   /** Heading change allowed when joining two unmatched pieces. */

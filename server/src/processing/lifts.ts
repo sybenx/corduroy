@@ -782,12 +782,14 @@ function canJoin(g: Grid, a: Ride, b: Ride): boolean {
   const q = zQuality(g, a.ku, b.kb);
   const z0 = zNear(g, a.ku, 6);
   let zMin = z0;
+  // Stayed by the line: judged on the fixes in between, letting one wild one go.
+  const off: number[] = [];
   for (let k = a.ku; k <= b.kb; k++) {
     if (g.kind[k] === HOLE) continue;
-    const d = Math.sqrt(segDist2Local(g.x[k], g.y[k], ax, ay, bx, by));
-    if (d > P.JOIN_MAX_WANDER) return false;
+    if (g.kind[k] !== INTERP) off.push(Math.sqrt(segDist2Local(g.x[k], g.y[k], ax, ay, bx, by)));
     if (!Number.isNaN(g.z[k]) && g.z[k] < zMin) zMin = g.z[k];
   }
+  if (off.length && quantile(off, P.JOIN_WANDER_Q) > P.JOIN_MAX_WANDER) return false;
   if (a.dir > 0 && Number.isFinite(z0) && z0 - zMin > byQ(P.JOIN_MAX_DROP, q)) return false;
   return true;
 }

@@ -141,6 +141,10 @@ export function topSpeed(fixes: Fix[], i0: number, i1: number): number {
     const s = Math.hypot(fixes[i].x - fixes[i - 1].x, fixes[i].y - fixes[i - 1].y) / dt;
     // Wide fix error over a short step inflates speed: discount it.
     const lower = Math.max(0, s - (fixes[i].accEff + fixes[i - 1].accEff) / dt);
+    // A jump far faster than the phone's own speeds at both ends is a bad fix, not a speed.
+    const v0 = fixes[i - 1].spd;
+    const v1 = fixes[i].spd;
+    if (Number.isFinite(v0) && Number.isFinite(v1) && lower > P.SPARSE_SPEED_K * Math.max(v0, v1) + P.SPARSE_SPEED_SLACK) continue;
     avg[i - i0] = lower;
     if (lower <= P.V_TOP_CAP) best = Math.max(best, lower);
   }

@@ -135,7 +135,209 @@ export function despike(fixes: Fix[], stats: CleanStats): Fix[] {
     stats.spikes += removed;
     out = out.filter((_, i) => !bad[i]);
   }
-  return chainFilter(out, stats);
+  return sparseOutAndBack(chainFilter(out, stats), stats);
+}
+
+/**
+ * Sparse data (battery saver, live pings, OwnTracks): the chain test allows
+ * 50 m/s, so 1.5 km between fixes 30 s apart. A spike moves the position but
+ * not the reported (Doppler) speed, so with reported speeds a fix is a spike
+ * when (1) getting to it and away again would take far more speed than any
+ * the phone reported, or (2) the rider was going straight (the distance
+ * between its neighbours matches their reported speeds, as on a lift) and
+ * it sits well off that line. With no reported speeds only the plainest
+ * case is judged: out 150+ m and straight back (also used for a fix with no
+ * speed of its own, a Wi-Fi or cell position, among fixes with one). A
+ * spike can hold for two or three fixes; those go when jumping there and
+ * back both outrun the reported speeds.
+ */
+function sparseOutAndBack(fx: Fix[], stats: CleanStats): Fix[] {
+  for (let pass = 0; pass < 3 && fx.length >= 3; pass++) {
+    // Every reading of the track gets a strength: a lone spike, or one held
+    // for two or three fixes. The strongest go first, and each needs its
+    // two neighbours left in place: a good fix beside a spike is judged
+    // against a line through that spike and can look off it too, but less.
+    const cands: Array<[number, number, number]> = [];
+    for (let i = 1; i + 1 < fx.length; i++) {
+      const s = sparseSpikeScore(fx, i);
+      if (s >= 1) cands.push([i, 1, s]);
+      for (let m = 2; m <= P.SPARSE_PLATEAU_MAX && i + m < fx.length; m++) {
+        const sm = sparsePlateau(fx, i, m);
+        if (sm >= 1) cands.push([i, m, sm]);
+      }
+    }
+    if (!cands.length) break;
+    cands.sort((x, y) => y[2] - x[2]);
+    const bad = new Uint8Array(fx.length);
+    const anchor = new Uint8Array(fx.length);
+    let removed = 0;
+    for (const [i, m] of cands) {
+      let free = !bad[i - 1] && !bad[i + m];
+      for (let j = i; j < i + m && free; j++) free = !bad[j] && !anchor[j];
+      if (!free) continue;
+      for (let j = i; j < i + m; j++) bad[j] = 1;
+      anchor[i - 1] = 1;
+      anchor[i + m] = 1;
+      removed += m;
+    }
+    stats.spikes += removed;
+    fx = fx.filter((_, i) => !bad[i]);
+  }
+  return fx;
+}
+
+/**
+ * The rider went straight from a to c, judged without b: the way into a and
+ * the way out of c both line up with the line from a to c (as on a lift).
+ * A corner (unloading, then skiing off) does not.
+ */
+function straightAround(fx: Fix[], i: number): boolean {
+  return i >= 2 && i + 2 < fx.length && straightThrough(fx[i - 2], fx[i - 1], fx[i + 1], fx[i + 2]);
+}
+
+/** The way from p into a and from c on to n lines up with the line from a to c. */
+function straightThrough(p: Fix | undefined, a: Fix, c: Fix, n: Fix | undefined): boolean {
+  if (!p || !n) return false;
+  const leg = (u: Fix, v: Fix) => [v.x - u.x, v.y - u.y, Math.hypot(v.x - u.x, v.y - u.y), 2 * (u.accEff + v.accEff)] as const;
+  const [cx, cy, cl, ce] = leg(a, c);
+  const [px, py, pl, pe] = leg(p, a);
+  const [nx, ny, nl, ne] = leg(c, n);
+  if (cl < ce || pl < pe || nl < ne) return false;
+  const cos = Math.cos((P.SPARSE_STRAIGHT_DEG * Math.PI) / 180);
+  return (px * cx + py * cy) / (pl * cl) >= cos && (nx * cx + ny * cy) / (nl * cl) >= cos;
+}
+
+/** How strongly fix i looks like a spike between its neighbours: 1 or more is a spike. 0 when the data is dense or too far apart. */
+function sparseSpikeScore(fx: Fix[], i: number): number {
+  const a = fx[i - 1];
+  const b = fx[i];
+  const c = fx[i + 1];
+  if (c.t - a.t > P.SPARSE_MAX_SPAN_S * 1000) return 0;
+  // Dense data is the local fit's to judge.
+  if (b.t - a.t <= P.LOCAL_WIN_S * 1000 && c.t - b.t <= P.LOCAL_WIN_S * 1000) return 0;
+  const dt1 = (b.t - a.t) / 1000;
+  const dt2 = (c.t - b.t) / 1000;
+  const dab = Math.hypot(b.x - a.x, b.y - a.y);
+  const dbc = Math.hypot(c.x - b.x, c.y - b.y);
+  const dac = Math.hypot(c.x - a.x, c.y - a.y);
+  const spds = [a.spd, b.spd, c.spd].filter((v) => Number.isFinite(v));
+  if (spds.length >= 2) {
+    let s = 0;
+    const vAllow = P.SPARSE_SPEED_K * Math.max(...spds) + P.SPARSE_SPEED_SLACK;
+    if (Math.min(dab, dbc) >= P.SPARSE_OFF_LINE) {
+      const v1 = (dab - 2 * (a.accEff + b.accEff)) / dt1;
+      const v2 = (dbc - 2 * (b.accEff + c.accEff)) / dt2;
+      s = Math.min(v1, v2) / vAllow;
+    }
+    const vMean = spds.reduce((s, v) => s + v, 0) / spds.length;
+    // Riding a cable: one steady speed, straight. A skier's speed varies and a piste bends.
+    const steady = Math.min(...spds) >= P.SPARSE_STEADY_MIN && Math.max(...spds) <= P.SPARSE_STEADY_RATIO * Math.min(...spds);
+    if (steady && dac / (dt1 + dt2) >= P.SPARSE_STRAIGHT * vMean && straightAround(fx, i)) {
+      const u = dt1 / (dt1 + dt2);
+      const dev = Math.hypot(b.x - (a.x + u * (c.x - a.x)), b.y - (a.y + u * (c.y - a.y)));
+      // A piste bows between fixes far apart; a lift does not.
+      s = Math.max(s, dev / Math.max(P.SPARSE_OFF_LINE, P.SPARSE_OFF_SHARE * dac, P.SPARSE_ACC_K * b.accEff + Math.max(a.accEff, c.accEff)));
+    }
+    // No speed of its own (a Wi-Fi or cell position): out and straight back
+    // faster than the rider was going either side.
+    if (!Number.isFinite(b.spd)) {
+      const vTrip = (dab + dbc - 2 * (a.accEff + 2 * b.accEff + c.accEff)) / (dt1 + dt2);
+      if (vTrip > Math.max(...spds)) s = Math.max(s, outAndBack(a, b, c, dab, dbc, dac));
+    }
+    return s;
+  }
+  // No speeds at all: only while the rider stood still either side. Riding up
+  // to the top and skiing straight back down looks the same when moving.
+  const still = (u: Fix | undefined, v: Fix) => !u || Math.hypot(v.x - u.x, v.y - u.y) <= P.SPARSE_STILL_M + u.accEff + v.accEff;
+  if (!still(fx[i - 2], a) || !still(fx[i + 2], c)) return 0;
+  return outAndBack(a, b, c, dab, dbc, dac);
+}
+
+/** Out at least SPARSE_MIN_JUMP and straight back: 1 or more is a spike. */
+function outAndBack(a: Fix, b: Fix, c: Fix, dab: number, dbc: number, dac: number): number {
+  const jump = Math.max(P.SPARSE_MIN_JUMP, P.SPARSE_ACC_K * b.accEff + Math.max(a.accEff, c.accEff));
+  if (dab + dbc < P.SPARSE_RATIO * Math.max(dac, P.SPARSE_MIN_JUMP / 3)) return 0;
+  return Math.min(dab, dbc) / jump;
+}
+
+/**
+ * How strongly fixes i to i+m-1 look like one spike that held (1 or more
+ * is a spike). Every one of them sits well off the way straight from the
+ * fix before to the fix after, which the reported speeds allow, and
+ * (1) jumping there and back both need more than the allowed speed, or
+ * (2) one jump needs far more than the cable-steady speeds at its two ends
+ * (a chair does not speed up and slow down between fixes; a skier might,
+ * so this needs a steady pair), or (3) it is out and straight back, faster
+ * than the rider was going, or (4) the rider was on a cable: one steady
+ * speed, straight on through.
+ */
+function sparsePlateau(fx: Fix[], i: number, m: number): number {
+  const a = fx[i - 1];
+  const b0 = fx[i];
+  const b1 = fx[i + m - 1];
+  const c = fx[i + m];
+  if (c.t - a.t > ((m + 1) * P.SPARSE_MAX_SPAN_S * 1000) / 2) return 0;
+  if (b0.t - a.t <= P.LOCAL_WIN_S * 1000 && c.t - b1.t <= P.LOCAL_WIN_S * 1000) return 0;
+  let vMax = -Infinity;
+  let n = 0;
+  for (let j = i - 1; j <= i + m; j++) {
+    if (!Number.isFinite(fx[j].spd)) continue;
+    vMax = Math.max(vMax, fx[j].spd);
+    n++;
+  }
+  if (n < 2) return 0;
+  const dIn = Math.hypot(b0.x - a.x, b0.y - a.y);
+  const dOut = Math.hypot(c.x - b1.x, c.y - b1.y);
+  const dac = Math.hypot(c.x - a.x, c.y - a.y);
+  if (Math.min(dIn, dOut) < P.SPARSE_OFF_LINE) return 0;
+  const span = (c.t - a.t) / 1000;
+  let off = Infinity;
+  for (let j = i; j < i + m; j++) {
+    const f = fx[j];
+    const u = (f.t - a.t) / 1000 / span;
+    const dev = Math.hypot(f.x - (a.x + u * (c.x - a.x)), f.y - (a.y + u * (c.y - a.y)));
+    off = Math.min(off, dev / Math.max(P.SPARSE_OFF_LINE, P.SPARSE_OFF_SHARE * dac, P.SPARSE_ACC_K * f.accEff + Math.max(a.accEff, c.accEff)));
+  }
+  if (off < 1) return 0;
+  const dtIn = (b0.t - a.t) / 1000;
+  const dtOut = (c.t - b1.t) / 1000;
+  const vIn = (dIn - 2 * (a.accEff + b0.accEff)) / dtIn;
+  const vOut = (dOut - 2 * (b1.accEff + c.accEff)) / dtOut;
+  const vBy = (dac - 2 * (a.accEff + c.accEff)) / span;
+  const vAllow = P.SPARSE_SPEED_K * vMax + P.SPARSE_SPEED_SLACK;
+  let s = vBy < vAllow ? Math.min(vIn, vOut) / vAllow : 0;
+  const vSteady = P.SPARSE_STEADY_K * vMax + P.SPARSE_STEADY_SLACK;
+  const steady = (u: Fix, v: Fix) => Number.isFinite(u.spd) && Number.isFinite(v.spd) && Math.min(u.spd, v.spd) >= P.SPARSE_STEADY_MIN && Math.max(u.spd, v.spd) <= P.SPARSE_STEADY_RATIO * Math.min(u.spd, v.spd);
+  // The other reading of one bad jump: the fix at its far end is a lone
+  // spike. The held spike is taken only when it leaves the smoother track.
+  const vSkip = (u: Fix | undefined, v: Fix) => (u ? (Math.hypot(v.x - u.x, v.y - u.y) - 2 * (u.accEff + v.accEff)) / (Math.abs(v.t - u.t) / 1000) : Infinity);
+  // ...and the way straight past it is as fast as the reported speeds (a
+  // chair goes straight on; a rider turning back at the top does not).
+  let vSum = 0;
+  for (let j = i - 1; j <= i + m; j++) if (Number.isFinite(fx[j].spd)) vSum += fx[j].spd;
+  // A held spike jumps away and back. When the side without the bad jump
+  // runs on smoothly from steady motion, the spike is on the far side of it.
+  const smooth = (p: Fix | undefined, q: Fix, r: Fix) => {
+    if (!p || !steady(p, q)) return false;
+    const k = (r.t - q.t) / (q.t - p.t);
+    const dev = Math.hypot(r.x - (q.x + (q.x - p.x) * k), r.y - (q.y + (q.y - p.y) * k));
+    return dev < Math.max(P.SPARSE_OFF_LINE, P.SPARSE_ACC_K * r.accEff + q.accEff);
+  };
+  if (vBy < vSteady && dac / span >= (P.SPARSE_STRAIGHT * vSum) / n) {
+    if (steady(b1, c) && vOut >= vSteady && vBy < vSkip(fx[i + m + 1], b1) && !smooth(fx[i - 2], a, b0)) s = Math.max(s, vOut / vSteady);
+    if (steady(a, b0) && vIn >= vSteady && vBy < vSkip(fx[i - 2], b0) && !smooth(fx[i + m + 1], c, b1)) s = Math.max(s, vIn / vSteady);
+  }
+  // (4) On a cable: one steady speed throughout, and the way past it as
+  // fast and in line with the way in and out.
+  let vMin = Infinity;
+  for (let j = i - 1; j <= i + m; j++) if (Number.isFinite(fx[j].spd)) vMin = Math.min(vMin, fx[j].spd);
+  const cable = n === m + 2 && vMin >= P.SPARSE_STEADY_MIN && vMax <= P.SPARSE_STEADY_RATIO * vMin;
+  if (cable && dac / span >= (P.SPARSE_STRAIGHT * vSum) / n && straightThrough(fx[i - 2], a, c, fx[i + m + 1])) s = Math.max(s, off);
+  const jump = Math.max(P.SPARSE_MIN_JUMP, P.SPARSE_ACC_K * Math.max(b0.accEff, b1.accEff) + Math.max(a.accEff, c.accEff));
+  // (3) Out and back at well over the reported speeds (riding up and skiing straight back down is at them).
+  const vTrip = (dIn + dOut) / (dtIn + dtOut);
+  if (vTrip > P.SPARSE_SPEED_K * vMax + P.SPARSE_TRIP_SLACK && dIn + dOut >= P.SPARSE_RATIO * Math.max(dac, P.SPARSE_MIN_JUMP / 3)) s = Math.max(s, Math.min(dIn, dOut) / jump);
+  return s;
 }
 
 function localOutliers(fx: Fix[]): Uint8Array {

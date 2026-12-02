@@ -13,6 +13,27 @@ const byName = (n: string) => all.find((s) => s.name === n)!;
 const stats = (): CleanStats => ({ input: 0, invalid: 0, inaccurate: 0, duplicates: 0, spikes: 0, covered: 0 });
 const T0 = Date.UTC(2026, 11, 8, 16, 0, 0);
 
+/**
+ * Four laps, one fix per 30 s: 2 min in the line, up a straight lift at
+ * 5 m/s (8 fixes), straight back down beside it at about 9 m/s (4 fixes).
+ */
+function sparseLaps(withSpeed: boolean): ProcPoint[] {
+  const pts: ProcPoint[] = [];
+  let t = T0;
+  let y = 0;
+  const add = (v: number) => {
+    const [lat, lon] = toLatLon(0, y);
+    pts.push({ t, lat, lon, src: withSpeed ? 'phone' : 'owntracks', acc: 5, ...(withSpeed ? { spd: v } : {}) });
+  };
+  for (let lap = 0; lap < 4; lap++) {
+    for (let k = 0; k < 4; k++, t += 30_000) add(0);
+    for (let k = 0; k < 8; k++, t += 30_000, y += 150) add(5);
+    for (let k = 0; k < 4; k++, t += 30_000, y -= 270 + 30 * (k % 2)) add(9);
+    y = 0;
+  }
+  return pts;
+}
+
 function checkShape(r: ProcResult): void {
   for (const s of r.segments) {
     expect(['run', 'lift', 'idle']).toContain(s.type);
@@ -182,6 +203,125 @@ describe('merged track', () => {
     }
   });
 
+  it('drops spikes in sparse data that the chain test lets through (review nit)', () => {
+    // A spike moves the position, not the reported speed. With speeds, every
+    // spike in the middle of a lift ride (straight) or a stop (still) is
+    // caught; without (OwnTracks), the plain out-and-back ones while standing.
+    // At a boarding or unloading, or mid-run on a winding piste, a spike can
+    // look like the path itself; the day must still come out the same.
+    for (const [name, minJump, when] of [
+      ['coarse-pings', 100, ['lift', 'idle']],
+      ['battery-saver', 100, ['lift', 'idle']],
+      ['coarse-gondola', 100, ['lift', 'idle']],
+    ] as const) {
+      const sc = byName(name);
+      const rng = new Rng(17);
+      const truth = new Map(sc.track.map((s) => [s.t, s.type]));
+      const speed = new Map(sc.track.map((s) => [s.t, s.v]));
+      const sorted = [...sc.points].sort((a, b) => a.t - b.t);
+      const spiked = new Set<number>();
+      // In the middle of something: the two fixes either side are the same
+      // kind at a steady speed (riding along, or standing), and sparse (over 6 s
+      // from both neighbours).
+      const mid = (i: number) => {
+        const near = [-2, -1, 0, 1, 2].map((d) => sorted[i + d].t);
+        const vs = near.map((t) => speed.get(t)!);
+        const steady = Math.max(...vs) < 0.5 || Math.max(...vs) <= 1.25 * Math.min(...vs);
+        return near.every((t) => truth.get(t) === truth.get(sorted[i].t)) && steady && sorted[i].t - sorted[i - 1].t > 6000 && sorted[i + 1].t - sorted[i].t > 6000;
+      };
+      const pts = sorted.map((p, i) => {
+        if (i < 2 || i > sorted.length - 3 || i % 3 !== 2 || !(when as readonly string[]).includes(truth.get(p.t)!) || !mid(i)) return p;
+        spiked.add(p.t);
+        const d = rng.range(minJump, 500);
+        const ang = rng.range(0, 2 * Math.PI);
+        return { ...p, lat: p.lat + (d * Math.sin(ang)) / 111_195, lon: p.lon + (d * Math.cos(ang)) / 85_800, acc: Math.round(rng.range(10, 40)) };
+      });
+      expect(spiked.size, name).toBeGreaterThanOrEqual(2);
+      const r = processRiderDay(pts, sc.events, sc.features);
+      expect(r.merged.filter((m) => spiked.has(m.t)).map((m) => new Date(m.t).toISOString().slice(11, 19)), name).toEqual([]);
+      expect(r.merged.length, name).toBeGreaterThanOrEqual(0.97 * (new Set(sorted.map((p) => p.t)).size - spiked.size));
+      const clean = processRiderDay(sc.points, sc.events, sc.features);
+      expect(r.segments.map((s) => `${s.type} ${s.name}`), name).toEqual(clean.segments.map((s) => `${s.type} ${s.name}`));
+    }
+    // No reported speeds (OwnTracks): standing 20 min, a fix every 40 s, every third one thrown 150-500 m.
+    const rng = new Rng(5);
+    const pts: ProcPoint[] = [];
+    const spiked = new Set<number>();
+    for (let i = 0; i < 30; i++) {
+      const throwIt = i % 3 === 2 && i < 28;
+      const d = throwIt ? rng.range(150, 500) : 4 * rng.normal();
+      const ang = rng.range(0, 2 * Math.PI);
+      const [lat, lon] = toLatLon(d * Math.cos(ang), d * Math.sin(ang));
+      if (throwIt) spiked.add(T0 + i * 40_000);
+      pts.push({ t: T0 + i * 40_000, lat, lon, src: 'owntracks', acc: throwIt ? Math.round(rng.range(10, 40)) : 8 });
+    }
+    const r = processRiderDay(pts, [], null);
+    expect(r.merged.filter((m) => spiked.has(m.t))).toEqual([]);
+    expect(r.merged).toHaveLength(30 - spiked.size);
+  });
+
+  it('drops sparse spikes that hold for two or three fixes (review nit)', () => {
+    // A phone stuck on a wrong Wi-Fi position for a minute: two or three
+    // fixes in a row moved by the same 150-500 m, speeds untouched, while
+    // riding a lift or standing in its line. One fix per 30 s.
+    const rng = new Rng(23);
+    const clean = sparseLaps(true);
+    const pts = clean.map((p) => ({ ...p }));
+    const spiked = new Set<number>();
+    for (let lap = 0; lap < 4; lap++) {
+      for (const [from, m] of [
+        [lap * 16 + 1, 2],
+        [lap * 16 + 6 + (lap % 3), 2 + (lap % 2)],
+      ]) {
+        const d = rng.range(150, 500);
+        const ang = rng.range(0, 2 * Math.PI);
+        const acc = Math.round(rng.range(10, 40));
+        for (let j = from; j < from + m; j++) {
+          spiked.add(pts[j].t);
+          pts[j] = { ...pts[j], lat: pts[j].lat + (d * Math.sin(ang)) / 111_195, lon: pts[j].lon + (d * Math.cos(ang)) / 85_800, acc };
+        }
+      }
+    }
+    const r = processRiderDay(pts, [], null);
+    const left = r.merged.filter((f) => spiked.has(f.t)).length;
+    expect(left).toBeLessThanOrEqual(0.25 * spiked.size);
+    expect(r.merged.length - left).toBe(clean.length - spiked.size);
+    const ref = processRiderDay(clean, [], null);
+    expect(r.segments.map((s) => s.type)).toEqual(ref.segments.map((s) => s.type));
+    // Coarse live pings on the synthetic resort: the day comes out the same.
+    for (const name of ['coarse-gondola', 'coarse-pings']) {
+      const sc = byName(name);
+      const truth = new Map(sc.track.map((s) => [s.t, s.type]));
+      const sorted = [...sc.points].sort((a, b) => a.t - b.t);
+      const held = sorted.map((p) => ({ ...p }));
+      let n = 0;
+      for (let i = 3; i + 6 < sorted.length; i++) {
+        const span = sorted.slice(i - 2, i + 5);
+        if (!span.every((p) => truth.get(p.t) === 'lift') || !rng.chance(0.5)) continue;
+        const d = rng.range(150, 500);
+        const ang = rng.range(0, 2 * Math.PI);
+        for (let j = i; j < i + 2; j++) held[j] = { ...held[j], lat: held[j].lat + (d * Math.sin(ang)) / 111_195, lon: held[j].lon + (d * Math.cos(ang)) / 85_800, acc: 25 };
+        n += 2;
+        i += 6;
+      }
+      expect(n, name).toBeGreaterThanOrEqual(2);
+      const a = processRiderDay(held, sc.events, sc.features);
+      const b = processRiderDay(sc.points, sc.events, sc.features);
+      expect(a.segments.map((s) => `${s.type} ${s.name}`), name).toEqual(b.segments.map((s) => `${s.type} ${s.name}`));
+    }
+  });
+
+  it('keeps every fix of sparse laps that turn back at the top', () => {
+    // Up a straight lift at 5 m/s and straight back down beside it at 9 m/s,
+    // one fix per 30 s with speeds (battery saver), or none (OwnTracks): out
+    // and back at the top, but at the speeds the phone reported, or moving.
+    for (const withSpeed of [true, false]) {
+      const pts = sparseLaps(withSpeed);
+      const r = processRiderDay(pts, [], null);
+      expect(r.merged, withSpeed ? 'with speeds' : 'without').toHaveLength(pts.length);
+    }
+  });
+
   it('keeps no fix far from where the rider really was', () => {
     for (const name of ['bad-fixes', 'chairlift', 'coarse-pings', 'garmin-overlay']) {
       const sc = byName(name);
@@ -316,6 +456,24 @@ describe('stats', () => {
     const top = topSpeed(despike(fixes, s), 0, fixes.length - 1);
     expect(top).toBeGreaterThan(13);
     expect(top).toBeLessThan(16);
+  });
+
+  it('takes no top speed from a jump the reported speeds rule out (review nit)', () => {
+    // One fix per 30 s down a run at 11-14 m/s; one fix, with a speed of 0,
+    // is 700 m off: reaching it and coming back looks like 25 m/s.
+    const s = stats();
+    const pts: ProcPoint[] = [];
+    for (let i = 0; i < 12; i++) {
+      const v = 12.5 + 1.5 * Math.sin(i);
+      const off = i === 6 ? 700 : 0;
+      const [lat, lon] = toLatLon(off, 360 * i);
+      pts.push({ t: T0 + i * 30_000, lat, lon, src: 'phone', acc: i === 6 ? 32 : 5, spd: i === 6 ? 0 : v });
+    }
+    const { fixes } = sanitize(pts, s);
+    const kept = despike(fixes, s);
+    const top = topSpeed(kept, 0, kept.length - 1);
+    expect(top).toBeGreaterThan(11);
+    expect(top).toBeLessThanOrEqual(14.5);
   });
 
   it('converts pressure to altitude', () => {
