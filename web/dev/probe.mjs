@@ -18,7 +18,7 @@ try {
   page.on('console', (m) => { if (!m.text().includes('GPU stall')) console.log('console:', m.type(), m.text()); });
   page.on('requestfailed', (r) => console.log('failed', r.url()));
   await page.goto(`http://localhost:${PORT}/`);
-  await page.waitForSelector('.rdot');
+  await page.waitForSelector(process.env.PROBE_WAIT || '.rdot');
   await page.waitForFunction(() => window.corduroyMap.getZoom() > 10, null, { polling: 500, timeout: 60000 });
   console.log('fitted');
   await page.waitForTimeout(2500);

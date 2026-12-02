@@ -68,6 +68,17 @@ function boundsOf(fc: FC): maplibregl.LngLatBounds | null {
   return any ? b : null;
 }
 
+type PackageFile = ResortPackage['files']['boundary'];
+
+/** Tile size and zoom range from the manifest; real packages use 512 px tiles. */
+function tileOpts(file: PackageFile) {
+  return {
+    tileSize: file.tile_size ?? 512,
+    ...(file.minzoom != null ? { minzoom: file.minzoom } : {}),
+    ...(file.maxzoom != null ? { maxzoom: file.maxzoom } : {}),
+  };
+}
+
 export async function showResort(pkg: ResortPackage) {
   await whenLoaded();
   const [boundary, runs, lifts] = await Promise.all([
@@ -89,17 +100,19 @@ export async function showResort(pkg: ResortPackage) {
   (map.getSource('stations') as GeoJSONSource).setData({ type: 'FeatureCollection', features: stations });
 
   if (pkg.files.imagery) {
-    map.addSource('imagery', { type: 'raster', url: 'pmtiles://' + absUrl(pkg.files.imagery.url), tileSize: 256 });
+    const im = pkg.files.imagery;
+    map.addSource('imagery', { type: 'raster', url: 'pmtiles://' + absUrl(im.url), ...tileOpts(im) });
     map.addLayer({ id: 'imagery', type: 'raster', source: 'imagery', paint: { 'raster-saturation': -0.15, 'raster-contrast': 0.05, 'raster-fade-duration': 150 } }, 'boundary-fill');
     map.setPaintProperty('boundary-fill', 'fill-opacity', 0);
     map.setPaintProperty('bg', 'background-color', '#d9dcd6');
   }
   if (pkg.files.terrain) {
-    const url = 'pmtiles://' + absUrl(pkg.files.terrain.url);
+    const dem = pkg.files.terrain;
+    const url = 'pmtiles://' + absUrl(dem.url);
     // One elevation source feeds the hillshade and, once its tiles are in,
     // the 3D terrain. Turning 3D on before the heights arrive leaves the
     // camera at sea level, under the mountain.
-    map.addSource('terrain', { type: 'raster-dem', url, encoding: 'mapbox', tileSize: 256 });
+    map.addSource('terrain', { type: 'raster-dem', url, encoding: dem.encoding ?? 'mapbox', ...tileOpts(dem) });
     map.addLayer({
       id: 'hillshade', type: 'hillshade', source: 'terrain',
       paint: {

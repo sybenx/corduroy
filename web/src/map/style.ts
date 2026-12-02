@@ -23,11 +23,24 @@ export const DIFFICULTY_COLOR: Record<string, string> = {
 };
 const UNKNOWN = '#8a929e';
 
+// Packages carry `piste:difficulty` and a plain `difficulty` copy.
+const DIFF = ['coalesce', ['get', 'piste:difficulty'], ['get', 'difficulty'], ''];
+
 export const diffColor: ExpressionSpecification = [
-  'match', ['get', 'difficulty'],
+  'match', DIFF,
   ...Object.entries(DIFFICULTY_COLOR).flat(),
   UNKNOWN,
 ] as unknown as ExpressionSpecification;
+
+type Filter = ExpressionSpecification;
+const f = (e: unknown) => e as Filter;
+// Runs come as lines (most) or areas (bowls, open slopes).
+const IS_LINE = f(['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false]);
+const IS_AREA = f(['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true, false]);
+// Downhill when untagged; nordic, sled and the like get a quieter look.
+const DOWNHILL = f(['any', ['!', ['has', 'piste:type']], ['==', ['get', 'piste:type'], 'downhill']]);
+const FREERIDE = f(['==', DIFF, 'freeride']);
+const LABEL_COLOR = f(['match', DIFF, ['novice', 'easy'], '#147a3f', 'intermediate', '#1a4fb0', ['freeride'], '#a35800', ['advanced', 'expert'], '#1b1f26', '#4a515c']);
 
 export function baseStyle(glyphs: string): StyleSpecification {
   return {
@@ -53,22 +66,40 @@ export function baseStyle(glyphs: string): StyleSpecification {
         layout: { 'line-join': 'round' },
         paint: { 'line-color': C.boundary, 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 15, 2], 'line-dasharray': [3, 2], 'line-opacity': 0.8 },
       },
+      // Run areas: a light wash in the run's color.
+      {
+        id: 'runs-area', type: 'fill', source: 'runs',
+        filter: f(['all', IS_AREA, DOWNHILL]),
+        paint: { 'fill-color': diffColor, 'fill-opacity': 0.1 },
+      },
+      {
+        id: 'runs-area-line', type: 'line', source: 'runs',
+        filter: f(['all', IS_AREA, DOWNHILL]),
+        paint: { 'line-color': diffColor, 'line-opacity': 0.45, 'line-width': 1 },
+      },
+      // Nordic trails, sled runs and other non-downhill pistes.
+      {
+        id: 'runs-other', type: 'line', source: 'runs',
+        filter: f(['all', IS_LINE, ['!', DOWNHILL]]),
+        paint: { 'line-color': '#7d8796', 'line-opacity': 0.7, 'line-dasharray': [1.5, 1.5], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 1.6] },
+      },
       // Runs: white casing, then the colored line.
       {
         id: 'runs-casing', type: 'line', source: 'runs',
+        filter: f(['all', IS_LINE, DOWNHILL]),
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.5, 14, 5, 17, 10] },
       },
       {
         id: 'runs', type: 'line', source: 'runs',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        filter: ['!=', ['get', 'difficulty'], 'freeride'],
+        filter: f(['all', IS_LINE, DOWNHILL, ['!', FREERIDE]]),
         paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 14, 2.4, 17, 5] },
       },
       {
         id: 'runs-freeride', type: 'line', source: 'runs',
         layout: { 'line-join': 'round' },
-        filter: ['==', ['get', 'difficulty'], 'freeride'],
+        filter: f(['all', IS_LINE, DOWNHILL, FREERIDE]),
         paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-dasharray': [2, 1.2], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 14, 2.4, 17, 5] },
       },
       // Lifts: a thin dark cable with tick marks, stations as dots.
@@ -105,6 +136,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
       {
         id: 'runs-label', type: 'symbol', source: 'runs',
         minzoom: 11.5,
+        filter: IS_LINE,
         layout: {
           'symbol-placement': 'line',
           'symbol-spacing': 260,
@@ -117,10 +149,24 @@ export function baseStyle(glyphs: string): StyleSpecification {
           'text-offset': [0, -0.85],
         },
         paint: {
-          'text-color': ['match', ['get', 'difficulty'], ['novice', 'easy'], '#147a3f', 'intermediate', '#1a4fb0', ['freeride'], '#a35800', '#1b1f26'],
+          'text-color': LABEL_COLOR,
           'text-halo-color': C.halo,
           'text-halo-width': 1.6,
         },
+      },
+      {
+        id: 'runs-area-label', type: 'symbol', source: 'runs',
+        minzoom: 13,
+        filter: f(['all', IS_AREA, DOWNHILL]),
+        layout: {
+          'symbol-placement': 'point',
+          'text-field': ['get', 'name'],
+          'text-font': ['inter-500'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 13.5],
+          'text-max-width': 8,
+          'text-padding': 4,
+        },
+        paint: { 'text-color': LABEL_COLOR, 'text-halo-color': C.halo, 'text-halo-width': 1.6 },
       },
       {
         id: 'lifts-label', type: 'symbol', source: 'lifts',

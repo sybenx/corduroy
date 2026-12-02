@@ -34,6 +34,8 @@ break, one whose phone went quiet 26 minutes ago. Options:
 | --- | --- |
 | `PORT=9000` | Different port. |
 | `MOCK_SCENARIO=boundary-only` | Package with an empty runs and lifts list, like a quick test area. |
+| `MOCK_SCENARIO=3d` | Adds made-up terrain and imagery PMTiles, built in memory at start (a few seconds). |
+| `MOCK_PROXY=http://xumbrel:7490` | Serve `dist/` but pass `/api` and `/packages` to a real server. |
 | `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
 
 Point the dev server at a real server instead: `CORDUROY_API=https://host npm run dev`.
@@ -46,8 +48,13 @@ npm run build && npm run shots
 
 Starts the mock, drives headless Chromium (Playwright, no visible window) at
 phone (390x844) and desktop (1440x900) width, and writes
-`docs/screenshots/*.png`. It closes the browser and the mock on exit, also on
-failure.
+`docs/screenshots/*.png`. It also checks the token handover, the day top-up
+after `day_updated`, that dots move with live pings, and that the map shows
+Reconnecting when the server goes away and recovers when it returns (PASS/FAIL
+lines). It closes the browser and the mock on exit, also on failure.
+
+`node dev/probe.mjs <scenario> <width> <height> [rider | js:<code>]` opens one
+headless page, runs one step and prints the camera state; handy for map bugs.
 
 ## How the page gets the token
 
@@ -73,6 +80,15 @@ token.
 
 The Android WebView needs `settings.domStorageEnabled = true` so the token
 survives restarts; without it the page keeps it for that visit only.
+
+## Resort packages
+
+Read from `/api/resorts/{id}/package` (contract 0.2.2). Runs may be lines or
+areas; color comes from `piste:difficulty` (falling back to `difficulty`), and
+pistes whose `piste:type` is not `downhill` get a quiet dashed line. Terrain
+and imagery use the manifest's `tile_size` (512 when absent), `minzoom`,
+`maxzoom` and `encoding`. 3D switches on only after the first heights have
+loaded, then the map tilts in.
 
 ## Optional URL parameters
 

@@ -1,5 +1,5 @@
 // Tiny stand-in for the Corduroy server, for developing the web map without it.
-// Contract-shaped responses (schema/openapi.yaml v0.2.1) for a made-up resort,
+// Contract-shaped responses (schema/openapi.yaml v0.2.2) for a made-up resort,
 // plus a live stream with a few simulated riders. No dependencies.
 //
 //   node dev/mock-server.mjs            # http://localhost:8787, serves ../dist too
@@ -7,7 +7,8 @@
 //   MOCK_SCENARIO=boundary-only         # package with no runs or lifts
 //   MOCK_SCENARIO=3d                    # adds made-up terrain and imagery
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
-import { createServer } from 'node:http';
+//   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
+import { createServer, request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, extname, normalize } from 'node:path';
@@ -77,9 +78,20 @@ const BOUNDARY = [[
 const fc = (features) => ({ type: 'FeatureCollection', features });
 const boundaryGeo = fc([{ type: 'Feature', properties: { name: 'Juniper Ridge' }, geometry: { type: 'Polygon', coordinates: BOUNDARY } }]);
 let osm = 100000;
-const runsGeo = fc(SCENARIO === 'boundary-only' ? [] : Object.values(RUNS).map((r) => ({
-  type: 'Feature', properties: { osm_id: `way/${osm++}`, name: r.name, difficulty: r.difficulty }, geometry: { type: 'LineString', coordinates: r.coords },
-})));
+// Shaped like the pipeline's runs.geojson (contract 0.2.2): lines and areas,
+// `piste:difficulty` plus a `difficulty` copy, `piste:type`.
+const runFeature = (name, difficulty, geometry, type = 'downhill', rel = false) => ({
+  type: 'Feature',
+  properties: { osm_id: `${rel ? 'relation' : 'way'}/${osm++}`, name, 'piste:type': type, 'piste:difficulty': difficulty, difficulty },
+  geometry,
+});
+const runsGeo = fc(SCENARIO === 'boundary-only' ? [] : [
+  ...Object.values(RUNS).map((r) => runFeature(r.name, r.difficulty, { type: 'LineString', coordinates: r.coords })),
+  runFeature('Eagle Bowl', 'expert', { type: 'Polygon', coordinates: [[
+    [-113.0905, 47.2128], [-113.0868, 47.2126], [-113.0846, 47.2072], [-113.0866, 47.2018], [-113.0905, 47.2022], [-113.0922, 47.2075], [-113.0905, 47.2128],
+  ]] }, 'downhill', true),
+  runFeature('Valley Loop', 'easy', { type: 'LineString', coordinates: curve([-113.1240, 47.1880], [-113.1250, 47.2040], 0.0018, 3) }, 'nordic'),
+]);
 const liftsGeo = fc(SCENARIO === 'boundary-only' ? [] : Object.values(LIFTS).map((l) => ({
   type: 'Feature', properties: { osm_id: `way/${osm++}`, name: l.name, aerialway: l.aerialway }, geometry: { type: 'LineString', coordinates: l.coords },
 })));
@@ -273,11 +285,23 @@ function send(res, type, data) {
   res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 }
 
+const PROXY = process.env.MOCK_PROXY ? new URL(process.env.MOCK_PROXY) : null;
+function proxy(req, res) {
+  const up = httpRequest({ host: PROXY.hostname, port: PROXY.port || 80, path: req.url, method: req.method, headers: { ...req.headers, host: PROXY.host } }, (r) => {
+    res.writeHead(r.statusCode, r.headers);
+    r.pipe(res);
+  });
+  up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+  res.on('close', () => up.destroy());
+  req.pipe(up);
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
+  if (PROXY && (p.startsWith('/api/') || p.startsWith('/packages/'))) return proxy(req, res);
   try {
-    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.2.1' });
+    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.2.2' });
     if (p === '/api/group') return json(res, 200, group);
     if (p === '/api/trips') return json(res, 200, { trips: [trip()] });
     if (p === '/api/me') {
@@ -287,11 +311,14 @@ const server = createServer(async (req, res) => {
     if (p === `/api/resorts/${RESORT_ID}/package`) {
       const files = {};
       for (const [k, body] of Object.entries(pkgFiles)) {
-        files[k] = { url: `/packages/${RESORT_ID}/${k}.geojson`, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') };
+        files[k] = { url: `/packages/${RESORT_ID}/${k}.geojson?v=dev-1`, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') };
       }
       if (tiles) {
         for (const k of ['terrain', 'imagery']) {
-          files[k] = { url: `/packages/${RESORT_ID}/${k}.pmtiles`, bytes: tiles[k].length, sha256: createHash('sha256').update(tiles[k]).digest('hex') };
+          files[k] = {
+            url: `/packages/${RESORT_ID}/${k}.pmtiles?v=dev-1`, bytes: tiles[k].length, sha256: createHash('sha256').update(tiles[k]).digest('hex'),
+            tile_size: 256, minzoom: 10, maxzoom: k === 'terrain' ? 13 : 14, ...(k === 'terrain' ? { encoding: 'mapbox' } : {}),
+          };
         }
       }
       return json(res, 200, {
