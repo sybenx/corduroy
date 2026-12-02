@@ -775,6 +775,21 @@ class TrackerMachineTest {
         assertEquals(TrackerState.RIDING, m.session.state)
     }
 
+    /** Review fix (GO round): a phone without a barometer indoors stops checking every 30 s after a while. */
+    @Test fun fixlessChecksWithoutABarometerBackOffAfterAWhile() {
+        started()
+        feed(121) { null }
+        val gaps = mutableListOf<Long>()
+        repeat(13) {
+            wake()
+            assertTrue(m.session.checking)
+            clock.advance(tunables.gpsWindowS * 1000)
+            m.tick()
+            gaps += m.session.checkGapS
+        }
+        assertEquals(List(Rules.FIXLESS_MIN_CHECKS) { 30L } + listOf(60L, 120L, 240L), gaps)
+    }
+
     // ---------------------------------------------------------------- nits
 
     @Test fun liveIsSkippedWhenBatteryIsUnknown() {

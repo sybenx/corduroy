@@ -80,6 +80,8 @@ data class Session(
     val lastCheckEndAt: Long = 0,
     /** The pause came from missing fixes (no good fix for the whole window): checks stay frequent. */
     val pausedNoFix: Boolean = false,
+    /** Checks in a row that found no good fix at all. */
+    val fixlessChecks: Int = 0,
     /** Barometer reading at the last check (or the pause), hPa. */
     val checkPressure: Double? = null,
     val fault: TrackerFault? = null,
@@ -500,7 +502,10 @@ class TrackerMachine(
             s.checkByMotion -> t.pausedCheckMinS to "moved a little, looking again soon"
             s.checkSawGood -> doubled to "still in the same spot"
             climbing -> t.pausedCheckMinS to "no fix, but the barometer moved"
-            s.pausedNoFix && (pNow == null || pPrev == null) -> t.pausedCheckMinS to "no fix yet"
+            // No barometer to tell a gondola from a lodge: stay frequent for a while, then back off
+            // so a phone sitting indoors doesn't keep GPS on half the lunch.
+            s.pausedNoFix && (pNow == null || pPrev == null) && s.fixlessChecks + 1 <= Rules.FIXLESS_MIN_CHECKS ->
+                t.pausedCheckMinS to "no fix yet"
             else -> doubled to "no fix, barometer steady"
         }
         session = s.copy(
@@ -512,6 +517,7 @@ class TrackerMachine(
             nextCheckAt = now + gap * 1000,
             lastCheckEndAt = now,
             pausedNoFix = s.pausedNoFix && !s.checkSawGood,
+            fixlessChecks = if (s.checkSawGood) 0 else s.fixlessChecks + 1,
             checkPressure = pNow ?: pPrev,
         )
         ports.log("Paused check done: $why; next in $gap s")
@@ -560,6 +566,7 @@ class TrackerMachine(
             checkSawGood = false,
             beyond = 0,
             pausedNoFix = noFix,
+            fixlessChecks = 0,
             checkGapS = t.pausedCheckMinS,
             nextCheckAt = now + t.pausedCheckMinS * 1000,
             lastCheckEndAt = 0,

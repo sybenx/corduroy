@@ -141,6 +141,7 @@ object Json {
         put("checkGapS", s.checkGapS)
         put("lastCheckEndAt", s.lastCheckEndAt)
         put("pausedNoFix", s.pausedNoFix)
+        put("fixlessChecks", s.fixlessChecks)
         s.checkPressure?.let { put("checkPressure", it) }
         s.fault?.let { put("fault", it.wire) }
     }.toString()
@@ -175,6 +176,7 @@ object Json {
             checkGapS = o.optLong("checkGapS"),
             lastCheckEndAt = o.optLong("lastCheckEndAt"),
             pausedNoFix = o.optBoolean("pausedNoFix"),
+            fixlessChecks = o.optInt("fixlessChecks"),
             checkPressure = if (o.has("checkPressure")) o.getDouble("checkPressure") else null,
             fault = TrackerFault.fromWire(o.optString("fault", "")),
         )

@@ -93,6 +93,9 @@ object Rules {
     /** Movement by distance needs this many good fixes in a row beyond the radius (review fix: indoor wander). */
     const val MOVE_CONFIRM_FIXES = 3
 
+    /** Without a barometer, a fixless pause checks at the minimum gap at most this many times, then backs off. */
+    const val FIXLESS_MIN_CHECKS = 10
+
     /** A barometer change this big between paused checks counts as a motion signal (lifts and gondolas climb). */
     const val PRESSURE_MOTION_HPA = 0.4
 
