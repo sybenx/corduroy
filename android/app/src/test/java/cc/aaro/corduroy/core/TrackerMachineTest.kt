@@ -741,4 +741,15 @@ class TrackerMachineTest {
         clock.advance(1000); m2.onFix(fix())
         assertTrue(ports2.recorded.isEmpty())
     }
+
+    // ---------------------------------------------------------------- nits
+
+    @Test fun liveIsSkippedWhenBatteryIsUnknown() {
+        battery.percent = null
+        started()
+        assertTrue("no made-up battery level", ports.lives.isEmpty())
+        battery.percent = 50
+        clock.advance(1000); m.onFix(fix(lat = CLAT + 0.0001))
+        assertEquals(50, ports.lives.single().batt)
+    }
 }
