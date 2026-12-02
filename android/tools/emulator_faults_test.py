@@ -21,7 +21,7 @@ import urllib.request
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from emulator_route_test import (  # noqa: E402
     LAT0, LON0, PKG, SERVER_FROM_MAC, adb, app_log, emu, events, find, geo, prepare, server_state, step, tap,
-    wait_for,
+    ui_nodes, wait_for,
 )
 
 
@@ -244,22 +244,49 @@ def drill_dayover():
 
 
 def drill_photo():
-    """A photo taken while tracking reaches the server: preview first, then the original on wifi."""
+    """Contract 0.3.4: a photo from this phone's camera goes up (preview, then original on wifi);
+    a picture another app saved (here: pushed by adb, owned by the shell) is skipped."""
     step("photo drill")
     reset_server()
     for perm in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "ACCESS_MEDIA_LOCATION"):
         adb("shell", "pm", "grant", PKG, f"android.permission.{perm}", check=False)
     start_tracking()
+    n = log_len()
+    # Saved by another app: must be skipped.
     src = sys.argv[0].rsplit("/", 1)[0] + "/test-photo.jpg"
     name = f"IMG_{int(time.time())}.jpg"
     adb("push", src, f"/sdcard/DCIM/Camera/{name}")
     adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
         "-d", f"file:///sdcard/DCIM/Camera/{name}", check=False)
+    wait_for("the pushed picture is skipped", lambda: log_has("not taken with this phone's camera", n), 60)
+    step("  a picture saved by another app is skipped")
+    # Taken with the phone's own camera app (the emulator's camera saves it as its owner).
+    adb("shell", "am", "start", "-a", "android.media.action.STILL_IMAGE_CAMERA")
+    time.sleep(5)
+    shot = False
+    for _ in range(6):
+        nodes = ui_nodes()
+        by_text = {n.get("text"): n for n in nodes if n.get("text")}
+        shutter = next((n for n in nodes if n.get("content-desc") == "Shutter"), None)
+        if "NEXT" in by_text:  # the camera's first-run screen
+            tap(by_text["NEXT"])
+        elif "Only this time" in by_text:  # its own location prompt
+            tap(by_text["Only this time"])
+        elif shutter is not None:
+            tap(shutter)
+            shot = True
+            break
+        time.sleep(2)
+    assert shot, "could not find the camera's shutter"
+    time.sleep(4)
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+
     def media():
         m = server_state().get("media", [])
         return m and m[-1]["preview"]["complete"] and m[-1].get("original", {}).get("complete")
-    wait_for("photo preview and original on the server", media, 180)
-    step("  preview and original uploaded")
+    wait_for("camera photo preview and original on the server", media, 180)
+    assert len(server_state().get("media", [])) == 1, "only the camera photo should be on the server"
+    step("  the camera photo uploaded: preview, then original")
     stop_tracking()
 
 
@@ -286,7 +313,32 @@ def drill_jump():
     stop_tracking()
 
 
+def drill_setaside():
+    """A batch the server refuses for good is kept, shown on the main screen, and doesn't block the next."""
+    step("set-aside batch drill")
+    reset_server()
+    start_tracking()
+    for i in range(12):
+        geo(LAT0 + 0.0002 * i, LON0)
+        time.sleep(1)
+    urllib.request.urlopen(urllib.request.Request(
+        SERVER_FROM_MAC + "/debug/fail?path=/api/points/batch&count=1&status=422", method="POST"), timeout=5)
+    stop_tracking()
+    open_app()
+    find(contains="couldn't upload", timeout=60)
+    step("  refused batch kept and shown")
+    reset_server()  # stop_tracking waits for a fresh stopped event
+    start_tracking()
+    for i in range(8):
+        geo(LAT0 + 0.0002 * i, LON0 + 0.001)
+        time.sleep(1)
+    stop_tracking()
+    wait_for("the next batch still uploads", lambda: server_state()["counts"]["batches"] >= 1, 90)
+    step("  later batches still upload")
+
+
 DRILLS = {
+    "setaside": drill_setaside,
     "photo": drill_photo,
     "jump": drill_jump,
     "dayover": drill_dayover,
