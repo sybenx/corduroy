@@ -87,7 +87,12 @@ function applyDay(d: Day, full: boolean) {
     state.media.clear();
     state.stats.clear();
   }
-  for (const tr of d.tracks) mergeTrack(tr.rider_id, tr);
+  for (const tr of d.tracks) {
+    // `full` (contract 0.2.6): the rider's track changed other than by new
+    // points (a Garmin import replaced phone fixes); replace, don't merge.
+    if (tr.full) { state.tracks.delete(tr.rider_id); state.tracksRev++; }
+    mergeTrack(tr.rider_id, tr);
+  }
   for (const s of d.stats) state.stats.set(s.rider_id, s);
   // Segments come in full for every rider with new data.
   const segs = new Map<string, typeof d.segments>();
