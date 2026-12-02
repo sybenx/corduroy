@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A short ski day at "Test Peak", a made-up resort in the North Pacific (30.0 N, 140.0 W): nobody
+  lives anywhere near here. The resort is a 2 km square around the first point with a 500 m buffer
+  (see Tools/mock_server.py). Times set the pace; a point repeated with a later time means standing
+  still. Works with Xcode (Debug > Simulate Location) and with Tools/sim_route_test.py, which plays
+  it through `xcrun simctl location`.
+
+  0:00  at the lodge, START
+  0:20  ride 300 m north at 5 m/s
+  1:20  stand still 45 s           -> Paused (pause_after_still_s 20 on the mock server)
+  2:05  ride 250 m east at 5 m/s   -> Riding again, no tap
+  2:55  head east out of the resort at 10 m/s, crossing boundary plus buffer at 5:00
+  6:30  keep going outside         -> Stopped (outside_stop_s 30)
+-->
+<gpx version="1.1" creator="Corduroy test route" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="30.000000" lon="-140.000000"><time>2026-12-07T16:00:00Z</time><name>Lodge</name></wpt>
+  <wpt lat="30.000000" lon="-140.000000"><time>2026-12-07T16:00:20Z</time><name>Lodge, START done</name></wpt>
+  <wpt lat="30.002698" lon="-140.000000"><time>2026-12-07T16:01:20Z</time><name>Top of the lift</name></wpt>
+  <wpt lat="30.002698" lon="-140.000000"><time>2026-12-07T16:02:05Z</time><name>Standing still</name></wpt>
+  <wpt lat="30.002698" lon="-139.997404"><time>2026-12-07T16:02:55Z</time><name>Moving again</name></wpt>
+  <wpt lat="30.002698" lon="-139.984423"><time>2026-12-07T16:05:00Z</time><name>Edge plus buffer</name></wpt>
+  <wpt lat="30.002698" lon="-139.975077"><time>2026-12-07T16:06:30Z</time><name>Parking lot, outside</name></wpt>
+  <wpt lat="30.002698" lon="-139.975077"><time>2026-12-07T16:07:00Z</time><name>Still outside</name></wpt>
+</gpx>

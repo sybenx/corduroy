@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Corduroy records your runs and shows your group where you are on the mountain.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Choose Always so Corduroy keeps recording all day with your phone in your pocket, and picks up again by itself if your phone closes it.</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>Tracking</key>
+		<string>Precise location draws your runs on the map.</string>
+	</dict>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Photos and videos you take while tracking show up on the group map by themselves.</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
+	<key>NSMotionUsageDescription</key>
+	<string>Corduroy pauses when you stop, picks up again when you move, and measures how far you dropped.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>UIRequiredDeviceCapabilities</key>
+	<array>
+		<string>location-services</string>
+	</array>
+</dict>
+</plist>
