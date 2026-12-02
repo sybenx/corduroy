@@ -46,6 +46,8 @@ export interface State {
   online: boolean;
   /** server clock minus local clock, ms */
   clockSkew: number;
+  /** no ping for this long means stale (tunables.stale_after_s) */
+  staleAfterMs: number;
   /** null: live (the right-hand end of today). Otherwise the replay time. */
   viewTime: number | null;
   selected: string | null;
@@ -87,6 +89,7 @@ export const state: State = {
   stream: 'connecting',
   online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
   clockSkew: 0,
+  staleAfterMs: 180_000,
   viewTime: null,
   selected: null,
   following: false,

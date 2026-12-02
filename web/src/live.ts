@@ -99,8 +99,10 @@ function applyDay(d: Day, full: boolean) {
   for (const s of d.segments) (segs.get(s.rider_id) ?? segs.set(s.rider_id, []).get(s.rider_id)!).push(s);
   for (const [id, list] of segs) state.segments.set(id, list.sort((a, b) => a.start - b.start));
   for (const e of d.events) {
+    // Top-ups carry new and changed events: replace by id.
     const list = state.events.get(e.rider_id) ?? [];
-    if (!list.some((x) => x.id === e.id)) list.push(e);
+    const i = list.findIndex((x) => x.id === e.id);
+    if (i >= 0) list[i] = e; else list.push(e);
     list.sort((a, b) => a.t - b.t);
     state.events.set(e.rider_id, list);
   }
@@ -240,7 +242,9 @@ function onEvent(e: StreamEvent) {
       const ev = e.event;
       if (!ev || !state.trip || !state.date || localDate(ev.t, state.trip.resort.timezone) !== state.date) break;
       const list = state.events.get(ev.rider_id) ?? [];
-      if (!list.some((x) => x.id === ev.id)) { list.push(ev); list.sort((a, b) => a.t - b.t); }
+      const i = list.findIndex((x) => x.id === ev.id);
+      if (i >= 0) list[i] = ev; else list.push(ev);
+      list.sort((a, b) => a.t - b.t);
       state.events.set(ev.rider_id, list);
       changed();
       break;
@@ -314,6 +318,8 @@ export async function sendMessage(text: string, retry?: ChatItem) {
 
 export async function loadMe() {
   if (!getToken()) { update({ me: null }); return; }
+  // The server's stale threshold, for replay (180 s when unknown).
+  api.trackerConfig().then((c) => update({ staleAfterMs: c.tunables.stale_after_s * 1000 }), () => {});
   try {
     const me = await api.me();
     update({ me });

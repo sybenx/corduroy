@@ -54,20 +54,30 @@ async function matchPackage(request) {
 }
 
 async function rangeFrom(cached, rangeHeader) {
-  const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader || '');
   const blob = await cached.blob();
-  if (!m) return new Response(blob, { status: 200, headers: { 'Content-Type': cached.headers.get('Content-Type') || 'application/octet-stream', 'Content-Length': String(blob.size), 'Accept-Ranges': 'bytes' } });
-  const start = Number(m[1]);
-  const end = Math.min(m[2] ? Number(m[2]) : blob.size - 1, blob.size - 1);
-  if (start >= blob.size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${blob.size}` } });
+  const size = blob.size;
+  const type = cached.headers.get('Content-Type') || 'application/octet-stream';
+  const whole = () => new Response(blob, { status: 200, headers: { 'Content-Type': type, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' } });
+  const unsatisfiable = () => new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+  if (!rangeHeader) return whole();
+  const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  // Several ranges, or a header we don't understand: the whole file is a valid answer.
+  if (!m || (m[1] === '' && m[2] === '')) return whole();
+  let start, end;
+  if (m[1] === '') {
+    // Suffix: the last N bytes.
+    const n = Number(m[2]);
+    if (n === 0) return unsatisfiable();
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || end < start) return unsatisfiable();
   return new Response(blob.slice(start, end + 1), {
     status: 206,
-    headers: {
-      'Content-Type': cached.headers.get('Content-Type') || 'application/octet-stream',
-      'Content-Range': `bytes ${start}-${end}/${blob.size}`,
-      'Content-Length': String(end - start + 1),
-      'Accept-Ranges': 'bytes',
-    },
+    headers: { 'Content-Type': type, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes' },
   });
 }
 
@@ -80,6 +90,16 @@ self.addEventListener('message', (event) => {
         const url = new URL(u, self.location.origin);
         if (url.origin !== self.location.origin || !/^\/(assets|glyphs|icons)\//.test(url.pathname)) continue;
         if (!(await cache.match(url.href))) await cache.add(url.href).catch(() => {});
+      }
+      if (!msg.prune) return;
+      // Drop scripts and styles of older builds: keep what this map page
+      // loaded plus what the saved page refers to.
+      const keep = new Set(msg.urls.map((u) => new URL(u, self.location.origin).pathname));
+      const page = await cache.match('/');
+      if (page) for (const m of (await page.text()).matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) keep.add(m[1]);
+      for (const r of await cache.keys()) {
+        const path = new URL(r.url).pathname;
+        if (path.startsWith('/assets/') && !keep.has(path)) await cache.delete(r);
       }
     }));
   }

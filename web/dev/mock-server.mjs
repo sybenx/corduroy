@@ -581,6 +581,14 @@ const server = createServer(async (req, res) => {
       DEVICES.set(body.device_id, out);
       return json(res, 200, out);
     }
+    if (p === '/api/tracker/config') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      return json(res, 200, {
+        rider_id: who, server_time: Date.now(), trip: trip(), boundary: boundaryGeo.features[0].geometry,
+        tunables: { fix_interval_ms: 1000, pause_after_still_s: 120, outside_stop_s: 300, outside_min_accuracy_m: 50, day_over_after_min: 90, live_interval_s: 45, stale_after_s: 180, battery_low_pct: 20, battery_low_fix_interval_ms: 30000, battery_stop_pct: 10, jump_min_airtime_ms: 250, batch_max_points: 3600, max_chunk_bytes: 8388608 },
+      });
+    }
     if (p === '/api/push/vapid-key') return json(res, 200, { public_key: vapidRaw });
     if (p === '/api/device/push') {
       if (!riderFor(req)) return err(res, 401, 'unauthorized', 'no token');
