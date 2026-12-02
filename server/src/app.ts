@@ -252,6 +252,8 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       if (existing) {
         const r = store.getRider(existing.rider_id);
         if (r && r.group_id === g.id) {
+          // Same device again: same rider, and the token it can use now.
+          if (existing.token_hash !== tokenHash(token)) store.setDeviceTokenHash(deviceId, tokenHash(token));
           return { token, rider: store.riderView(r), device_id: deviceId, group: store.groupView(g) };
         }
         store.deleteDevice(deviceId); // moving to another group
@@ -274,12 +276,12 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
         const c = store.conflict(g.id, name, body.color);
         if (c) throw new ApiError(409, c, c === 'name_taken' ? 'Someone already has that name.' : 'Someone already has that color.');
         riderId = '';
-        db.transaction(() => {
-          riderId = store.createRider(g.id, name, body.color!).id;
-        })();
         created = true;
       }
-      store.createDevice(deviceId, riderId, body.platform, body.device_name ?? null, tokenHash(token));
+      db.transaction(() => {
+        if (created) riderId = store.createRider(g.id, body.name!.trim(), body.color!).id;
+        store.createDevice(deviceId, riderId, body.platform, body.device_name ?? null, tokenHash(token));
+      })();
       const rider = store.riderView(store.getRider(riderId)!);
       if (created) hub.broadcast(g.id, { type: 'rider', rider });
       return { token, rider, device_id: deviceId, group: store.groupView(g) };

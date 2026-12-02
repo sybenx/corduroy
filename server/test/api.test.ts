@@ -125,6 +125,16 @@ describe('join', () => {
     expect(res.json().error).toBe('invalid');
   });
 
+  it('repairs a stored token on rejoin', async () => {
+    const device = randomUUID();
+    const a = await join(t, 'Ann', red, device);
+    t.ctx.db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run('0'.repeat(64), device);
+    expect((await t.app.inject({ url: '/api/me', headers: a.auth })).statusCode).toBe(401);
+    const again = await join(t, 'Ann', red, device);
+    expect(again.token).toBe(a.token);
+    expect((await t.app.inject({ url: '/api/me', headers: a.auth })).statusCode).toBe(200);
+  });
+
   it('adds a second device to an existing rider', async () => {
     const a = await join(t, 'Ann', red);
     const res = await t.app.inject({ method: 'POST', url: '/api/join', payload: { code: CODE, platform: 'web', device_id: randomUUID(), rider_id: a.rider.id } });

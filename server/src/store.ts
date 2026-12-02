@@ -185,6 +185,10 @@ export class Store {
     return row;
   }
 
+  setDeviceTokenHash(id: string, hash: string): void {
+    this.db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run(hash, id);
+  }
+
   deleteDevice(id: string): void {
     this.db.prepare('DELETE FROM devices WHERE id = ?').run(id);
   }
