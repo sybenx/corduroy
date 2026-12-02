@@ -64,7 +64,6 @@ export class Processor {
       const trip = this.store.getTrip(key.tripId);
       const resort = trip ? this.store.getResort(trip.resort_id) : undefined;
       if (!trip || !resort) return false;
-      const processedSeq = this.seq.current();
       const rows = this.db.prepare(
         'SELECT src, t, lat, lon, alt, p, spd, acc, alt_best, merged FROM points WHERE trip_id = ? AND day = ? AND rider_id = ?',
       ).all(key.tripId, key.day, key.riderId) as PointRow[];
@@ -119,7 +118,7 @@ export class Processor {
              biggest_air_ms = excluded.biggest_air_ms, processed_until = excluded.processed_until,
              processed_seq = excluded.processed_seq, seq = excluded.seq,
              reset_seq = CASE WHEN excluded.reset_seq > 0 THEN excluded.reset_seq ELSE day_stats.reset_seq END`,
-        ).run(key.riderId, key.tripId, key.day, st.vertical_m, st.distance_m, st.top_speed_mps, st.run_count, JSON.stringify(st.named_runs), st.biggest_air_ms, processedUntil, processedSeq, seq, removed ? seq : 0);
+        ).run(key.riderId, key.tripId, key.day, st.vertical_m, st.distance_m, st.top_speed_mps, st.run_count, JSON.stringify(st.named_runs), st.biggest_air_ms, processedUntil, seq, seq, removed ? seq : 0);
       })();
       this.log.info?.({ rider: key.riderId, day: key.day, points: rows.length, segments: result.segments.length, ms: took }, 'processed day');
       this.hub.broadcast(key.groupId, { type: 'day_updated', trip_id: key.tripId, date: key.day, rider_id: key.riderId });

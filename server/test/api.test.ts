@@ -525,7 +525,10 @@ describe('trips and days', () => {
     t.ctx.processor.flush();
     day = (await t.app.inject(url)).json();
     expect(day.stats).toHaveLength(2);
-    expect(day.stats[0]).toMatchObject({ vertical_m: 0, run_count: 0, named_runs: [], biggest_air_ms: null });
+    // Real processing: shape only (its own suite checks the numbers).
+    expect(day.stats[0]).toMatchObject({ named_runs: [], biggest_air_ms: null });
+    expect(typeof day.stats[0].vertical_m).toBe('number');
+    expect(typeof day.stats[0].run_count).toBe('number');
     expect(day.processed_until).toBe(Math.min(pts[49].t, track(3)[2].t));
     const cursor = day.cursor;
 

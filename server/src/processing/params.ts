@@ -1,0 +1,394 @@
+// Every threshold track processing uses, in one place, with the reason for
+// its value. Times are seconds, distances meters, speeds m/s unless the name
+// says otherwise. Tune here, then rerun the tests in server/test/processing
+// (SEEDS=30 for the wide sweep): the precision tables show what moved.
+
+export const P = {
+  // ---------------------------------------------------------------- input
+  /** Fixes further than this (s) from the day's median time are invalid (a phone clock reset to 1970). */
+  DAY_SPAN_MAX_S: 36 * 3600,
+  /** Fixes reporting worse horizontal accuracy are dropped (cell/wifi fixes, indoor). */
+  ACC_MAX: 75,
+  /** Assumed accuracy for a phone or OwnTracks fix that reports none. */
+  ACC_UNKNOWN: 12,
+  /** Assumed accuracy for a Garmin fix (FIT has no accuracy field). */
+  ACC_UNKNOWN_GARMIN: 5,
+  ALT_MIN: -500,
+  ALT_MAX: 9000,
+  P_MIN_HPA: 250,
+  P_MAX_HPA: 1100,
+  /** Reported speeds above this are glitches, not riders. */
+  SPD_MAX: 80,
+
+  // ---------------------------------------------------------------- merge
+  /**
+   * A source "covers" a stretch of time while its fixes are no further apart
+   * than this. Lower-priority fixes inside a higher-priority stretch are not
+   * used (Garmin over phone over OwnTracks). Garmin smart recording leaves
+   * gaps of up to ~10 s; the phone sends coarse pings every ~45 s and
+   * battery-saver fixes every 30 s.
+   */
+  COVER_GAP: { garmin: 60, phone: 120, owntracks: 300 } as Record<string, number>,
+  /** Overlap samples needed before shifting one source's altitude onto another's. */
+  ALIGN_MIN_SAMPLES: 20,
+  /** Each fix is shifted by the median over this many overlap samples nearest it in time... */
+  ALIGN_LOCAL_SAMPLES: 300,
+  /** ...but never more than this (m) away from the day's overall shift. */
+  ALIGN_LOCAL_MAX: 30,
+  /** Right at a handover, the nearest this many samples set the shift, fading out over this many seconds. */
+  ALIGN_HANDOVER_SAMPLES: 20,
+  ALIGN_HANDOVER_S: 120,
+
+  // ---------------------------------------------------------------- bad fixes
+  /** Fastest plausible movement between two fixes (skiers top out near 40). */
+  V_MAX: 50,
+  /** Extra displacement allowed between two fixes, times their summed accuracy. */
+  SPIKE_ACC_FACTOR: 2,
+  /** Floor for that allowance. */
+  SPIKE_SLACK_MIN: 25,
+  /** A run of at most this many fixes (and seconds) that jumps away and back is a spike. */
+  SPIKE_MAX_FIXES: 5,
+  SPIKE_MAX_S: 30,
+  /**
+   * Local fit on dense data: a fix further than this (or 3x its accuracy)
+   * from the median of its neighbours within LOCAL_WIN_S, moved by their
+   * median velocity, is a spike. No skier turns 35 m off their line in 6 s.
+   */
+  DETOUR_MIN: 35,
+  LOCAL_WIN_S: 6,
+  /** Neighbours needed in the window before a fix is judged (sparse data is left to the chain test). */
+  LOCAL_MIN_NEIGHBOURS: 4,
+  /**
+   * Sparse data (fixes over LOCAL_WIN_S apart, neighbours within
+   * SPARSE_MAX_SPAN_S). With reported speeds, a fix is a spike when reaching
+   * it and leaving it both need more than SPARSE_SPEED_K times the fastest
+   * reported speed plus SPARSE_SPEED_SLACK, or when the neighbours were
+   * SPARSE_STRAIGHT straight (their distance over the time matches the
+   * reported speed) and it sits SPARSE_OFF_LINE (or SPARSE_ACC_K times its
+   * accuracy plus a neighbour's) off their line. Without speeds, and only
+   * while standing (SPARSE_STILL_M): at least SPARSE_MIN_JUMP from both
+   * neighbours with a detour SPARSE_RATIO times their own distance (out and
+   * straight back). A fix with no speed of its own among fixes with one (a
+   * Wi-Fi or cell position) gets that out-and-back test too, when the trip
+   * is faster than either neighbour reported. Spikes that hold for up to
+   * SPARSE_PLATEAU_MAX fixes are judged the same ways, and also go when one
+   * jump between cable-steady speeds needs over SPARSE_STEADY_K times them
+   * plus SPARSE_STEADY_SLACK.
+   */
+  SPARSE_MAX_SPAN_S: 150,
+  SPARSE_SPEED_K: 1.5,
+  SPARSE_SPEED_SLACK: 3,
+  SPARSE_STRAIGHT: 0.85,
+  /** ...and the way into and out of the neighbours lines up with the line between them within this (degrees)... */
+  SPARSE_STRAIGHT_DEG: 20,
+  /** ...and the three reported speeds are steady like a cable's: at least this (m/s), the fastest within this ratio of the slowest. */
+  SPARSE_STEADY_MIN: 0.5,
+  SPARSE_STEADY_RATIO: 1.35,
+  SPARSE_OFF_LINE: 60,
+  /** ...or this share of the neighbours' distance (a piste bows between fixes 90 s apart; a lift does not). */
+  SPARSE_OFF_SHARE: 0.15,
+  SPARSE_MIN_JUMP: 150,
+  /** With no speeds at all, the fixes either side count as standing still within this (m, plus their accuracies). */
+  SPARSE_STILL_M: 50,
+  SPARSE_ACC_K: 3,
+  SPARSE_RATIO: 4,
+  SPARSE_PLATEAU_MAX: 3,
+  /** A jump between two fixes with cable-steady speeds is too fast above this times the fastest reported speed plus this (m/s). */
+  SPARSE_STEADY_K: 1.2,
+  SPARSE_STEADY_SLACK: 1.5,
+  /** A held spike that goes out and straight back needs a trip faster than SPARSE_SPEED_K times the reported speed plus this (m/s). */
+  SPARSE_TRIP_SLACK: 1,
+
+  // ---------------------------------------------------------------- altitude
+  /** Barometer calibration: median (GPS - baro) over this window... */
+  BARO_CAL_WIN: 2400,
+  /** ...evaluated every this many seconds and interpolated between. */
+  BARO_CAL_STEP: 600,
+  /** Samples a calibration window needs to count. */
+  BARO_CAL_MIN: 15,
+  /** Hampel filter on cell altitude: half window (s), and MAD multiplier. */
+  ALT_HAMPEL_HALF: 60,
+  ALT_HAMPEL_K: 3.5,
+  /** Neighbours in the window for the line-based check; sparser data uses a plain median. */
+  ALT_HAMPEL_DENSE: 8,
+  /** Floor for the MAD so flat stretches do not flag tiny wiggles (m). */
+  ALT_HAMPEL_FLOOR: { baro: 1.5, gps: 6 } as Record<string, number>,
+  /** Smoothing half window on cell altitude (s). GPS altitude is noisy for tens of meters. */
+  ALT_SMOOTH_HALF: { baro: 5, gps: 25 } as Record<string, number>,
+
+  // ---------------------------------------------------------------- grid
+  /** Processing runs on a fixed time grid of this step (s). */
+  GRID_S: 5,
+  /** Gaps up to this long are interpolated; longer ones are holes (lunch, paused phone). */
+  MAX_INTERP_S: 240,
+  /** Baseline (cells each side) for the movement speed used to tell moving from still. */
+  SPEED_HALF_CELLS: 2,
+  /** Regression half window (s) for vertical speed. */
+  VZ_HALF: { baro: 30, gps: 60 } as Record<string, number>,
+  /** Moving when net speed over the 20 s baseline is at least this... */
+  V_MOVE: 0.8,
+  /** ...raised to accuracy / this for poor fixes, so indoor jitter stays still. */
+  V_MOVE_ACC_DIV: 15,
+
+  // ---------------------------------------------------------------- altitude legs
+  /** Zig-zag reversal threshold by altitude quality: smaller wiggles are noise. */
+  ZZ_THR: { baro: 4, gps: 14 } as Record<string, number>,
+
+  // ---------------------------------------------------------------- lifts
+  /** Up-legs climbing less than this are not lift candidates at all. */
+  CAND_MIN_CLIMB: { baro: 5, gps: 25 } as Record<string, number>,
+  /** Lateral tolerance from the lift line: this plus the fix accuracy (capped). */
+  LIFT_LAT_TOL: 25,
+  LIFT_LAT_ACC_CAP: 25,
+  /** A cell is lift-like when its along-line speed is within these ratios of the ride's median. */
+  LIFT_LIKE_LO: 0.45,
+  LIFT_LIKE_HI: 2.0,
+  /** Ride ends also take in up to this long of slow (at least this m/s) on-line movement: loading and unloading. */
+  LIFT_SOFT_END_S: 20,
+  LIFT_SOFT_END_V: 0.5,
+  /** Longest stop the boundary walk crosses inside a ride (stalls, mid-stations). */
+  STALL_MAX_S: 900,
+  /** Cells slower than this ratio of the ride speed (or 0.6 m/s) count as stopped. */
+  STALL_SPEED_RATIO: 0.3,
+  /** A ride must progress along its line at least this many times the fixes' accuracy (indoor wander is no carpet ride). */
+  LIFT_PROG_ACC_K: 3,
+  /** Consecutive cells that fit neither riding nor stopped (GPS noise) the walk steps over. */
+  WALK_MAX_BLIPS: 2,
+  /** The walk stops where the rider is this far (m, or this times accuracy) back down the line from the furthest point reached. */
+  WALK_BACK_TOL: 30,
+  WALK_BACK_ACC_K: 3,
+  /** A lift-like cell on an up ride may not descend faster than this (m/s, by altitude quality). */
+  LIFT_VZ_WRONG: { baro: 0.3, gps: 0.8 } as Record<string, number>,
+  /**
+   * Up rides: steadiness allowance grows by this times accuracy over the
+   * distance covered in 30 s (a carpet at 0.8 m/s covers 24 m; 5 m of GPS
+   * error is a fifth of that).
+   */
+  CV_NOISE_K: 1.5,
+  /** ...but never by more than this: with indoor accuracy it would wave anything through. */
+  CV_NOISE_MAX: 0.3,
+  /** Unmatched rides on GPS altitude must climb at least this times the fixes' accuracy. */
+  CLIMB_ACC_K: 4,
+  /** Feature-matched lift: mean lateral distance and share of cells near the line. */
+  MATCH_LIFT_MEAN: 35,
+  MATCH_LIFT_NEAR: 50,
+  MATCH_LIFT_NEAR_SHARE: 0.7,
+  /** |cos| between travel and the lift line for a match. */
+  MATCH_LIFT_COS: 0.85,
+  /** Lifts side by side: the one whose end station is nearest where the rider got off, unless another is within this (m, or twice the accuracy) as near. */
+  PARALLEL_END_MARGIN: 100,
+  /** Speed ranges by aerialway type, m/s, before the tolerance below. */
+  LIFT_SPEEDS: {
+    gondola: [2.5, 8],
+    cable_car: [4, 12],
+    chair_lift: [1.5, 6.5],
+    mixed_lift: [2.5, 6.5],
+    drag_lift: [1.5, 4.5],
+    't-bar': [1.5, 4.5],
+    'j-bar': [1.5, 4.5],
+    platter: [1.5, 4.5],
+    rope_tow: [1, 4.5],
+    magic_carpet: [0.25, 1.5],
+    unknown: [0.8, 8],
+  } as Record<string, [number, number]>,
+  LIFT_SPEED_TOL: 0.3,
+  /** Lift types you can ride down (downloading). */
+  DOWNLOADABLE: ['gondola', 'cable_car', 'chair_lift', 'mixed_lift'],
+  /** Aerialway values that are not rides. */
+  NOT_RIDES: ['zip_line', 'goods', 'station', 'pylon', 'canopy'],
+
+  // Up rides matched to a lift line.
+  UP_MATCHED: { cv: 0.45, latP90: 40, minMoving: 20, minProgress: 60, minProgressShare: 0.2 },
+  // Rides on a lift line where altitude cannot tell up from down (OwnTracks
+  // without altitude, a carpet under GPS noise): with no climb as evidence,
+  // the ride must look like a cable.
+  GUESSED_DIR: { cv: 0.25, latP90: 25, minMoving: 30, minProgress: 100, minProgressShare: 0.3 },
+  // Up rides with no line (no package, or a lift OSM is missing).
+  UP_UNMATCHED: {
+    minClimb: { baro: 25, gps: 45 } as Record<string, number>,
+    /** Stricter when the package has lifts but none fits (a car on a straight road?). */
+    minClimbWithLifts: { baro: 40, gps: 60 } as Record<string, number>,
+    cv: 0.35,
+    cvWithLifts: 0.25,
+    vMin: 0.9,
+    vMax: 7.5,
+    rateMin: 0.12,
+    rateMax: 4,
+    gradeMin: 0.04,
+    gradeMax: 1.6,
+    latP90: 15,
+    latShare: 0.04,
+    minMoving: 45,
+  },
+  // Riding a lift down (downloading) along a matched line. `dopCv`: spread of
+  // reported fix speeds; a cable is flat second to second (~0.05), a skier
+  // swings through every turn (0.12+).
+  DOWN_MATCHED: { cv: 0.22, dopCv: 0.1, latP90: 22, minMoving: 60, minProgress: 150, minProgressShare: 0.35, minDrop: 20 },
+  /** A chair ridden down with no reported speeds must be this steady over 10 s windows: steadier than phone GPS noise lets a chair look (0.06-0.09), so in practice only very clean positions. */
+  DOWN_CHAIR_CV10: 0.03,
+  // Downloading with no line: only something very steady and straight, with reported speeds to prove it.
+  DOWN_UNMATCHED: { cv: 0.12, dopCv: 0.08, latP90: 10, minMoving: 120, minDrop: 80, vMin: 2.5, vMax: 7.5 },
+  /** Rides down, and rides whose direction is a guess, must be within this share of the line's speed. */
+  DOWN_SPEED_MATCH: 0.15,
+  /**
+   * A silence the rider comes out of at least HOLE_LIFT_MIN_CLIMB higher,
+   * at HOLE_LIFT_MIN_VZ or more on average (faster than anyone walks up),
+   * and at least HOLE_MOVE_MIN_DISP (and as far as up) across, was a lift
+   * ride. It is named after a lift whose bottom station is
+   * within HOLE_LIFT_END_R (plus accuracy) of where the silence began, that
+   * the rider came out at least HOLE_LIFT_TOP_SHARE of the way up and
+   * within HOLE_LIFT_SIDE of, in no less time than the lift takes and no
+   * more than its slowest ride plus HOLE_LIFT_SLACK_S.
+   */
+  HOLE_LIFT_MIN_CLIMB: { baro: 30, gps: 60 } as Record<string, number>,
+  HOLE_LIFT_MIN_VZ: 0.25,
+  HOLE_LIFT_END_R: 150,
+  HOLE_LIFT_TOP_SHARE: 0.5,
+  HOLE_LIFT_SIDE: 300,
+  HOLE_LIFT_SLACK_S: 600,
+  /** Join consecutive lift pieces across a stall or mid-station within this long... */
+  JOIN_MAX_S: 900,
+  /** ...if the rider stays this close to where the first piece ended... */
+  JOIN_MAX_WANDER: 60,
+  /** ...judged on this quantile of the fixes in between (one wild live ping does not decide it)... */
+  JOIN_WANDER_Q: 0.8,
+  /** ...and did not descend more than this in between. */
+  JOIN_MAX_DROP: { baro: 10, gps: 25 } as Record<string, number>,
+  /** Heading change allowed when joining two unmatched pieces. */
+  JOIN_MAX_TURN_DEG: 25,
+  /** The second piece may start at most this far (or this share of the line) behind where the first ended. */
+  JOIN_MAX_BACK: 60,
+  JOIN_MAX_BACK_SHARE: 0.3,
+
+  // ---------------------------------------------------------------- runs and idle
+  /**
+   * GPS wander (a phone tracking indoors wanders ~22 m and reports 26-48 m
+   * accuracy) is not movement. A moving cell must cover, over the PROG_HALF_S
+   * either side of it, at least PROG_MIN_SPEED times the span and PROG_ACC_K
+   * times its fixes' median accuracy (wander over a minute reaches about one
+   * accuracy, rarely three).
+   */
+  PROG_HALF_S: 30,
+  PROG_MIN_SPAN_S: 20,
+  PROG_MIN_SPEED: 0.4,
+  PROG_ACC_K: 3,
+  /** Moving by position but reporting under this speed (m/s) while the position says at least WANDER_VH_MIN: wander. */
+  WANDER_DOP_MAX: 0.5,
+  WANDER_VH_MIN: 1,
+  /** A burst of movement must get this far from where it began (m), or this times its median accuracy. */
+  PIECE_MIN_REACH: 30,
+  PIECE_ACC_K: 2,
+  /** Moving bursts this short with this little displacement inside a stop are shuffling (a step forward in a lift line; a kid sliding 20 s goes further). */
+  SHUFFLE_MAX_S: 25,
+  SHUFFLE_MAX_DISP: 15,
+  /** Stops this short inside movement are ignored. */
+  BLIP_MAX_S: 15,
+  /** A stop next to a lift shorter than this belongs to the run (a longer wait in line is idle). */
+  IDLE_EDGE_MIN_S: 20,
+  /** A stop inside a descent shorter than this stays inside the run. */
+  IDLE_SPLIT_S: 240,
+  /** A run must descend at least this... */
+  RUN_MIN_DROP: 30,
+  /** ...or this share of the climb of the lift before it (bunny hill laps)... */
+  RUN_REL_DROP: 0.5,
+  /** ...but never less than this, by altitude quality. */
+  RUN_MIN_DROP_FLOOR: { baro: 5, gps: 15 } as Record<string, number>,
+  /** Moving time a run needs. */
+  RUN_MIN_MOVING_S: 20,
+  /**
+   * Laps: after riding a lift up, a stretch that comes back to within
+   * LAP_BASE_R (or LAP_BASE_SHARE of the line, plus accuracy) of its bottom
+   * station, having closed at least LAP_BACK_SHARE of the line's length, is a
+   * run whatever the drop: GPS altitude cannot see a 10 m carpet hill.
+   */
+  LAP_BASE_R: 40,
+  /** Laps are for short lifts (carpets, rope tows, short T-bars): on longer ones the drop rules see the run. */
+  LAP_MAX_LINE: 500,
+  LAP_BASE_SHARE: 0.3,
+  LAP_BACK_SHARE: 0.5,
+  LAP_MIN_MOVING_S: 10,
+  /** A lap is trimmed to where the rider moves faster than this (a slow kid slides at 1.2 m/s; shuffling off the carpet or in its line is slower). */
+  LAP_V: 1,
+  /** The slow start and end of a slide (under "moving") are looked for up to this far beyond the moving stretch. */
+  LAP_COAST_S: 30,
+  /** With no altitude at all, a run needs this distance at this median speed. */
+  RUN_NOALT_MIN_DIST: 250,
+  RUN_NOALT_MIN_SPEED: 2,
+  /** Ski-like speed; slower movement at the start or end of a run is walking... */
+  V_SKI: 2,
+  /** ...unless it is going downhill at least this fast (m/s, by altitude quality)... */
+  VZ_SKI: { baro: 0.1, gps: 0.35 } as Record<string, number>,
+  /** ...at no less than this (kids slide at 1.8-2.2 m/s; walking downhill is 1-1.4). */
+  V_SKI_SLOW: 1.5,
+  /** Walking at a run's edge longer than this is trimmed off into idle. */
+  TRIM_MIN_S: 20,
+  /** A data hole is part of a run only if the rider clearly moved across it. */
+  HOLE_MOVE_MIN_DISP: 150,
+  HOLE_MOVE_MIN_DROP: 30,
+  HOLE_MOVE_MAX_S: 900,
+  /** A silence the rider comes out of this much higher (m, by altitude quality) is never part of a run. */
+  HOLE_CLIMB_MAX: { baro: 20, gps: 40 } as Record<string, number>,
+  /**
+   * Vehicles: power per kilogram (W/kg) needed over a VEH_WINDOW_S window for
+   * climb, speed change, snow friction (VEH_MU) and drag (VEH_DRAG times v^2,
+   * per meter). Recreational skiers skating or gliding stay near 2; 4 held for
+   * 90 s is a car, a bus or a snowmobile. A vehicle going downhill cannot be
+   * told from a skier this way and stays a run.
+   */
+  VEH_WINDOW_S: 90,
+  VEH_POWER: 4,
+  VEH_MU: 0.04,
+  VEH_DRAG: 0.0024,
+  /** Without altitude, only this speed sustained is a vehicle for sure. */
+  VEH_NOALT_SPEED: 25,
+
+  // ---------------------------------------------------------------- matching runs
+  /** A run cell matches a piste centerline within this (plus accuracy, capped)... */
+  RUN_MATCH_R: 40,
+  RUN_MATCH_ACC_CAP: 20,
+  /** ...and an area when inside it; areas pay this so a nearby centerline wins. */
+  AREA_PENALTY: 15,
+  /** Cost (m) of moving against a piste's drawn direction (pistes are drawn downhill). */
+  DIR_PENALTY: 20,
+  /** Unnamed pistes count this much toward the primary name. */
+  UNNAMED_WEIGHT: 0.5,
+  /** Each meter dropped on a piste counts like this many meters travelled toward its name. */
+  NAME_DROP_WEIGHT: 3,
+  /** The primary piste must cover this share of the run's distance. */
+  MIN_NAME_SHARE: 0.15,
+  /** Loose fallback for open bowls drawn as a single line. */
+  BOWL_R: 150,
+  BOWL_MIN_SHARE: 0.5,
+  /** Piste types that are not alpine skiing. */
+  NOT_PISTES: ['nordic', 'skitour', 'sled', 'sleigh', 'hike', 'ice_skate', 'fatbike', 'ski_jump'],
+
+  // ---------------------------------------------------------------- stats
+  /** Hysteresis when summing descent or climb, by altitude quality. */
+  VERT_HYST: { baro: 2, gps: 6 } as Record<string, number>,
+  /** Distance: ignore steps smaller than accuracy clamped to this range. */
+  DIST_STEP_MIN: 3,
+  DIST_STEP_MAX: 12,
+  /** Top speed: never above this. */
+  V_TOP_CAP: 45,
+  /** Fixes worse than this do not count toward top speed. */
+  TOP_ACC_MAX: 25,
+  /** Reported speed must agree with the position-derived speed within max(abs, ratio). */
+  TOP_AGREE_ABS: 3,
+  TOP_AGREE_RATIO: 0.35,
+  /** Largest plausible change of speed between fixes (m/s per s), plus noise allowance. */
+  TOP_ACCEL_MAX: 6,
+  TOP_ACCEL_SLACK: 2,
+  /** Jumps: plausible airtime range; longer is a dropped phone. */
+  AIR_MIN_MS: 100,
+  AIR_MAX_MS: 3000,
+  /** A jump counts when it falls inside a run, with this slack (ms). */
+  AIR_SLACK_MS: 3000,
+} as const;
+
+export type AltQ = 0 | 1 | 2; // none, gps, baro
+export const QNAME = ['none', 'gps', 'baro'] as const;
+
+/** Look up a quality-keyed threshold. Quality none uses the GPS value. */
+export function byQ(table: Record<string, number>, q: AltQ): number {
+  return q === 2 ? table.baro : table.gps;
+}

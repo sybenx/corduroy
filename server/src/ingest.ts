@@ -328,8 +328,7 @@ export function eventView(r: EventRow): Event {
   if (r.state !== null) e.state = r.state;
   if (r.reason !== null) e.reason = r.reason;
   if (r.low_power !== null) e.low_power = !!r.low_power;
-  // `fault` comes in on EventIn; the returned Event carries it back (see CONTRACT-REQUESTS.md).
-  if (r.fault) (e as Event & { fault?: string }).fault = r.fault;
+  if (r.fault) e.fault = r.fault as Event['fault'];
   return e;
 }
 
