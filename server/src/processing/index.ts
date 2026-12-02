@@ -226,13 +226,15 @@ function toSegments(g: Grid, fixes: Fix[], alts: Float64Array, segs: CellSeg[], 
     let name: string | null = null;
     let difficulty: string | null = null;
     let vertical = 0;
+    // A ride no fix saw: what is known is where it began and ended, and the lift.
+    const silent = s.type === 'lift' && s.ride?.origin === 'silence' ? s.ride : null;
     if (s.type === 'lift') {
       const L = s.ride?.line ?? null;
       if (L) {
         osm = L.osmId;
         name = L.name;
       }
-      vertical = hysteresisSum(g, s.a, s.b, 1);
+      vertical = silent ? silent.m.climb : hysteresisSum(g, s.a, s.b, 1);
     } else if (s.type === 'run') {
       if (F) {
         const m = matchRun(g, s.a, s.b, F);
@@ -253,8 +255,8 @@ function toSegments(g: Grid, fixes: Fix[], alts: Float64Array, segs: CellSeg[], 
       difficulty,
       vertical_m: round1(vertical),
       // Idle: only where the rider really moved (a walk, a bus), never GPS wander at a table.
-      distance_m: round1(s.type === 'idle' ? realDistance(g, s.a, s.b, real) : pathDistance(fixes, alts, i0, i1)),
-      top_speed_mps: round2(s.type === 'idle' ? realTopSpeed(g, fixes, s.a, s.b, real) : topSpeed(fixes, i0, i1)),
+      distance_m: round1(silent ? silent.line?.line.length ?? silent.m.chord : s.type === 'idle' ? realDistance(g, s.a, s.b, real) : pathDistance(fixes, alts, i0, i1)),
+      top_speed_mps: round2(silent ? silent.m.vMed : s.type === 'idle' ? realTopSpeed(g, fixes, s.a, s.b, real) : topSpeed(fixes, i0, i1)),
     };
   });
 }

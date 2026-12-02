@@ -483,6 +483,31 @@ describe('stats', () => {
   });
 });
 
+describe('silences', () => {
+  it('gives a ride no fix saw lift-like numbers, and keeps the runs either side apart (review fix 2)', () => {
+    for (const name of ['silent-lift', 'silent-lift-no-package']) {
+      const sc = byName(name);
+      const r = processRiderDay(sc.points, sc.events, sc.features);
+      const lift = sc.truth.filter((t) => t.type === 'lift')[1];
+      const seg = r.segments.find((s) => s.type === 'lift' && s.start < lift.end && s.end > lift.start)!;
+      expect(seg, name).toBeDefined();
+      expect(seg.name, name).toBe(sc.features ? lift.name : null);
+      expect(seg.top_speed_mps, name).toBeLessThan(7);
+      expect(seg.vertical_m, name).toBeGreaterThan(0.6 * (r.segments.filter((s) => s.type === 'lift')[0].vertical_m || 1));
+      const i = r.segments.indexOf(seg);
+      expect(r.segments[i - 1].type, name).not.toBe('lift');
+      expect(r.segments[i + 1].type, name).toBe('run');
+    }
+    // Climbing that slowly is a walk up (or a ride nobody can tell), not a lift: no ride is made up.
+    const sc = byName('silent-lift');
+    const lift = sc.truth.filter((t) => t.type === 'lift')[1];
+    const late = sc.points.map((p) => (p.t > lift.end + 60_000 ? { ...p, t: p.t + 3_600_000 } : p));
+    const r = processRiderDay(late, sc.events.map((e) => (e.t > lift.end + 60_000 ? { ...e, t: e.t + 3_600_000 } : e)), sc.features);
+    expect(r.segments.filter((s) => s.type === 'lift')).toHaveLength(2);
+    expect(r.stats.run_count).toBe(3);
+  });
+});
+
 describe('data arriving in stages', () => {
   it('splits the coarse live pings the same way as the detailed batch that replaces them', () => {
     const coarse = byName('coarse-pings');

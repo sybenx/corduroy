@@ -13,7 +13,8 @@
 // (crossing stops of up to STALL_MAX_S: stalls, mid-stations, a paused
 // phone), and the whole ride is then judged on climb, speed, steadiness and
 // straightness. Accepted pieces that overlap or sit either side of a stall
-// are joined.
+// are joined. Last, a silence the rider came out of well above where it
+// began, faster than anyone walks up, is a ride no fix saw.
 import type { Fix } from './clean.js';
 import type { Features, LiftLine } from './features.js';
 import { median, newProj, quantile, type LineProj, type Polyline } from './geo.js';
@@ -813,5 +814,82 @@ export function detectLifts(g: Grid, F: Features | null, fixes: Fix[] | null, ex
     const r = evaluate(ctx, c);
     if (r) rides.push(r);
   }
-  return resolve(ctx, checkLineSpeeds(ctx, rides));
+  return silentRides(ctx, resolve(ctx, checkLineSpeeds(ctx, rides)));
+}
+
+/**
+ * Lift rides no fix saw: the phone slept from the lift line to the top, or
+ * tracking was paused. A silence the rider came out of well above where it
+ * began, climbing faster than anyone walks up, was a ride. It is named
+ * after the lift whose bottom station is where the silence began and whose
+ * top is nearest where it ended, when the lift's speed fits the time.
+ */
+function silentRides(ctx: Ctx, rides: Ride[]): Ride[] {
+  const g = ctx.g;
+  const found: Ride[] = [];
+  for (let k = 0; k < g.n; k++) {
+    if (g.kind[k] !== HOLE) continue;
+    let e = k;
+    while (e + 1 < g.n && g.kind[e + 1] === HOLE) e++;
+    const kp = k - 1;
+    const kn = e + 1;
+    k = e;
+    if (kp < 0 || kn >= g.n || rides.some((r) => r.kb <= kn && r.ku >= kp)) continue;
+    const q = zQuality(g, kp, kn);
+    const climb = zNear(g, kn, 6) - zNear(g, kp, 6);
+    const dtS = (g.tc[kn] - g.tc[kp]) / 1000;
+    if (!(climb >= byQ(P.HOLE_LIFT_MIN_CLIMB, q)) || climb / dtS < P.HOLE_LIFT_MIN_VZ) continue;
+    const best = silentLine(ctx, kp, kn, dtS);
+    const chord = Math.hypot(g.x[kn] - g.x[kp], g.y[kn] - g.y[kp]);
+    const ref = best ? { line: best.line.line, cx: 0, cy: 0, ux: 0, uy: 0 } : { line: null, cx: (g.x[kp] + g.x[kn]) / 2, cy: (g.y[kp] + g.y[kn]) / 2, ux: (g.x[kn] - g.x[kp]) / Math.max(chord, 1e-9), uy: (g.y[kn] - g.y[kp]) / Math.max(chord, 1e-9) };
+    const m: RideMetrics = {
+      durS: dtS,
+      movingS: dtS,
+      vMed: (best ? best.line.line.length : chord) / dtS,
+      cv: 0,
+      dopCv: NaN,
+      latP90: 0,
+      climb,
+      q,
+      progress: chord,
+      chord,
+      medAcc: (g.acc[kp] + g.acc[kn]) / 2,
+      open: false,
+    };
+    // The ride is the silence itself; the fixes either side stay with the line and the run.
+    found.push({ kb: kp + 1, ku: kn - 1, dir: 1, line: best?.line ?? null, sigma: best?.sigma ?? 1, ref, m, origin: 'silence' });
+    if (ctx.explain) {
+      ctx.explain.candidates.push({ origin: 'silence', a: kp, b: kn, t0: g.tc[kp], t1: g.tc[kn], line: best ? best.line.name ?? best.line.osmId : null, ok: true, reasons: [], m });
+    }
+  }
+  return found.length ? [...rides, ...found].sort((a, b) => a.kb - b.kb) : rides;
+}
+
+function silentLine(ctx: Ctx, kp: number, kn: number, dtS: number): { line: LiftLine; sigma: 1 | -1 } | null {
+  const g = ctx.g;
+  if (!ctx.F) return null;
+  const pj = newProj();
+  let best: { line: LiftLine; sigma: 1 | -1; score: number } | null = null;
+  for (const L of ctx.F.lifts) {
+    const l = L.line;
+    const n = l.xs.length - 1;
+    l.project(g.x[kp], g.y[kp], pj);
+    const s0 = pj.s;
+    l.project(g.x[kn], g.y[kn], pj);
+    const s1 = pj.s;
+    const side = pj.d;
+    // The bottom is the end the rider went in at.
+    const sigma: 1 | -1 = s1 >= s0 ? 1 : -1;
+    const [bx, by] = sigma > 0 ? [l.xs[0], l.ys[0]] : [l.xs[n], l.ys[n]];
+    const [tx, ty] = sigma > 0 ? [l.xs[n], l.ys[n]] : [l.xs[0], l.ys[0]];
+    const atBottom = Math.hypot(g.x[kp] - bx, g.y[kp] - by);
+    const up = sigma > 0 ? s1 : l.length - s1;
+    if (atBottom > P.HOLE_LIFT_END_R + Math.min(g.acc[kp], P.LIFT_LAT_ACC_CAP)) continue;
+    if (up < P.HOLE_LIFT_TOP_SHARE * l.length || side > P.HOLE_LIFT_SIDE) continue;
+    const [vLo, vHi] = speedRange(L.kind);
+    if (dtS < l.length / vHi || dtS > l.length / vLo + P.HOLE_LIFT_SLACK_S) continue;
+    const score = atBottom + Math.hypot(g.x[kn] - tx, g.y[kn] - ty);
+    if (!best || score < best.score) best = { line: L, sigma, score };
+  }
+  return best ? { line: best.line, sigma: best.sigma } : null;
 }

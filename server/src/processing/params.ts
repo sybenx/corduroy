@@ -224,6 +224,21 @@ export const P = {
   DOWN_UNMATCHED: { cv: 0.12, dopCv: 0.08, latP90: 10, minMoving: 120, minDrop: 80, vMin: 2.5, vMax: 7.5 },
   /** Rides down, and rides whose direction is a guess, must be within this share of the line's speed. */
   DOWN_SPEED_MATCH: 0.15,
+  /**
+   * A silence the rider comes out of at least HOLE_LIFT_MIN_CLIMB higher,
+   * at HOLE_LIFT_MIN_VZ or more on average (faster than anyone walks up),
+   * was a lift ride. It is named after a lift whose bottom station is
+   * within HOLE_LIFT_END_R (plus accuracy) of where the silence began, that
+   * the rider came out at least HOLE_LIFT_TOP_SHARE of the way up and
+   * within HOLE_LIFT_SIDE of, in no less time than the lift takes and no
+   * more than its slowest ride plus HOLE_LIFT_SLACK_S.
+   */
+  HOLE_LIFT_MIN_CLIMB: { baro: 30, gps: 60 } as Record<string, number>,
+  HOLE_LIFT_MIN_VZ: 0.25,
+  HOLE_LIFT_END_R: 150,
+  HOLE_LIFT_TOP_SHARE: 0.5,
+  HOLE_LIFT_SIDE: 300,
+  HOLE_LIFT_SLACK_S: 600,
   /** Join consecutive lift pieces across a stall or mid-station within this long... */
   JOIN_MAX_S: 900,
   /** ...if the rider stays this close to where the first piece ended... */
@@ -304,6 +319,8 @@ export const P = {
   HOLE_MOVE_MIN_DISP: 150,
   HOLE_MOVE_MIN_DROP: 30,
   HOLE_MOVE_MAX_S: 900,
+  /** A silence the rider comes out of this much higher (m, by altitude quality) is never part of a run. */
+  HOLE_CLIMB_MAX: { baro: 20, gps: 40 } as Record<string, number>,
   /**
    * Vehicles: power per kilogram (W/kg) needed over a VEH_WINDOW_S window for
    * climb, speed change, snow friction (VEH_MU) and drag (VEH_DRAG times v^2,

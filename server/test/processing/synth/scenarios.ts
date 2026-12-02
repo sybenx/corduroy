@@ -55,6 +55,8 @@ function finish(
     timeFloor?: number;
     events?: ProcEvent[];
     clip?: [number, number];
+    /** The phone recorded nothing in these windows. */
+    silent?: Array<[number, number]>;
   } = {},
 ): Scenario {
   const ph = o.phone === false ? { points: [], events: [] } : phone(r, o.phone ?? { seed: 7 + K });
@@ -68,7 +70,8 @@ function finish(
   if (!features) for (const t of truth) if (t.type !== 'idle') t.name = null;
   const inClip = (t: number) => !o.clip || (t >= o.clip[0] && t <= o.clip[1]);
   const jumps: ProcEvent[] = r.jumps.filter((j) => inClip(j.t)).map((j) => ({ t: j.t, type: 'jump' as const, airtime_ms: j.airtime_ms }));
-  const events: ProcEvent[] = [...ph.events, ...jumps, ...(o.events ?? [])];
+  const heard = (t: number) => !(o.silent ?? []).some(([a, b]) => t >= a && t <= b);
+  const events: ProcEvent[] = [...ph.events.filter((e) => heard(e.t)), ...jumps, ...(o.events ?? [])];
   const runs = truth.filter((t) => t.type === 'run');
   // Real air: a jump inside a run, of a length a person can fly.
   const airs = events
@@ -77,7 +80,7 @@ function finish(
   return {
     name,
     about,
-    points: [...ph.points, ...(o.extra ?? [])],
+    points: [...ph.points, ...(o.extra ?? [])].filter((p) => heard(p.t)),
     events,
     features,
     truth,
@@ -193,6 +196,32 @@ export function scenarios(k = 0): Scenario[] {
     eagleLap(r, { queue: 60, stallAt: 0.6, stallS: 360, topStand: 30 });
     r.stand(60);
     out.push(finish('lift-stall', 'Chair stops 100 s, then 6 min (the phone pauses and goes silent on the chair).', r));
+  }
+
+  {
+    // The phone says nothing from a minute before boarding the second chair
+    // to a minute after unloading (review fix 2): two runs, not one, and the
+    // ride is still there, named when the silence starts at a lift's bottom.
+    const r = new Rider(DAY0, [-905, 1320], 32 + K);
+    for (let i = 0; i < 3; i++) eagleLap(r, { queue: 90, topStand: 15 });
+    r.stand(60);
+    const lift = r.truth.filter((t) => t.type === 'lift')[1];
+    const silent: [number, number] = [lift.start - 60_000, lift.end + 60_000];
+    // The first minute of the next run is in the silence too: its distance is not there to measure.
+    const tol = { tolS: 75, distTol: 0.15, silent: [silent] };
+    out.push(finish('silent-lift', 'No fixes from a minute before the second chair to a minute after it.', r, { phone: { seed: 26 + K }, ...tol }));
+    out.push(finish('silent-lift-no-baro', 'The same silence on a phone without a barometer.', r, { phone: { seed: 27 + K, baro: false }, ...tol, vertTol: 0.1 }));
+    out.push(
+      finish('silent-lift-paused', 'The same, with tracking paused for the silence.', r, {
+        phone: { seed: 28 + K },
+        ...tol,
+        events: [
+          { t: silent[0], type: 'state', state: 'paused' },
+          { t: silent[1], type: 'state', state: 'riding' },
+        ],
+      }),
+    );
+    out.push(finish('silent-lift-no-package', 'The same silence with no resort package: the ride is there, unnamed.', r, { phone: { seed: 29 + K }, ...tol, features: null }));
   }
 
   {

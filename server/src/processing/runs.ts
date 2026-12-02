@@ -75,7 +75,9 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, nextRi
   for (let i = 0; i < n; i++) st[i] = g.kind[a + i] !== HOLE && g.moving[a + i] ? M : S;
   dropWander(g, a, b, st);
 
-  // Silences: still unless the rider clearly moved across one.
+  // Silences: still unless the rider clearly moved across one. Coming out
+  // of one well above where it began is never skiing (a lift no fix saw):
+  // it keeps the runs either side apart.
   for (let i = 0; i < n; ) {
     if (g.kind[a + i] !== HOLE) {
       i++;
@@ -90,7 +92,8 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, nextRi
       const disp = Math.hypot(g.x[kn] - g.x[kp], g.y[kn] - g.y[kp]);
       const drop = zNear(g, kp, 2) - zNear(g, kn, 2);
       const moved = disp >= P.HOLE_MOVE_MIN_DISP || drop >= P.HOLE_MOVE_MIN_DROP;
-      if (moved && dtS <= P.HOLE_MOVE_MAX_S && !inPaused(g.tc[kp], g.tc[kn], paused)) for (let m = i; m <= j; m++) st[m] = M;
+      if (-drop > byQ(P.HOLE_CLIMB_MAX, zQuality(g, kp, kn))) for (let m = i; m <= j; m++) st[m] = V;
+      else if (moved && dtS <= P.HOLE_MOVE_MAX_S && !inPaused(g.tc[kp], g.tc[kn], paused)) for (let m = i; m <= j; m++) st[m] = M;
     }
     i = j + 1;
   }
