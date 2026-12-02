@@ -234,6 +234,25 @@ export function scenarios(k = 0): Scenario[] {
   }
 
   {
+    // Skiing straight down under the chair at the chair's own 5 m/s, on a
+    // phone that reports no speeds (review fix 5): runs, not rides down.
+    const under = [...L.eagle.pts].reverse();
+    const r = new Rider(DAY0, [-905, 1320], 34 + K);
+    r.queue(60, bottom(L.eagle));
+    r.ride(L.eagle);
+    r.stand(15);
+    r.ski(under, { steady: 5, turnA: 2, turnL: 25, speedMod: 0.05 });
+    r.queue(60, bottom(L.eagle));
+    r.ride(L.eagle);
+    r.stand(15);
+    r.ski(under, { steady: 5, turnA: 0, speedMod: 0 });
+    r.stand(60);
+    const no = { distTol: 0.15, speedTol: 0.25 };
+    out.push(finish('under-chair-no-speed', 'Down under the chair at its speed, small turns then a straight tuck; no reported speeds.', r, { phone: { seed: 34 + K, spdMissing: 1 }, ...no }));
+    out.push(finish('under-chair-no-speed-gps', 'The same without a barometer.', r, { phone: { seed: 35 + K, spdMissing: 1, baro: false }, ...no, vertTol: 0.1 }));
+  }
+
+  {
     // Two lifts out of one base, 18 m apart and parallel for 1.8 km: a chair
     // that stops there and a gondola that goes on 900 m (review fix 3). The
     // ride is the lift whose top the rider got off at.

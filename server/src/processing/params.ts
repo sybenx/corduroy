@@ -222,6 +222,8 @@ export const P = {
   // reported fix speeds; a cable is flat second to second (~0.05), a skier
   // swings through every turn (0.12+).
   DOWN_MATCHED: { cv: 0.22, dopCv: 0.1, latP90: 22, minMoving: 60, minProgress: 150, minProgressShare: 0.35, minDrop: 20 },
+  /** A chair ridden down with no reported speeds must be this steady over 10 s windows: steadier than phone GPS noise lets a chair look (0.06-0.09), so in practice only very clean positions. */
+  DOWN_CHAIR_CV10: 0.03,
   // Downloading with no line: only something very steady and straight, with reported speeds to prove it.
   DOWN_UNMATCHED: { cv: 0.12, dopCv: 0.08, latP90: 10, minMoving: 120, minDrop: 80, vMin: 2.5, vMax: 7.5 },
   /** Rides down, and rides whose direction is a guess, must be within this share of the line's speed. */

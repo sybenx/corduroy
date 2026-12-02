@@ -37,6 +37,8 @@ export interface RideMetrics {
   cv: number;
   /** Spread of reported fix speeds, relative to the median; NaN without them. */
   dopCv: number;
+  /** Spread of along-line speed over 10 s windows, relative to the median; NaN when too short. */
+  cv10: number;
   latP90: number;
   climb: number;
   q: AltQ;
@@ -330,6 +332,7 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
 
   // Measure the ride.
   const va: number[] = [];
+  const v10s: number[] = [];
   const lat: number[] = [];
   const accs: number[] = [];
   let moving = 0;
@@ -343,6 +346,7 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
     const v10 = along(k, 1);
     if (!(v10 >= P.STALL_SPEED_RATIO * vRef)) continue;
     moving++;
+    if (g.kind[k] !== INTERP) v10s.push(v10);
     // A 30 s baseline for steadiness: long enough that GPS noise averages out.
     const a = Math.max(kb, k - 3);
     const b = Math.min(ku, k + 3);
@@ -351,6 +355,7 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
   }
   const vMed = va.length ? median(va) : vRef;
   const cv = va.length >= 4 ? (quantile(va, 0.9) - quantile(va, 0.1)) / (2 * vMed) : 0;
+  const cv10 = v10s.length >= 6 ? (quantile(v10s, 0.9) - quantile(v10s, 0.1)) / (2 * median(v10s)) : NaN;
   // Second-to-second steadiness from reported (Doppler) speeds: a cable moves
   // at one speed, a skier speeds up and slows down through every turn.
   const dop: number[] = [];
@@ -375,6 +380,7 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
     vMed,
     cv,
     dopCv,
+    cv10,
     latP90: latP90(lat),
     climb: z1 - z0,
     q,
@@ -413,6 +419,15 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
   const cvNoise = Math.min(P.CV_NOISE_MAX, (P.CV_NOISE_K * Math.min(m.medAcc, P.LIFT_LAT_ACC_CAP)) / (30 * Math.max(0.2, m.vMed)));
   const fail = (cond: boolean, why: string) => {
     if (cond) reasons.push(why);
+  };
+  // Riding a chair down is rare, and a skier straight down under it at the
+  // chair's own pace looks the same on positions alone: the ride has to show
+  // a cable's steadiness in the phone's reported speeds, or failing those
+  // over 10 s windows (only very clean positions manage that).
+  const chairDown = (line: LiftLine) => {
+    if (line.kind !== 'chair_lift') return;
+    if (Number.isFinite(m.dopCv)) fail(m.dopCv > P.DOWN_MATCHED.dopCv, `reported speed unsteady ${m.dopCv.toFixed(2)}`);
+    else fail(!(m.cv10 <= P.DOWN_CHAIR_CV10), `no reported speed and 10 s cv ${m.cv10.toFixed(2)}`);
   };
   // Whatever the kind of lift, the ride must get further along than GPS wander could.
   fail(Math.abs(m.progress) < P.LIFT_PROG_ACC_K * m.medAcc && !m.open, `progress ${m.progress.toFixed(0)} m is within GPS error (${m.medAcc.toFixed(0)} m)`);
@@ -461,7 +476,8 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
     const [vlo, vhi] = speedRange(c.line.kind);
     fail(m.vMed < vlo || m.vMed > vhi, `speed ${m.vMed.toFixed(2)}`);
     fail(m.cv > R.cv, `unsteady cv ${m.cv.toFixed(2)}`);
-    fail(m.dopCv > R.dopCv, `reported speed unsteady ${m.dopCv.toFixed(2)}`);
+    if (c.line.kind === 'chair_lift') chairDown(c.line);
+    else fail(m.dopCv > R.dopCv, `reported speed unsteady ${m.dopCv.toFixed(2)}`);
     fail(m.latP90 > latAllow(R.latP90), `off line p90 ${m.latP90.toFixed(0)} m`);
     fail(m.movingS < R.minMoving && !m.open, `moving only ${m.movingS} s`);
     const minProg = Math.max(R.minProgress, R.minProgressShare * c.line.line.length);
@@ -914,6 +930,7 @@ function silentRides(ctx: Ctx, rides: Ride[]): Ride[] {
       vMed: (best ? best.line.line.length : chord) / dtS,
       cv: 0,
       dopCv: NaN,
+      cv10: NaN,
       latP90: 0,
       climb,
       q,

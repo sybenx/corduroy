@@ -68,6 +68,8 @@ export interface SkiOpts {
   jumps?: Array<{ at: number; air: number }>;
   env?: Env;
   type?: SegType;
+  /** Hold this speed whatever the grade, braking or tucking (m/s). */
+  steady?: number;
   /** Come to a stop at the end (default true). */
   endStop?: boolean;
 }
@@ -269,7 +271,7 @@ export class Rider {
       const run = Math.max(1, Math.hypot(ahead[0] - p[0], ahead[1] - p[1]));
       const grade = (terrain(p[0], p[1]) - terrain(ahead[0], ahead[1])) / run;
       e = 0.95 * e + 0.05 * this.rng.normal() * 0.6;
-      let target = vBase * Math.min(1.6, Math.max(0.25, 0.35 + 2 * grade)) * (1 + e);
+      let target = o.steady ? o.steady * (1 + 0.2 * e) : vBase * Math.min(1.6, Math.max(0.25, 0.35 + 2 * grade)) * (1 + e);
       if (o.endStop !== false && L - s < 25) target = Math.min(target, Math.max(0.6, (L - s) / 4));
       if (stops.length && s >= stops[0].at * L) {
         const st = stops.shift()!;
