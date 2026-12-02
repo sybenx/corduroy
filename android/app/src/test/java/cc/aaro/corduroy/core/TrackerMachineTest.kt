@@ -669,4 +669,23 @@ class TrackerMachineTest {
         wake(); m.onPressure(749.4); clock.advance(tunables.gpsWindowS * 1000); m.tick() // climbing: a lift
         assertEquals(tunables.pausedCheckMinS, m.session.checkGapS)
     }
+
+    /** Review fix 2: GPS wandering indoors does not keep the tracker Riding all lunch. */
+    @Test fun indoorWanderDoesNotCountAsMovement() {
+        started()
+        // Fixes hop 45 m away and back (accuracy 15 m), with noisy speeds of poor accuracy.
+        feed(125) { i ->
+            val hop = when (i % 4) { 1 -> 0.0004; 3 -> -0.0004; else -> 0.0 }
+            fix(lat = CLAT + hop, acc = 15.0, spd = 2.0, spdAcc = 1.8)
+        }
+        assertEquals(TrackerState.PAUSED, m.session.state)
+        // Two hops in a row beyond the radius are still not movement.
+        val m2 = TrackerMachine(clock, battery, FakePorts())
+        m2.start(config, fix())
+        for (i in 0 until 125) {
+            clock.advance(1000)
+            m2.onFix(fix(lat = CLAT + if (i % 3 == 2) 0.0 else 0.0004, acc = 15.0)); m2.tick()
+        }
+        assertEquals(TrackerState.PAUSED, m2.session.state)
+    }
 }
