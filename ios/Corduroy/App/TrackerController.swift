@@ -217,7 +217,17 @@ final class TrackerController: NSObject, ObservableObject {
             publish()
         }
         log.add("tracker", "START tapped")
-        await model.refreshConfig(reason: "START")
+        if model.config == nil {
+            await model.refreshConfig(reason: "START")
+        } else {
+            // Weak signal at the base: give the refresh a few seconds, then go with the saved copy.
+            let refreshed = OneShot<Void>()
+            Task {
+                await model.refreshConfig(reason: "START")
+                refreshed.resumeAll(())
+            }
+            await refreshed.wait(timeout: 4) { () }
+        }
         if let c = model.config { machine.setConfig(c, now: nowMs()) }
         refreshBattery()
         if let r = machine.precheck(now: nowMs()) {
