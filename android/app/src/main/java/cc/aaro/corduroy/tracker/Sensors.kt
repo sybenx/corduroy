@@ -173,8 +173,8 @@ class MotionDetector(context: Context, private val onMove: () -> Unit) {
     }
 }
 
-/** Latest barometer reading in hPa, while GPS is on. */
-class Barometer(context: Context) : SensorEventListener {
+/** Latest barometer reading in hPa, while GPS is on. [onReading] gets at most one value per second. */
+class Barometer(context: Context, private val onReading: (Double) -> Unit = {}) : SensorEventListener {
     private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val sensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_PRESSURE)
     private var on = false
@@ -197,11 +197,17 @@ class Barometer(context: Context) : SensorEventListener {
     /** Null when there is no barometer or no reading in the last 10 s. */
     fun reading(): Double? = value?.takeIf { SystemClock.elapsedRealtime() - at < 10_000 }
 
+    private var reportedAt = 0L
+
     override fun onSensorChanged(e: SensorEvent) {
         val v = e.values[0].toDouble()
         if (v > 0) {
             value = v
             at = SystemClock.elapsedRealtime()
+            if (at - reportedAt >= 1000) {
+                reportedAt = at
+                onReading(v)
+            }
         }
     }
 

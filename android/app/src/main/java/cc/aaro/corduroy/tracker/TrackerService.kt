@@ -36,6 +36,7 @@ import cc.aaro.corduroy.core.StateEvent
 import cc.aaro.corduroy.core.StopReason
 import cc.aaro.corduroy.core.SystemClock
 import cc.aaro.corduroy.core.TrackerConfig
+import cc.aaro.corduroy.core.TrackerFault
 import cc.aaro.corduroy.core.TrackerMachine
 import cc.aaro.corduroy.core.TrackerPorts
 import cc.aaro.corduroy.core.TrackerState
@@ -45,12 +46,14 @@ import cc.aaro.corduroy.data.PointRow
 import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.data.TrackDb
 import cc.aaro.corduroy.log.DebugLog
+import cc.aaro.corduroy.media.MediaWatcher
 import cc.aaro.corduroy.upload.Uploads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.max
 
 /**
  * The foreground service (type location) that runs the tracker all day.
@@ -58,8 +61,9 @@ import java.util.UUID
  * It starts from the START tap, while the app is on screen, and stays in the
  * foreground through Paused, so going back to Riding never needs a background
  * service start (which Android 12+ restricts). START_STICKY plus the saved
- * session bring it back after the system kills the process; the boot receiver
- * and the wake-up alarm bring it back after a reboot or a long sleep.
+ * session bring it back after the system kills the process; the boot receiver,
+ * the wake-up alarm (at least every watchdog_s) and the watchdog job bring it
+ * back after a reboot or a long sleep, or tell the rider it can't.
  */
 class TrackerService : Service(), TrackerPorts, BatterySource {
 
@@ -81,20 +85,22 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         }
 
         /**
-         * From the background (boot, alarm). Allowed when the app is exempt from
-         * battery optimization or the alarm is exact; if Android still refuses,
-         * the rider gets a notification instead of a silent stop.
+         * From the background (boot, alarm, watchdog). Checks first that
+         * Android will let a location service start from the background; if
+         * not, or if Android still refuses, the rider gets a notification and
+         * the map gets a `fault` instead of a silent stop (or a crash).
          */
         fun sendFromBackground(context: Context, action: String) {
+            PhoneChecks.backgroundBlocker(context)?.let {
+                DebugLog.log("Can't restart tracking from the background: ${it.wire}")
+                FaultReporter.report(context, it)
+                return
+            }
             try {
                 ContextCompat.startForegroundService(context, Intent(context, TrackerService::class.java).setAction(action))
             } catch (e: Exception) {
                 DebugLog.log("Could not restart tracking from the background: ${e.javaClass.simpleName} ${e.message}")
-                Notifications.problem(
-                    context,
-                    "Tracking is on hold",
-                    "Your phone paused Corduroy. Tap to keep recording.",
-                )
+                FaultReporter.report(context, TrackerFault.RESTART_BLOCKED)
             }
         }
     }
@@ -106,6 +112,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     private lateinit var location: LocationEngine
     private lateinit var motion: MotionDetector
     private lateinit var baro: Barometer
+    private lateinit var jumps: JumpSensor
+    private lateinit var media: MediaWatcher
     private lateinit var ridingLock: PowerManager.WakeLock
     private lateinit var netLock: PowerManager.WakeLock
     private var ready = false
@@ -116,6 +124,9 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     private var recordedSinceKick = 0
     private var shownTitle = ""
     private var shownText = ""
+    private var lastHeartbeat = 0L
+    private var lastFaultCheck = 0L
+    private var locationWasOn: Boolean? = null
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -129,7 +140,9 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         machine = TrackerMachine(SystemClock, this, this)
         location = LocationEngine(this, ::onLocation)
         motion = MotionDetector(this) { main.post { machine.onMotion() } }
-        baro = Barometer(this)
+        baro = Barometer(this) { hPa -> main.post { if (ready) machine.onPressure(hPa) } }
+        jumps = JumpSensor(this) { takeoff, airtime -> main.post { onJump(takeoff, airtime) } }
+        media = MediaWatcher(this)
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         ridingLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "corduroy:riding").apply { setReferenceCounted(false) }
         netLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "corduroy:net")
@@ -138,9 +151,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         locationWasOn = Health.locationOn(this)
         registerReceiver(providersReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION))
         if (cc.aaro.corduroy.BuildConfig.DEBUG) {
-            ContextCompat.registerReceiver(
-                this, debugReceiver, IntentFilter(ACTION_DEBUG_MOTION), ContextCompat.RECEIVER_EXPORTED,
-            )
+            ContextCompat.registerReceiver(this, debugReceiver, IntentFilter(ACTION_DEBUG_MOTION), ContextCompat.RECEIVER_EXPORTED)
         }
         runCatching {
             (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).registerDefaultNetworkCallback(netCallback)
@@ -148,7 +159,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         DebugLog.log(
             "Service created. Motion: ${motion.kind}. Barometer: ${if (baro.present) "yes" else "no"}. " +
                 "Battery ${battery?.percent}%${if (battery?.charging == true) " charging" else ""}. " +
-                "Background exemption: ${if (Health.batteryExempt(this)) "yes" else "NO"}",
+                "Background exemption: ${if (Health.batteryExempt(this)) "yes" else "NO"}" +
+                if (PhoneChecks.backgroundRestricted(this)) ". Background RESTRICTED" else "",
         )
         main.post(ticker)
     }
@@ -156,8 +168,13 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         DebugLog.log("Service command: ${action?.substringAfterLast('.') ?: "restart by Android"}")
+        val blocker = PhoneChecks.runBlocker(this)
+        if (blocker != null) {
+            exitBlocked(blocker)
+            return START_NOT_STICKY
+        }
         if (!goForeground()) {
-            stopSelf()
+            exitBlocked(TrackerFault.RESTART_BLOCKED)
             return START_NOT_STICKY
         }
         when (action) {
@@ -173,7 +190,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             }
             else -> {
                 ensureMachine()
-                if (!machine.session.state.active) finishNow()
+                if (!machine.session.state.active) finishNow() else afterActive()
             }
         }
         return START_STICKY
@@ -185,6 +202,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         location.stop()
         motion.disarm()
         baro.stop()
+        jumps.stop()
+        media.stop()
         if (ridingLock.isHeld) ridingLock.release()
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(providersReceiver) }
@@ -196,48 +215,90 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // Location services have no time limit today; log it if that ever changes.
         DebugLog.log("Android asked the service to stop (timeout, type $fgsType)")
+        if (fgsType == ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE) stopSelf()
     }
 
-    private fun goForeground(): Boolean {
-        if (!Health.hasLocation(this)) {
-            DebugLog.log("No location permission: cannot track")
-            Notifications.problem(this, "Corduroy can't see your location", "Tap to turn location back on for Corduroy.")
-            StatusHub.message.value = "Location access is off. Tap Set up to fix it."
-            return false
-        }
-        return try {
-            val (title, text) = notificationText()
-            ServiceCompat.startForeground(
-                this,
-                Notifications.ID_TRACKING,
-                Notifications.tracking(this, title, text),
-                if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
-            )
-            StatusHub.serviceRunning.value = true
-            true
-        } catch (e: Exception) {
-            DebugLog.log("Could not go foreground: ${e.javaClass.simpleName} ${e.message}")
-            Notifications.problem(this, "Tracking is on hold", "Your phone paused Corduroy. Tap to keep recording.")
-            false
-        }
+    /**
+     * Android crashes an app whose service was started with
+     * startForegroundService but never calls startForeground. When tracking
+     * can't run (no location permission), satisfy that with a short service
+     * on Android 14+ (it needs no location permission), report the fault and
+     * stop at once.
+     */
+    private fun exitBlocked(fault: TrackerFault) {
+        runCatching {
+            val type = when {
+                Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
+                Build.VERSION.SDK_INT >= 29 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                else -> 0
+            }
+            val (title, text) = faultText(fault)
+            ServiceCompat.startForeground(this, Notifications.ID_TRACKING, Notifications.tracking(this, title, text), type)
+        }.onFailure { DebugLog.log("Could not satisfy the foreground start: ${it.javaClass.simpleName}") }
+        DebugLog.log("Tracker can't run: ${fault.wire}")
+        StatusHub.message.value = faultText(fault).second
+        FaultReporter.report(this, fault)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        StatusHub.serviceRunning.value = false
+        stopSelf()
+    }
+
+    private fun goForeground(): Boolean = try {
+        val (title, text) = notificationText()
+        ServiceCompat.startForeground(
+            this,
+            Notifications.ID_TRACKING,
+            Notifications.tracking(this, title, text),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
+        )
+        StatusHub.serviceRunning.value = true
+        true
+    } catch (e: Exception) {
+        DebugLog.log("Could not go foreground: ${e.javaClass.simpleName} ${e.message}")
+        false
     }
 
     /** The wake-up alarm fired while the service is alive. */
     fun tickNow() {
         if (!ready) return
+        heartbeat(force = true)
         machine.tick()
     }
 
     private fun ensureMachine() {
         if (ready) return
         ready = true
+        prefs.reportedFault = null
         machine.restore(prefs.config(), prefs.session())
-        if (machine.session.state.active && !Health.locationOn(this)) {
-            Notifications.problem(this, "Location is off", "Corduroy can't record your runs. Tap to turn it back on.")
-        }
+        afterActive()
         publish()
+    }
+
+    /** Things that run whenever a session is (still) active in this process. */
+    private fun afterActive() {
+        if (!machine.session.state.active) return
+        refreshFault()
+        WatchdogWorker.schedule(this)
+        media.start(machine.session.startedAt)
+        heartbeat(force = true)
+    }
+
+    private fun heartbeat(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (force || now - lastHeartbeat >= 30_000) {
+            lastHeartbeat = now
+            prefs.lastAliveAt = now
+        }
+    }
+
+    private fun refreshFault() {
+        if (!ready || !machine.session.state.active) return
+        val f = PhoneChecks.runningFault(this)
+        if (f != machine.session.fault) {
+            machine.setFault(f)
+            if (f != null) faultText(f).let { (t, x) -> Notifications.problem(this, t, x) } else Notifications.clearProblem(this)
+        }
     }
 
     // ------------------------------------------------------------------ START / STOP
@@ -265,22 +326,26 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                     return@post
                 }
                 DebugLog.log("START: finding the phone's position")
-                locateAndStart(cfg, fresh = false)
+                val budget = (cfg?.tunables?.startFixTimeoutS ?: 20) * 1000L
+                locateAndStart(cfg, fresh = false, deadline = System.currentTimeMillis() + budget)
             }
         }
     }
 
     /**
-     * A recent cached position makes START instant. If that one says "outside",
-     * look again with a fresh fix before saying no: the rider may have just arrived.
+     * A recent cached position makes START instant. If that one says
+     * "outside", look again with a fresh fix before saying no: the rider may
+     * have just arrived. Both looks together stay within start_fix_timeout_s.
      */
-    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean) {
-        location.current(30_000, if (fresh) 0 else 20_000) { loc ->
+    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean, deadline: Long) {
+        val left = max(3000L, deadline - System.currentTimeMillis())
+        location.current(left, if (fresh) 0 else 20_000) { loc ->
             main.post {
                 val fix = loc?.let(::toFix)
                 if (fix != null) DebugLog.log("START ${if (fresh) "fresh" else "recent"} fix: acc ${fix.acc?.toInt()} m")
-                if (!fresh && fix != null && cfg != null && machine.pastEdgeM(cfg, fix) > 0) {
-                    locateAndStart(cfg, fresh = true)
+                val outside = fix != null && cfg != null && (machine.pastEdgeM(cfg, fix) ?: 0.0) > 0
+                if (!fresh && outside && deadline - System.currentTimeMillis() > 3000) {
+                    locateAndStart(cfg, fresh = true, deadline = deadline)
                     return@post
                 }
                 when (val r = machine.start(cfg, fix)) {
@@ -290,6 +355,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                         StatusHub.starting.value = false
                         Notifications.clearProblem(this@TrackerService)
                         NotificationManagerCompat.from(this@TrackerService).cancel(Notifications.ID_STOPPED)
+                        afterActive()
                         publish()
                     }
                 }
@@ -312,10 +378,13 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         location.stop()
         motion.disarm()
         baro.stop()
+        jumps.stop()
+        media.stop()
         if (ridingLock.isHeld) ridingLock.release()
         Alarms.set(this, null)
         Uploads.kickPoints(this)
         Uploads.kickEvents(this)
+        Uploads.kickMedia(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         StatusHub.serviceRunning.value = false
         stopSelf()
@@ -328,6 +397,12 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             if (ready && machine.session.state.active) {
                 machine.tick()
                 watchGps()
+                heartbeat()
+                val now = System.currentTimeMillis()
+                if (now - lastFaultCheck >= 60_000) {
+                    lastFaultCheck = now
+                    refreshFault()
+                }
             }
             main.postDelayed(this, 2000)
         }
@@ -342,9 +417,16 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         }
     }
 
+    private var lastSpeed = 0.0
+    private var lastSpeedAt = 0L
+
     private fun onLocation(loc: Location) {
         if (!ready) return
         lastFixAt = System.currentTimeMillis()
+        if (loc.hasSpeed()) {
+            lastSpeed = loc.speed.toDouble()
+            lastSpeedAt = lastFixAt
+        }
         if (noFixLogged) {
             noFixLogged = false
             DebugLog.log("GPS fixes back")
@@ -361,7 +443,24 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         spd = if (loc.hasSpeed()) loc.speed.toDouble() else null,
         acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
         p = baro.reading(),
+        spdAcc = if (Build.VERSION.SDK_INT >= 26 && loc.hasSpeedAccuracy()) loc.speedAccuracyMetersPerSecond.toDouble() else null,
     )
+
+    private fun onJump(takeoff: Long, airtimeMs: Long) {
+        if (!ready || machine.session.state != TrackerState.RIDING) return
+        val tun = machine.config?.tunables ?: return
+        if (airtimeMs < tun.jumpMinAirtimeMs) return
+        // Only while actually moving: a phone dropped in the lift line is not a jump.
+        if (System.currentTimeMillis() - lastSpeedAt > 15_000 || lastSpeed < tun.moveSpeedMps) return
+        DebugLog.log("Jump: ${airtimeMs} ms in the air")
+        val id = UUID.randomUUID().toString()
+        val json = org.json.JSONObject().put("id", id).put("t", takeoff).put("type", "jump").put("airtime_ms", airtimeMs)
+        val dao = TrackDb.get(this).dao()
+        io.launch {
+            runCatching { dao.insertEvent(EventRow(id, takeoff, json.toString())) }
+            Uploads.kickEvents(this@TrackerService)
+        }
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -382,9 +481,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         return Battery(level * 100 / scale, plugged)
     }
 
-    override fun read(): Battery? = battery
-
-    private var locationWasOn: Boolean? = null
+    /** The broadcast's reading; before the first one, ask BatteryManager directly. */
+    override fun read(): Battery? = battery ?: PhoneChecks.batteryPercent(this)?.let { Battery(it, false) }
 
     private val providersReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -392,11 +490,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             if (on == locationWasOn) return // one change sends a broadcast per provider
             locationWasOn = on
             DebugLog.log("Location setting changed: ${if (on) "on" else "OFF"}")
-            if (!on && ready && machine.session.state.active) {
-                Notifications.problem(c, "Location is off", "Corduroy can't record your runs. Tap to turn it back on.")
-            } else if (on) {
-                Notifications.clearProblem(c)
-            }
+            refreshFault()
         }
     }
 
@@ -456,6 +550,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         if (!on) {
             location.stop()
             baro.stop()
+            jumps.stop()
             if (ridingLock.isHeld) ridingLock.release()
             return
         }
@@ -466,9 +561,10 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             // At full rate the CPU is busy anyway; hold it awake so timers and pings run.
             // In battery saver mode let it sleep between fixes.
             if (intervalMs <= 5000) ridingLock.acquire(10 * 60 * 1000L) else if (ridingLock.isHeld) ridingLock.release()
+            if (machine.session.state == TrackerState.RIDING) jumps.start() else jumps.stop()
         } catch (e: SecurityException) {
             DebugLog.log("GPS refused: no permission")
-            Notifications.problem(this, "Corduroy can't see your location", "Tap to turn location back on for Corduroy.")
+            FaultReporter.report(this, PhoneChecks.runBlocker(this) ?: TrackerFault.NO_PERMISSION)
         }
     }
 
@@ -496,7 +592,9 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 val r = Api(prefs.server, token).live(body)
                 if (r.ok) {
                     prefs.lastLiveOkAt = System.currentTimeMillis()
-                    if (ping.state != TrackerState.RIDING) DebugLog.log("Live update sent (${ping.state.wire})")
+                    if (ping.state != TrackerState.RIDING || ping.fault != null) {
+                        DebugLog.log("Live update sent (${ping.state.wire}${ping.fault?.let { ", ${it.wire}" } ?: ""})")
+                    }
                 } else {
                     DebugLog.log("Live update refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
                     if (r.code == 401) prefs.needsJoin = true
@@ -548,6 +646,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         if (starting) return "Starting" to "Finding where you are..."
         if (!ready) return "Corduroy" to "Getting ready"
         val s = machine.session
+        s.fault?.let { return faultText(it) }
         return when (s.state) {
             TrackerState.RIDING -> "Recording" to (if (s.lowPower) "Battery saver on. " else "") + s.reason
             TrackerState.PAUSED -> "Paused" to s.reason
@@ -569,6 +668,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
 /** Wakes the tracker at the machine's next deadline, even in Doze. */
 object Alarms {
+    private var lastAt: Long? = null
+
     private fun pi(context: Context) = PendingIntent.getBroadcast(
         context,
         7,
@@ -579,12 +680,14 @@ object Alarms {
     fun set(context: Context, at: Long?) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         if (at == null) {
+            lastAt = null
             am.cancel(pi(context))
             return
         }
-        // Never closer than 5 s; never let a long Paused stretch go unchecked for more than 15 min.
-        val now = System.currentTimeMillis()
-        val t = at.coerceIn(now + 5_000, now + 15 * 60_000)
+        // Never closer than 5 s. The machine already caps it at watchdog_s.
+        val t = max(at, System.currentTimeMillis() + 5_000)
+        if (t == lastAt) return // the 2 s tick asks for the same time again and again
+        lastAt = t
         try {
             if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t, pi(context))
@@ -618,10 +721,6 @@ class BootReceiver : BroadcastReceiver() {
         val s = Prefs(context).session()
         DebugLog.log("Phone event: ${intent.action?.substringAfterLast('.')}; tracker was ${s.state}")
         if (!s.state.active) return
-        if (!Health.hasLocation(context)) {
-            Notifications.problem(context, "Corduroy can't see your location", "Tap to turn location back on for Corduroy.")
-            return
-        }
         TrackerService.sendFromBackground(context, TrackerService.ACTION_RESUME)
     }
 }
@@ -630,6 +729,9 @@ class BootReceiver : BroadcastReceiver() {
 object Health {
     fun hasLocation(c: Context) =
         ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun hasCoarse(c: Context) =
+        ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     fun hasBackground(c: Context) = Build.VERSION.SDK_INT < 29 ||
         ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED

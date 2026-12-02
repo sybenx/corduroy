@@ -20,6 +20,15 @@
         android:name="android.permission.SCHEDULE_EXACT_ALARM"
         android:maxSdkVersion="32" />
 
+    <!-- Photos and videos taken while tracking go to the group map. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />
 
@@ -48,7 +57,7 @@
         <service
             android:name=".tracker.TrackerService"
             android:exported="false"
-            android:foregroundServiceType="location"
+            android:foregroundServiceType="location|shortService"
             android:stopWithTask="false" />
 
         <receiver
@@ -63,6 +72,15 @@
         <receiver
             android:name=".tracker.AlarmReceiver"
             android:exported="false" />
+
+        <!-- Chat alerts; only active in builds made with google-services.json. -->
+        <service
+            android:name=".push.ChatPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

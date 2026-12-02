@@ -58,6 +58,7 @@ import cc.aaro.corduroy.core.TrackerState
 import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.data.TrackDb
 import cc.aaro.corduroy.log.DebugLog
+import cc.aaro.corduroy.media.MediaWatcher
 import cc.aaro.corduroy.tracker.Health
 import cc.aaro.corduroy.tracker.StatusHub
 import cc.aaro.corduroy.tracker.TrackerService
@@ -70,14 +71,24 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class Checks(val location: Boolean, val always: Boolean, val notify: Boolean, val battery: Boolean, val locationOn: Boolean) {
+private data class Checks(
+    val location: Boolean,
+    val always: Boolean,
+    val notify: Boolean,
+    val battery: Boolean,
+    val locationOn: Boolean,
+    val photos: Boolean,
+) {
     val ready get() = location && always && notify && battery
-    val missing get() = listOf(!location, !always, !notify, !battery).count { it }
+    val missing get() = listOf(!location, !always, !notify, !battery, !photos).count { it }
 }
 
 private fun checks(c: Context) = Checks(
     Health.hasLocation(c), Health.hasBackground(c), Health.hasNotifications(c), Health.batteryExempt(c), Health.locationOn(c),
+    MediaWatcher.canRead(c),
 )
+
+
 
 private fun timeText(t: Long): String = if (t <= 0) "Not yet" else SimpleDateFormat("h:mm a", Locale.US).format(Date(t)).lowercase(Locale.US)
 
@@ -93,6 +104,8 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     val configVersion by ConfigHub.version.collectAsState()
     var check by remember { mutableStateOf(checks(context)) }
     var pending by remember { mutableIntStateOf(0) }
+    var pendingPhotos by remember { mutableIntStateOf(0) }
+    var confirmLeave by remember { mutableStateOf<String?>(null) }
     var lastUpload by remember { mutableLongStateOf(prefs.lastUploadAt) }
     var lastLive by remember { mutableLongStateOf(prefs.lastLiveOkAt) }
     var battery by remember { mutableStateOf<Int?>(null) }
@@ -110,7 +123,8 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         while (true) {
-            pending = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().pointCount() }.getOrDefault(0) }
+            pending = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().pendingPointCount() }.getOrDefault(0) }
+            pendingPhotos = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().mediaPending() }.getOrDefault(0) }
             lastUpload = prefs.lastUploadAt
             lastLive = prefs.lastLiveOkAt
             battery = StatusHub.battery.value ?: batteryPercent(context)
@@ -132,10 +146,14 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     val background = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { next() }
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { next() }
     val batteryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { next() }
+    val photosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        next()
+        if (MediaWatcher.canRead(context) && TrackerService.instance != null) TrackerService.send(context, TrackerService.ACTION_RESUME)
+    }
     next = {
         check = checks(context)
         var launched = false
-        while (!launched && step[0] < 4) {
+        while (!launched && step[0] < 5) {
             step[0]++
             when (step[0]) {
                 1 -> if (!check.location) {
@@ -156,6 +174,10 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")),
                         )
                     }.isSuccess
+                }
+                5 -> if (!check.photos) {
+                    photosLauncher.launch(MediaWatcher.permissions())
+                    launched = true
                 }
             }
         }
@@ -276,6 +298,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                         if (Build.VERSION.SDK_INT >= 29) SetupLine("Location all the time", check.always)
                         if (Build.VERSION.SDK_INT >= 33) SetupLine("Notifications", check.notify)
                         SetupLine("Keep running in the background", check.battery)
+                        SetupLine("Share photos you take while skiing", check.photos)
                         Button(onClick = { runSetup(thenStart = false) }, modifier = Modifier.fillMaxWidth()) {
                             Text("Set up (${check.missing} ${if (check.missing == 1) "tap" else "taps"})")
                         }
@@ -291,6 +314,10 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                     "Track uploaded",
                     timeText(lastUpload) + if (pending > 0) ", more on the way" else "",
                 )
+                if (pendingPhotos > 0) InfoRow("Photos to share", "$pendingPhotos")
+                if (check.ready && !check.photos) {
+                    TextButton(onClick = { step[0] = 4; next() }) { Text("Share photos you take while skiing", fontSize = 14.sp) }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Upload over cell data")
@@ -320,14 +347,33 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                 Text("Version ${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " (test build)" else ""}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!s.state.active) {
                     TextButton(onClick = {
-                        Thread { runCatching { TrackDb.get(context).clearAllTables() } }.start()
-                        prefs.forget()
-                        StatusHub.session.value = null
-                        onLeave()
+                        val warn = cc.aaro.corduroy.core.LeaveRules.unsentWarning(pending, pendingPhotos)
+                        if (warn != null) {
+                            confirmLeave = warn
+                        } else {
+                            leaveGroup(context, prefs)
+                            onLeave()
+                        }
                     }) { Text("Join as someone else", fontSize = 13.sp) }
                 }
             }
         }
+    }
+
+    confirmLeave?.let { warn ->
+        AlertDialog(
+            onDismissRequest = { confirmLeave = null },
+            title = { Text("Join as someone else?") },
+            text = { Text("$warn Connect to wifi first to keep it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLeave = null
+                    leaveGroup(context, prefs)
+                    onLeave()
+                }) { Text("Delete and continue") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLeave = null }) { Text("Keep it") } },
+        )
     }
 
     if (confirmStop) {
@@ -344,6 +390,13 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
             dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("Keep recording") } },
         )
     }
+}
+
+private fun leaveGroup(context: Context, prefs: Prefs) {
+    DebugLog.log("Leaving the group on this phone")
+    Thread { runCatching { TrackDb.get(context).clearAllTables() } }.start()
+    prefs.forget()
+    StatusHub.session.value = null
 }
 
 @Composable
