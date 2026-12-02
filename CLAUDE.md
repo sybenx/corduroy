@@ -1,0 +1,23 @@
+# Corduroy: notes for agents
+
+Spec: https://claude.ai/artifact/Aj7jiHqYgzbStArxygj3xy ("Family ski tracker: build spec"). Read it before building a piece.
+
+## The contract comes first
+
+- `schema/openapi.yaml` is the API. Server, Android, iPhone and web all build against it.
+- Need a field or endpoint that is not there? Change `schema/openapi.yaml` in its own commit first, lint it, then the code. Never let one codebase drift from it.
+- Keep the conventions in its `info.description`: UTC ms times, local dates in the resort's zone, SI units, client-generated UUIDs for batches, events, messages and media, trips assigned by the server.
+- Timings and thresholds come from `GET /api/tracker/config` (`Tunables`). Never compile them into the apps: the iPhone build expires after 7 days and can only be reinstalled over a cable.
+
+## Rules from the spec
+
+- Nothing is hardcoded to Vail. A resort is a name and a boundary.
+- A tracker fault must never drain a phone without the rider knowing.
+- No Overpass API calls, at build time or run time.
+
+## Rules from Aaron
+
+- Build the most convenient app first. Copy and docs describe what it does and how easy it is; never pitch privacy or security as a feature.
+- No new Cloudflare resources (Workers, Pages, R2, DNS records, tunnel routes) without his explicit yes for that one thing. Host on his own machines.
+- No em dashes in user-facing copy.
+- Clean up what you start: one emulator (the shared `keykintest` AVD), one dev server, one test browser at a time; close each in the same turn; never kill what another session started. Gradle daemons may stay with a 20-minute idle timeout in `gradle.properties`.

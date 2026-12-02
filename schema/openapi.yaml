@@ -1,0 +1,1457 @@
+openapi: 3.1.0
+info:
+  title: Corduroy API
+  version: 0.1.0
+  summary: The one contract the server, Android app, iPhone tracker and web map all speak.
+  description: |
+    JSON over HTTPS. This file is the source of truth: change it first, then the code.
+
+    Conventions (hold these in every codebase):
+
+    - **Times** are integer UTC milliseconds (`t`, `start`, `end`, `taken_at`).
+      They are shown in the resort's timezone.
+    - **Dates** (`YYYY-MM-DD`) are local dates in the resort's timezone. A day is
+      a trip plus a local date; it is not stored as its own row.
+    - **Units** are SI: meters, meters per second, hPa. Field names say the unit
+      where it is not obvious (`vertical_m`, `top_speed_mps`).
+    - **Ids** are UUID strings. Clients generate the ids of batches, events,
+      messages and media, so a retried upload never duplicates data. Sending the
+      same id twice returns the original result with `200`.
+    - **Trips are never sent by clients.** The server assigns each point, event,
+      message and media item to the rider's trip that covers its time. Anything
+      outside every trip is accepted and dropped.
+    - **Auth:** writes need `Authorization: Bearer <rider token>` from `/api/join`.
+      Reads are open; a valid token on a read also returns media from riders
+      whose media is not public.
+    - **Errors** use the `Error` body with a stable `error` code.
+    - **Tunables** (timeouts, rates, battery thresholds) come from
+      `/api/tracker/config`, never from constants compiled into the apps, so the
+      test day can retune every phone without a reinstall.
+servers:
+  - url: /
+security:
+  - {}
+tags:
+  - name: join
+    description: Group code, riders, devices.
+  - name: tracking
+    description: What the trackers send.
+  - name: media
+    description: Photos and videos, chunked and resumable.
+  - name: chat
+    description: Group chat.
+  - name: read
+    description: What the web map reads.
+  - name: imports
+    description: Garmin FIT and OwnTracks fallback.
+  - name: push
+    description: Push targets for chat alerts.
+
+paths:
+  /api/health:
+    get:
+      operationId: health
+      summary: Liveness check.
+      responses:
+        "200":
+          description: Server is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, version]
+                properties:
+                  ok: { type: boolean, const: true }
+                  version: { type: string, description: "API version this server implements." }
+
+  # ---------------------------------------------------------------- join
+
+  /api/group/riders:
+    get:
+      tags: [join]
+      operationId: getGroupForJoin
+      summary: Check a group code and list names and colors already taken, for the join screen.
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Code is valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JoinScreen" }
+        "403": { $ref: "#/components/responses/BadCode" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/join:
+    post:
+      tags: [join]
+      operationId: join
+      summary: Join as a new rider, or add this device to an existing rider.
+      description: |
+        New rider: send `name` and `color`. Second device for someone who already
+        joined: send `rider_id` instead. Either way the response carries a
+        long-lived token the device keeps; nobody types the code again on it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JoinRequest" }
+      responses:
+        "200":
+          description: Joined.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JoinResponse" }
+        "403": { $ref: "#/components/responses/BadCode" }
+        "409":
+          description: Name or color already taken in this group (`name_taken`, `color_taken`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Invalid" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/me:
+    get:
+      tags: [join]
+      operationId: getMe
+      summary: The rider and device this token belongs to.
+      security: [{ riderToken: [] }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [join]
+      operationId: updateMe
+      summary: Change name, color or media visibility.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RiderUpdate" }
+      responses:
+        "200":
+          description: Updated rider.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rider" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: Name or color already taken.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /api/me/avatar:
+    put:
+      tags: [join]
+      operationId: putAvatar
+      summary: Set the profile picture. The server crops and resizes it.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          image/jpeg: { schema: { type: string, format: binary } }
+          image/png: { schema: { type: string, format: binary } }
+          image/webp: { schema: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Updated rider with `avatar_url` set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rider" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+    delete:
+      tags: [join]
+      operationId: deleteAvatar
+      summary: Remove the profile picture.
+      security: [{ riderToken: [] }]
+      responses:
+        "204": { description: "Removed." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/group:
+    get:
+      tags: [read]
+      operationId: getGroup
+      summary: Public view of a group and its riders, for the map.
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Group" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- tracking
+
+  /api/tracker/config:
+    get:
+      tags: [tracking]
+      operationId: getTrackerConfig
+      summary: Everything a tracker needs to run the day, in one call.
+      description: |
+        Trackers fetch this when START is tapped and whenever they come online,
+        and cache the last copy so START works with no signal. It carries the
+        active trip, the resort boundary and every tunable. Nothing in it is
+        specific to one resort.
+      security: [{ riderToken: [] }]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TrackerConfig" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/live:
+    post:
+      tags: [tracking]
+      operationId: postLive
+      summary: One live ping.
+      description: |
+        Sent every `live_interval_s` while Riding, over cell, and once on every
+        state change (so the server sees Paused and Stopped right away, which
+        releases held chat pushes). Small on purpose; the detailed track goes
+        through `/api/points/batch`.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LivePing" }
+      responses:
+        "204": { description: "Accepted." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /api/points/batch:
+    post:
+      tags: [tracking]
+      operationId: postPointsBatch
+      summary: Upload a batch of detailed track points.
+      description: |
+        Body is gzipped newline-delimited JSON, one `Point` per line, sent with
+        `Content-Encoding: gzip`. The batch id makes retries safe: a repeat
+        returns `200` with `duplicate: true`. The phone deletes its local copy
+        only after a `200`.
+      security: [{ riderToken: [] }]
+      parameters:
+        - name: X-Batch-Id
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Content-Encoding
+          in: header
+          required: true
+          schema: { type: string, const: gzip }
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              description: One `Point` object per line (shown here as an array for tooling).
+              type: array
+              items: { $ref: "#/components/schemas/Point" }
+      responses:
+        "200":
+          description: Stored (or already stored).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BatchResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /api/events:
+    post:
+      tags: [tracking]
+      operationId: postEvents
+      summary: Jumps and tracker state changes.
+      description: Each event carries its own client id; repeats are ignored.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items: { $ref: "#/components/schemas/EventIn" }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BatchResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  # ---------------------------------------------------------------- media
+
+  /api/media:
+    post:
+      tags: [media]
+      operationId: createMedia
+      summary: Register a photo or video and get its upload slots.
+      description: |
+        Step 1 of an upload. Idempotent on `id`: calling it again returns the
+        same record with how many bytes of each variant the server already has,
+        which is how a client resumes after a restart.
+
+        Step 2: send each variant with `PATCH /api/media/{id}/{variant}` in
+        chunks. Upload `preview` first, `original` after (wifi by default).
+        The item shows on the map once its preview is complete.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MediaCreate" }
+      responses:
+        "200":
+          description: Registered (or already registered).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaUpload" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /api/media/{id}/{variant}:
+    parameters:
+      - $ref: "#/components/parameters/MediaId"
+      - $ref: "#/components/parameters/MediaVariant"
+    head:
+      tags: [media]
+      operationId: getMediaOffset
+      summary: How many bytes of this variant the server has.
+      security: [{ riderToken: [] }]
+      responses:
+        "200":
+          description: OK.
+          headers:
+            Upload-Offset: { $ref: "#/components/headers/UploadOffset" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [media]
+      operationId: uploadMediaChunk
+      summary: Append one chunk of a variant.
+      description: |
+        `Upload-Offset` must equal the bytes the server already has, else `409`
+        with the right offset in the same header; the client seeks and resends.
+        Chunks are at most `max_chunk_bytes` from `/api/tracker/config`
+        (8 MiB), which keeps every request under proxy upload caps.
+        The chunk that reaches the declared size completes the variant.
+      security: [{ riderToken: [] }]
+      parameters:
+        - name: Upload-Offset
+          in: header
+          required: true
+          schema: { type: integer, minimum: 0, format: int64 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Chunk stored.
+          headers:
+            Upload-Offset: { $ref: "#/components/headers/UploadOffset" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaUpload" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Offset mismatch (`offset_mismatch`). The header carries the server's offset.
+          headers:
+            Upload-Offset: { $ref: "#/components/headers/UploadOffset" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422":
+          description: Checksum mismatch on completion (`checksum_mismatch`). The variant is reset to offset 0.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      tags: [media, read]
+      operationId: getMediaFile
+      summary: Download a variant. Private media needs a group token.
+      parameters:
+        - name: download
+          in: query
+          description: "When true, served as an attachment (`Content-Disposition`) under the original file name."
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: The file.
+          content:
+            "*/*": { schema: { type: string, format: binary } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/media/{id}:
+    parameters:
+      - $ref: "#/components/parameters/MediaId"
+    patch:
+      tags: [media]
+      operationId: updateMedia
+      summary: Change one item's visibility. Owner only.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public]
+              properties:
+                public: { type: boolean }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Media" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [media]
+      operationId: deleteMedia
+      summary: Delete one item. Owner only.
+      security: [{ riderToken: [] }]
+      responses:
+        "204": { description: "Deleted." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- chat
+
+  /api/messages:
+    post:
+      tags: [chat]
+      operationId: postMessage
+      summary: Send a chat message.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MessageIn" }
+      responses:
+        "200":
+          description: Stored (or already stored).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Message" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  # ---------------------------------------------------------------- read
+
+  /api/stream:
+    get:
+      tags: [read]
+      operationId: stream
+      summary: Server-sent stream of everything live.
+      description: |
+        `text/event-stream`. On connect the server sends one `snapshot` event
+        with the latest ping of every rider in the current trip, then each
+        change as it happens. A reconnect simply gets a fresh snapshot; there is
+        no replay by `Last-Event-ID`. A comment line (`: keepalive`) is sent
+        every 20 s so proxies keep the connection open.
+
+        Each SSE frame is `event: <type>` plus `data: <JSON>`, where the JSON is
+        the matching `StreamEvent` variant (its `type` field repeats the event
+        name). The `Authorization` header is optional and only adds private
+        media; browsers send it through `fetch` streaming, since `EventSource`
+        cannot set headers.
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+      responses:
+        "200":
+          description: Event stream.
+          content:
+            text/event-stream:
+              schema: { $ref: "#/components/schemas/StreamEvent" }
+
+  /api/trips:
+    get:
+      tags: [read]
+      operationId: listTrips
+      summary: Trips for the group, newest first, with resort and dates.
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [trips]
+                properties:
+                  trips:
+                    type: array
+                    items: { $ref: "#/components/schemas/Trip" }
+
+  /api/trips/{id}/days/{date}:
+    parameters:
+      - $ref: "#/components/parameters/TripId"
+      - $ref: "#/components/parameters/LocalDate"
+    get:
+      tags: [read]
+      operationId: getDay
+      summary: Tracks, segments, events, media, messages and stats for one day.
+      description: |
+        Everything the timeline needs for one local date. Private media is
+        left out unless a group token is sent. Send with `Accept-Encoding: gzip`;
+        tracks are columnar to keep a full day of 1 Hz fixes small.
+      parameters:
+        - name: since
+          in: query
+          description: Only return data with time after this (UTC ms). Used to top up an open day after a reconnect.
+          schema: { type: integer, format: int64 }
+        - name: rider
+          in: query
+          description: Only this rider.
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Day" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/trips/{id}/days/{date}/media.zip:
+    parameters:
+      - $ref: "#/components/parameters/TripId"
+      - $ref: "#/components/parameters/LocalDate"
+    get:
+      tags: [read, media]
+      operationId: downloadDayMedia
+      summary: Every original from one day as a zip, streamed. Same visibility rule as the day.
+      responses:
+        "200":
+          description: Zip archive.
+          content:
+            application/zip: { schema: { type: string, format: binary } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/resorts/{id}/package:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [read]
+      operationId: getResortPackage
+      summary: The resort's map package manifest. Files it lists are static and cacheable.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResortPackage" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ---------------------------------------------------------------- imports
+
+  /api/import/fit:
+    post:
+      tags: [imports]
+      operationId: importFit
+      summary: Upload a Garmin FIT file for the uploader's rider.
+      description: |
+        Raw FIT bytes. Idempotent on file content: uploading the same file again
+        returns the first result. Where Garmin and phone points overlap, track
+        processing prefers Garmin.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/vnd.ant.fit: { schema: { type: string, format: binary } }
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Imported.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FitImportResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /api/owntracks:
+    post:
+      tags: [imports]
+      operationId: owntracks
+      summary: Fallback ingest for the stock OwnTracks app in HTTP mode.
+      description: |
+        Set OwnTracks to HTTP mode with this URL. Authentication: Basic, with
+        any username and the rider token as the password (Bearer also works).
+        `location` messages become a live ping and a point (source
+        `owntracks`); other `_type`s are accepted and ignored. The boundary rule
+        still applies on the server: points outside boundary plus buffer are
+        dropped. Responds with an empty JSON array, as OwnTracks expects.
+      security: [{ riderBasic: [] }, { riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OwnTracksMessage" }
+      responses:
+        "200":
+          description: Accepted.
+          content:
+            application/json:
+              schema: { type: array, maxItems: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ---------------------------------------------------------------- push
+
+  /api/push/vapid-key:
+    get:
+      tags: [push]
+      operationId: getVapidKey
+      summary: Public key the web map needs to subscribe to web push.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [public_key]
+                properties:
+                  public_key: { type: string, description: "VAPID public key, base64url." }
+
+  /api/device/push:
+    put:
+      tags: [push]
+      operationId: setPushTarget
+      summary: Register or replace this device's push target.
+      description: |
+        Android sends its Firebase Cloud Messaging token; the home-screen web
+        app sends its web push subscription. Chat pushes to a rider who is
+        Riding are held on the server and released when they go Paused or
+        Stopped.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PushTarget" }
+      responses:
+        "204": { description: "Saved." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Invalid" }
+    delete:
+      tags: [push]
+      operationId: clearPushTarget
+      summary: Stop push to this device.
+      security: [{ riderToken: [] }]
+      responses:
+        "204": { description: "Cleared." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+components:
+  securitySchemes:
+    riderToken:
+      type: http
+      scheme: bearer
+      description: Long-lived rider token from `/api/join`. Opaque string.
+    riderBasic:
+      type: http
+      scheme: basic
+      description: OwnTracks only. Any username; password is the rider token.
+
+  parameters:
+    GroupId:
+      name: group
+      in: query
+      required: false
+      description: Group id. Omitted means the server's default group.
+      schema: { type: string, format: uuid }
+    TripId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    LocalDate:
+      name: date
+      in: path
+      required: true
+      description: Local date in the resort's timezone.
+      schema: { type: string, format: date }
+    MediaId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MediaVariant:
+      name: variant
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/MediaVariant" }
+
+  headers:
+    UploadOffset:
+      description: Bytes of this variant the server holds.
+      schema: { type: integer, minimum: 0, format: int64 }
+
+  responses:
+    Unauthorized:
+      description: Missing or unknown token (`unauthorized`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Token is valid but not allowed here (`forbidden`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BadCode:
+      description: Wrong group code (`bad_code`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: No such thing, or not visible without a token (`not_found`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Invalid:
+      description: Body failed validation (`invalid`). `details` names the fields.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: Body over the size limit (`too_large`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Too many code attempts (`rate_limited`). Retry after the `Retry-After` seconds.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    # ------------------------------------------------------------ primitives
+
+    Id:
+      type: string
+      format: uuid
+    TimeMs:
+      type: integer
+      format: int64
+      minimum: 0
+      description: UTC milliseconds since the Unix epoch.
+    Color:
+      type: string
+      pattern: "^#[0-9a-f]{6}$"
+      description: Lowercase hex RGB, one of the group's palette.
+    TrackerState:
+      type: string
+      enum: [riding, paused, stopped]
+      description: |
+        `riding`: full-rate GPS. `paused`: GPS off, motion sensor on, resumes by
+        itself. `stopped`: off until START. (The app's fourth state, Off, is
+        never sent: a phone in Off sends nothing.)
+    StopReason:
+      type: string
+      enum: [boundary, day_over, user, low_battery]
+      description: |
+        Why tracking went to `stopped`. `boundary`: outside boundary plus buffer
+        for `outside_stop_s`. `day_over`: lifts-close plus `day_over_after_min`.
+        `user`: STOP tapped. `low_battery`: under `battery_stop_pct`.
+    Platform:
+      type: string
+      enum: [android, ios, web]
+
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Stable machine code.
+          enum:
+            - bad_code
+            - unauthorized
+            - forbidden
+            - not_found
+            - invalid
+            - name_taken
+            - color_taken
+            - offset_mismatch
+            - checksum_mismatch
+            - too_large
+            - rate_limited
+            - server_error
+        message: { type: string, description: "Human text, for logs." }
+        details:
+          type: object
+          additionalProperties: { type: string }
+          description: Field name to problem, for `invalid`.
+
+    # ------------------------------------------------------------ join
+
+    Rider:
+      type: object
+      required: [id, name, color, media_public]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string, minLength: 1, maxLength: 32 }
+        color: { $ref: "#/components/schemas/Color" }
+        avatar_url: { type: [string, "null"], format: uri-reference }
+        media_public:
+          type: boolean
+          description: Default visibility of this rider's new media for people without the code.
+
+    RiderUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 32 }
+        color: { $ref: "#/components/schemas/Color" }
+        media_public: { type: boolean }
+
+    Group:
+      type: object
+      required: [id, name, riders]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        riders:
+          type: array
+          items: { $ref: "#/components/schemas/Rider" }
+
+    JoinScreen:
+      type: object
+      required: [group, palette]
+      properties:
+        group: { $ref: "#/components/schemas/Group" }
+        palette:
+          type: array
+          description: Every color the group offers, in display order. Taken ones are greyed out.
+          items:
+            type: object
+            required: [color, taken_by]
+            properties:
+              color: { $ref: "#/components/schemas/Color" }
+              taken_by:
+                description: Rider id holding this color, or null when free.
+                oneOf:
+                  - { $ref: "#/components/schemas/Id" }
+                  - { type: "null" }
+
+    JoinRequest:
+      type: object
+      required: [code, platform]
+      properties:
+        code: { type: string, minLength: 1 }
+        platform: { $ref: "#/components/schemas/Platform" }
+        device_name:
+          type: string
+          maxLength: 64
+          description: Shown nowhere public; helps tell devices apart ("Pixel 9a").
+        name: { type: string, minLength: 1, maxLength: 32 }
+        color: { $ref: "#/components/schemas/Color" }
+        rider_id:
+          $ref: "#/components/schemas/Id"
+      oneOf:
+        - title: New rider
+          required: [name, color]
+          not: { required: [rider_id] }
+        - title: Existing rider, new device
+          required: [rider_id]
+          not: { anyOf: [{ required: [name] }, { required: [color] }] }
+
+    JoinResponse:
+      type: object
+      required: [token, rider, device_id, group]
+      properties:
+        token: { type: string, description: "Keep forever on this device." }
+        rider: { $ref: "#/components/schemas/Rider" }
+        device_id: { $ref: "#/components/schemas/Id" }
+        group: { $ref: "#/components/schemas/Group" }
+
+    Me:
+      type: object
+      required: [rider, device_id, platform, group]
+      properties:
+        rider: { $ref: "#/components/schemas/Rider" }
+        device_id: { $ref: "#/components/schemas/Id" }
+        platform: { $ref: "#/components/schemas/Platform" }
+        group: { $ref: "#/components/schemas/Group" }
+
+    # ------------------------------------------------------------ resort + trip
+
+    ResortSummary:
+      type: object
+      required: [id, name, timezone, lifts_close, buffer_m, package_version]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        timezone: { type: string, description: "IANA zone, e.g. America/Denver." }
+        lifts_close:
+          type: string
+          pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          description: Local time the lifts close, HH:MM.
+        buffer_m: { type: number, minimum: 0, description: "Distance past the boundary that still counts as inside." }
+        package_version: { type: string }
+
+    Trip:
+      type: object
+      required: [id, group_id, resort, start_date, end_date, status]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        group_id: { $ref: "#/components/schemas/Id" }
+        resort: { $ref: "#/components/schemas/ResortSummary" }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date, description: "Inclusive." }
+        status:
+          type: string
+          enum: [upcoming, current, past]
+          description: Relative to today in the resort's timezone.
+
+    GeoJsonPolygon:
+      type: object
+      description: GeoJSON Polygon or MultiPolygon geometry, WGS84, [lon, lat] order.
+      required: [type, coordinates]
+      properties:
+        type: { type: string, enum: [Polygon, MultiPolygon] }
+        coordinates: { type: array }
+
+    PackageFile:
+      type: object
+      required: [url, bytes, sha256]
+      properties:
+        url: { type: string, format: uri-reference }
+        bytes: { type: integer, format: int64 }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+
+    ResortPackage:
+      type: object
+      required: [resort, version, built_at, bbox, center, files, attribution]
+      properties:
+        resort: { $ref: "#/components/schemas/ResortSummary" }
+        version: { type: string, description: "Changes on every rebuild; clients re-cache when it changes." }
+        built_at: { $ref: "#/components/schemas/TimeMs" }
+        bbox:
+          type: array
+          description: "[west, south, east, north]"
+          minItems: 4
+          maxItems: 4
+          items: { type: number }
+        center:
+          type: array
+          description: "[lon, lat]"
+          minItems: 2
+          maxItems: 2
+          items: { type: number }
+        files:
+          type: object
+          required: [boundary, runs, lifts, terrain, imagery]
+          properties:
+            boundary: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "boundary.geojson" }
+            runs: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "runs.geojson (OSM piste features; properties carry osm_id, name, difficulty)." }
+            lifts: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "lifts.geojson (OSM aerialway features; properties carry osm_id, name, aerialway)." }
+            terrain: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "Terrain-RGB elevation tiles, PMTiles." }
+            imagery: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "Raster imagery tiles, PMTiles." }
+        attribution:
+          type: array
+          items: { type: string }
+
+    TrackerConfig:
+      type: object
+      required: [rider_id, trip, boundary, tunables, server_time]
+      properties:
+        rider_id: { $ref: "#/components/schemas/Id" }
+        server_time: { $ref: "#/components/schemas/TimeMs" }
+        trip:
+          description: The current trip, else the next upcoming one, else null (START then does nothing and says so).
+          oneOf:
+            - { $ref: "#/components/schemas/Trip" }
+            - { type: "null" }
+        boundary:
+          description: The trip resort's boundary, so the tracker needs no second fetch. Null when `trip` is null.
+          oneOf:
+            - { $ref: "#/components/schemas/GeoJsonPolygon" }
+            - { type: "null" }
+        tunables: { $ref: "#/components/schemas/Tunables" }
+
+    Tunables:
+      type: object
+      description: Starting values, retuned after the test day. Trackers must not hardcode these.
+      required:
+        - fix_interval_ms
+        - pause_after_still_s
+        - outside_stop_s
+        - outside_min_accuracy_m
+        - day_over_after_min
+        - live_interval_s
+        - battery_low_pct
+        - battery_low_fix_interval_ms
+        - battery_stop_pct
+        - batch_max_points
+        - max_chunk_bytes
+      properties:
+        fix_interval_ms: { type: integer, default: 1000, description: "GPS rate while Riding." }
+        pause_after_still_s: { type: integer, default: 120, description: "No movement this long goes to Paused." }
+        outside_stop_s: { type: integer, default: 300, description: "Clearly outside boundary plus buffer this long goes to Stopped." }
+        outside_min_accuracy_m: { type: number, default: 50, description: "A fix counts as outside only when its accuracy is this good or better." }
+        day_over_after_min: { type: integer, default: 90, description: "Stop this many minutes after lifts close." }
+        live_interval_s: { type: integer, default: 45, description: "Live ping period while Riding (spec range 30 to 60)." }
+        battery_low_pct: { type: integer, default: 20 }
+        battery_low_fix_interval_ms: { type: integer, default: 30000 }
+        battery_stop_pct: { type: integer, default: 10 }
+        jump_min_airtime_ms: { type: integer, default: 250, description: "Shorter free-fall is not a jump." }
+        batch_max_points: { type: integer, default: 3600 }
+        max_chunk_bytes: { type: integer, default: 8388608 }
+
+    # ------------------------------------------------------------ tracking
+
+    Point:
+      type: object
+      description: One GPS fix. Short keys because a day holds tens of thousands per rider.
+      required: [t, lat, lon, alt, spd, acc]
+      properties:
+        t: { $ref: "#/components/schemas/TimeMs" }
+        lat: { type: number, minimum: -90, maximum: 90, description: "WGS84 degrees." }
+        lon: { type: number, minimum: -180, maximum: 180, description: "WGS84 degrees." }
+        alt: { type: number, description: "GPS altitude, meters." }
+        p: { type: number, description: "Barometric pressure, hPa. Omitted when the phone has no barometer." }
+        spd: { type: number, minimum: 0, description: "Speed, m/s." }
+        acc: { type: number, minimum: 0, description: "Horizontal accuracy, meters." }
+
+    LivePing:
+      description: A `Point` plus battery and state.
+      allOf:
+        - $ref: "#/components/schemas/Point"
+        - type: object
+          required: [batt, state]
+          properties:
+            batt: { type: integer, minimum: 0, maximum: 100, description: "Battery percent." }
+            state: { $ref: "#/components/schemas/TrackerState" }
+            reason:
+              $ref: "#/components/schemas/StopReason"
+              description: Present only when `state` is `stopped`.
+
+    BatchResult:
+      type: object
+      required: [accepted, dropped, duplicate]
+      properties:
+        accepted: { type: integer, description: "Items stored by this request." }
+        dropped: { type: integer, description: "Items outside every trip or the boundary, discarded." }
+        duplicate: { type: boolean, description: "True when this batch id was already stored; nothing new was written." }
+
+    EventIn:
+      type: object
+      required: [id, t, type]
+      discriminator:
+        propertyName: type
+        mapping:
+          jump: "#/components/schemas/JumpEvent"
+          state: "#/components/schemas/StateEvent"
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs" }
+        type: { type: string, enum: [jump, state] }
+      oneOf:
+        - $ref: "#/components/schemas/JumpEvent"
+        - $ref: "#/components/schemas/StateEvent"
+
+    JumpEvent:
+      type: object
+      required: [id, t, type, airtime_ms]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs", description: "Takeoff time." }
+        type: { type: string, const: jump }
+        airtime_ms: { type: integer, minimum: 0 }
+
+    StateEvent:
+      type: object
+      required: [id, t, type, state]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs" }
+        type: { type: string, const: state }
+        state: { $ref: "#/components/schemas/TrackerState" }
+        reason:
+          $ref: "#/components/schemas/StopReason"
+          description: Present only when `state` is `stopped`.
+        low_power:
+          type: boolean
+          description: True while the battery guardrail has dropped the fix rate.
+
+    Event:
+      description: An event as the server returns it.
+      allOf:
+        - $ref: "#/components/schemas/EventIn"
+        - type: object
+          required: [rider_id]
+          properties:
+            rider_id: { $ref: "#/components/schemas/Id" }
+
+    # ------------------------------------------------------------ media
+
+    MediaKind:
+      type: string
+      enum: [photo, video]
+    MediaVariant:
+      type: string
+      enum: [preview, original]
+      description: "`preview`: small JPEG/WebP (a poster frame for video). `original`: the file as taken."
+
+    VariantSpec:
+      type: object
+      required: [bytes, mime, sha256]
+      properties:
+        bytes: { type: integer, format: int64, minimum: 1 }
+        mime: { type: string }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$", description: "Checked when the last chunk lands." }
+
+    MediaCreate:
+      type: object
+      required: [id, kind, taken_at, preview, original]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        kind: { $ref: "#/components/schemas/MediaKind" }
+        taken_at: { $ref: "#/components/schemas/TimeMs" }
+        lat: { type: number, description: "From EXIF. Omit when absent; the server interpolates from the track." }
+        lon: { type: number }
+        duration_ms: { type: integer, description: "Videos only." }
+        width: { type: integer }
+        height: { type: integer }
+        file_name: { type: string, description: "Original name, used for downloads." }
+        public:
+          type: boolean
+          description: Omit to use the rider's `media_public`.
+        preview: { $ref: "#/components/schemas/VariantSpec" }
+        original: { $ref: "#/components/schemas/VariantSpec" }
+
+    VariantStatus:
+      type: object
+      required: [offset, bytes, complete]
+      properties:
+        offset: { type: integer, format: int64, description: "Bytes received so far." }
+        bytes: { type: integer, format: int64, description: "Declared size." }
+        complete: { type: boolean }
+
+    MediaUpload:
+      type: object
+      required: [media, preview, original]
+      properties:
+        media: { $ref: "#/components/schemas/Media" }
+        preview: { $ref: "#/components/schemas/VariantStatus" }
+        original: { $ref: "#/components/schemas/VariantStatus" }
+
+    Media:
+      type: object
+      required: [id, rider_id, trip_id, kind, taken_at, lat, lon, position_source, public, preview_url, original_url]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        rider_id: { $ref: "#/components/schemas/Id" }
+        trip_id:
+          description: Null when it falls outside every trip.
+          oneOf:
+            - { $ref: "#/components/schemas/Id" }
+            - { type: "null" }
+        kind: { $ref: "#/components/schemas/MediaKind" }
+        taken_at: { $ref: "#/components/schemas/TimeMs" }
+        lat: { type: [number, "null"] }
+        lon: { type: [number, "null"] }
+        position_source:
+          type: string
+          enum: [exif, track, none]
+        duration_ms: { type: [integer, "null"] }
+        width: { type: [integer, "null"] }
+        height: { type: [integer, "null"] }
+        public: { type: boolean }
+        preview_url:
+          type: [string, "null"]
+          format: uri-reference
+          description: Null until the preview is complete.
+        original_url:
+          type: [string, "null"]
+          format: uri-reference
+          description: Null until the original is complete.
+
+    # ------------------------------------------------------------ chat
+
+    MessageIn:
+      type: object
+      required: [id, t, text]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs", description: "When the rider hit send." }
+        text: { type: string, minLength: 1, maxLength: 2000 }
+
+    Message:
+      allOf:
+        - $ref: "#/components/schemas/MessageIn"
+        - type: object
+          required: [rider_id, trip_id]
+          properties:
+            rider_id: { $ref: "#/components/schemas/Id" }
+            trip_id:
+              oneOf:
+                - { $ref: "#/components/schemas/Id" }
+                - { type: "null" }
+
+    # ------------------------------------------------------------ day
+
+    Track:
+      type: object
+      description: |
+        One rider's merged track for the day, columnar: index i of every array
+        is one fix. Garmin is preferred over phone where both exist.
+      required: [rider_id, t, lat, lon, alt, spd, src]
+      properties:
+        rider_id: { $ref: "#/components/schemas/Id" }
+        t: { type: array, items: { type: integer, format: int64 } }
+        lat: { type: array, items: { type: number } }
+        lon: { type: array, items: { type: number } }
+        alt: { type: array, items: { type: number }, description: "Best altitude (barometer-corrected where available), meters." }
+        spd: { type: array, items: { type: number } }
+        src:
+          type: array
+          description: "Per-fix source, set by the server from the endpoint used: 0 phone, 1 garmin, 2 owntracks."
+          items: { type: integer, minimum: 0, maximum: 2 }
+
+    Segment:
+      type: object
+      required: [rider_id, type, start, end, vertical_m, distance_m, top_speed_mps]
+      properties:
+        rider_id: { $ref: "#/components/schemas/Id" }
+        type: { type: string, enum: [run, lift, idle] }
+        start: { $ref: "#/components/schemas/TimeMs" }
+        end: { $ref: "#/components/schemas/TimeMs" }
+        osm_id: { type: [string, "null"], description: "Matched feature in the resort package." }
+        name: { type: [string, "null"] }
+        difficulty:
+          type: [string, "null"]
+          description: OSM piste:difficulty of the matched run.
+        vertical_m: { type: number, description: "Descent for runs, climb for lifts." }
+        distance_m: { type: number }
+        top_speed_mps: { type: number }
+
+    DayStats:
+      type: object
+      required: [rider_id, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms]
+      properties:
+        rider_id: { $ref: "#/components/schemas/Id" }
+        vertical_m: { type: number }
+        distance_m: { type: number }
+        top_speed_mps: { type: number }
+        run_count: { type: integer }
+        named_runs:
+          type: array
+          description: Distinct run names in the order first skied.
+          items: { type: string }
+        biggest_air_ms: { type: [integer, "null"] }
+
+    LastSeen:
+      description: A rider's latest live ping, as the map shows it.
+      allOf:
+        - $ref: "#/components/schemas/LivePing"
+        - type: object
+          required: [rider_id]
+          properties:
+            rider_id: { $ref: "#/components/schemas/Id" }
+
+    Day:
+      type: object
+      required: [trip, date, riders, tracks, segments, events, media, messages, stats, processed_until]
+      properties:
+        trip: { $ref: "#/components/schemas/Trip" }
+        date: { type: string, format: date }
+        riders:
+          type: array
+          description: Every rider of the group, so the map can draw names and colors.
+          items: { $ref: "#/components/schemas/Rider" }
+        tracks: { type: array, items: { $ref: "#/components/schemas/Track" } }
+        segments: { type: array, items: { $ref: "#/components/schemas/Segment" } }
+        events: { type: array, items: { $ref: "#/components/schemas/Event" } }
+        media: { type: array, items: { $ref: "#/components/schemas/Media" } }
+        messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+        stats: { type: array, items: { $ref: "#/components/schemas/DayStats" } }
+        last_seen:
+          type: array
+          description: Latest ping per rider. Only for today.
+          items: { $ref: "#/components/schemas/LastSeen" }
+        processed_until:
+          $ref: "#/components/schemas/TimeMs"
+          description: Segments and stats cover data up to here; later points are raw only.
+
+    # ------------------------------------------------------------ stream
+
+    StreamEvent:
+      oneOf:
+        - $ref: "#/components/schemas/StreamSnapshot"
+        - $ref: "#/components/schemas/StreamPing"
+        - $ref: "#/components/schemas/StreamEventItem"
+        - $ref: "#/components/schemas/StreamMedia"
+        - $ref: "#/components/schemas/StreamMessage"
+        - $ref: "#/components/schemas/StreamRider"
+      discriminator:
+        propertyName: type
+        mapping:
+          snapshot: "#/components/schemas/StreamSnapshot"
+          ping: "#/components/schemas/StreamPing"
+          event: "#/components/schemas/StreamEventItem"
+          media: "#/components/schemas/StreamMedia"
+          message: "#/components/schemas/StreamMessage"
+          rider: "#/components/schemas/StreamRider"
+
+    StreamSnapshot:
+      type: object
+      required: [type, server_time, trip, riders, last_seen]
+      properties:
+        type: { type: string, const: snapshot }
+        server_time: { $ref: "#/components/schemas/TimeMs" }
+        trip:
+          oneOf:
+            - { $ref: "#/components/schemas/Trip" }
+            - { type: "null" }
+        riders: { type: array, items: { $ref: "#/components/schemas/Rider" } }
+        last_seen: { type: array, items: { $ref: "#/components/schemas/LastSeen" } }
+
+    StreamPing:
+      type: object
+      required: [type, ping]
+      properties:
+        type: { type: string, const: ping }
+        ping: { $ref: "#/components/schemas/LastSeen" }
+
+    StreamEventItem:
+      type: object
+      required: [type, event]
+      properties:
+        type: { type: string, const: event }
+        event: { $ref: "#/components/schemas/Event" }
+
+    StreamMedia:
+      type: object
+      description: Sent when a preview completes, and again when the original completes.
+      required: [type, media]
+      properties:
+        type: { type: string, const: media }
+        media: { $ref: "#/components/schemas/Media" }
+
+    StreamMessage:
+      type: object
+      required: [type, message]
+      properties:
+        type: { type: string, const: message }
+        message: { $ref: "#/components/schemas/Message" }
+
+    StreamRider:
+      type: object
+      description: A rider joined or changed name, color or avatar.
+      required: [type, rider]
+      properties:
+        type: { type: string, const: rider }
+        rider: { $ref: "#/components/schemas/Rider" }
+
+    # ------------------------------------------------------------ imports
+
+    FitImportResult:
+      type: object
+      required: [import_id, points, dropped, start, end, duplicate]
+      properties:
+        import_id: { $ref: "#/components/schemas/Id" }
+        points: { type: integer, description: "Points stored." }
+        dropped: { type: integer, description: "Points outside every trip or the boundary." }
+        start: { $ref: "#/components/schemas/TimeMs" }
+        end: { $ref: "#/components/schemas/TimeMs" }
+        duplicate: { type: boolean }
+
+    OwnTracksMessage:
+      type: object
+      description: |
+        Subset of the OwnTracks JSON format the server reads. Mapping: `tst`
+        seconds to `t` ms; `vel` km/h to `spd` m/s; `alt`, `acc`, `batt` as-is;
+        missing `vel` becomes 0. State is `riding`.
+      required: [_type]
+      properties:
+        _type: { type: string, description: "Only `location` is used." }
+        lat: { type: number }
+        lon: { type: number }
+        tst: { type: integer, description: "Unix seconds." }
+        alt: { type: number }
+        acc: { type: number }
+        vel: { type: number, description: "km/h." }
+        batt: { type: integer }
+        tid: { type: string }
+      additionalProperties: true
+
+    # ------------------------------------------------------------ push
+
+    PushTarget:
+      oneOf:
+        - $ref: "#/components/schemas/PushTargetFcm"
+        - $ref: "#/components/schemas/PushTargetWebPush"
+      discriminator:
+        propertyName: kind
+        mapping:
+          fcm: "#/components/schemas/PushTargetFcm"
+          webpush: "#/components/schemas/PushTargetWebPush"
+
+    PushTargetFcm:
+      type: object
+      title: Firebase Cloud Messaging (Android)
+      required: [kind, token]
+      properties:
+        kind: { type: string, const: fcm }
+        token: { type: string }
+
+    PushTargetWebPush:
+      type: object
+      title: Web push (home-screen web app)
+      required: [kind, subscription]
+      properties:
+        kind: { type: string, const: webpush }
+        subscription:
+          type: object
+          description: The browser's PushSubscription.toJSON().
+          required: [endpoint, keys]
+          properties:
+            endpoint: { type: string, format: uri }
+            keys:
+              type: object
+              required: [p256dh, auth]
+              properties:
+                p256dh: { type: string }
+                auth: { type: string }
