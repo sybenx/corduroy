@@ -112,6 +112,9 @@ export const P = {
   LIFT_PROG_ACC_K: 3,
   /** Consecutive cells that fit neither riding nor stopped (GPS noise) the walk steps over. */
   WALK_MAX_BLIPS: 2,
+  /** The walk stops where the rider is this far (m, or this times accuracy) back down the line from the furthest point reached. */
+  WALK_BACK_TOL: 30,
+  WALK_BACK_ACC_K: 3,
   /** A lift-like cell on an up ride may not descend faster than this (m/s, by altitude quality). */
   LIFT_VZ_WRONG: { baro: 0.3, gps: 0.8 } as Record<string, number>,
   /**
@@ -211,9 +214,9 @@ export const P = {
   /** A burst of movement must get this far from where it began (m), or this times its median accuracy. */
   PIECE_MIN_REACH: 30,
   PIECE_ACC_K: 2,
-  /** Moving bursts this short with this little displacement inside a stop are shuffling. */
+  /** Moving bursts this short with this little displacement inside a stop are shuffling (a step forward in a lift line; a kid sliding 20 s goes further). */
   SHUFFLE_MAX_S: 25,
-  SHUFFLE_MAX_DISP: 30,
+  SHUFFLE_MAX_DISP: 15,
   /** Stops this short inside movement are ignored. */
   BLIP_MAX_S: 15,
   /** A stop next to a lift shorter than this belongs to the run (a longer wait in line is idle). */
@@ -228,6 +231,22 @@ export const P = {
   RUN_MIN_DROP_FLOOR: { baro: 5, gps: 15 } as Record<string, number>,
   /** Moving time a run needs. */
   RUN_MIN_MOVING_S: 20,
+  /**
+   * Laps: after riding a lift up, a stretch that comes back to within
+   * LAP_BASE_R (or LAP_BASE_SHARE of the line, plus accuracy) of its bottom
+   * station, having closed at least LAP_BACK_SHARE of the line's length, is a
+   * run whatever the drop: GPS altitude cannot see a 10 m carpet hill.
+   */
+  LAP_BASE_R: 40,
+  /** Laps are for short lifts (carpets, rope tows, short T-bars): on longer ones the drop rules see the run. */
+  LAP_MAX_LINE: 500,
+  LAP_BASE_SHARE: 0.3,
+  LAP_BACK_SHARE: 0.5,
+  LAP_MIN_MOVING_S: 10,
+  /** A lap is trimmed to where the rider moves faster than this (a slow kid slides at 1.2 m/s; shuffling off the carpet or in its line is slower). */
+  LAP_V: 1,
+  /** The slow start and end of a slide (under "moving") are looked for up to this far beyond the moving stretch. */
+  LAP_COAST_S: 30,
   /** With no altitude at all, a run needs this distance at this median speed. */
   RUN_NOALT_MIN_DIST: 250,
   RUN_NOALT_MIN_SPEED: 2,

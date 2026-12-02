@@ -267,8 +267,17 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
     let last = seed;
     let stall = 0;
     let blips = 0;
+    // The furthest point along the line reached so far. A ride only goes one
+    // way: once the rider is clearly back down the line, that is the next lap
+    // (on sparse fixes the walk would otherwise cross from lap to lap).
+    let ext = S(seed);
     let k = seed + dirStep;
     while (k >= lo && k <= hi) {
+      if (g.kind[k] !== HOLE && Number.isFinite(S(k))) {
+        const ahead = (S(k) - ext) * dirStep;
+        if (ahead < -Math.max(P.WALK_BACK_TOL, P.WALK_BACK_ACC_K * g.acc[k])) break;
+        if (ahead > 0) ext = S(k);
+      }
       if (g.kind[k] === HOLE) {
         // A silence: fine if the rider is on the line at both ends and moved no more than riding allows.
         let e = k;

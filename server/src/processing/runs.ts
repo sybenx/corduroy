@@ -4,7 +4,7 @@
 // the lift before it, so bunny-hill laps count and a lift-to-lift glide does
 // not). Long stops, lift lines, walks and vehicle rides are idle.
 import { HOLE, hysteresisSum, zNear, zQuality, type Grid } from './grid.js';
-import { median } from './geo.js';
+import { median, newProj } from './geo.js';
 import type { Ride } from './lifts.js';
 import { byQ, P, type AltQ } from './params.js';
 
@@ -33,13 +33,13 @@ export function segmentDay(g: Grid, rides: Ride[], paused: Array<[number, number
   let k = 0;
   let prev: Ride | null = null;
   for (const r of rides) {
-    if (r.kb > k) out.push(...labelBlock(g, k, r.kb - 1, prev, paused, real));
+    if (r.kb > k) out.push(...labelBlock(g, k, r.kb - 1, prev, r, paused, real));
     out.push({ type: 'lift', a: r.kb, b: r.ku, ride: r });
     for (let j = r.kb; j <= r.ku; j++) real[j] = 1;
     k = r.ku + 1;
     prev = r;
   }
-  if (k <= g.n - 1) out.push(...labelBlock(g, k, g.n - 1, prev, paused, real));
+  if (k <= g.n - 1) out.push(...labelBlock(g, k, g.n - 1, prev, null, paused, real));
   // Merge neighbouring idle stretches.
   const merged: CellSeg[] = [];
   for (const s of out) {
@@ -68,7 +68,7 @@ function runsOf(st: Uint8Array): Array<[number, number, number]> {
   return out;
 }
 
-function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused: Array<[number, number]>, real: Uint8Array): CellSeg[] {
+function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, nextRide: Ride | null, paused: Array<[number, number]>, real: Uint8Array): CellSeg[] {
   const n = b - a + 1;
   const step = g.stepS;
   const st = new Uint8Array(n);
@@ -148,18 +148,39 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused
       for (let j = 1; j <= 3; j++) if (i + dir * j >= s0 && i + dir * j <= e0 && skiLike(i + dir * j)) c++;
       return c >= 2 || (dir > 0 ? e0 - i : i - s0) < 3;
     };
+    // Back down to the base of the lift just ridden: a lap, whatever the
+    // altitude can resolve (a 10 m carpet is noise to GPS). Its ends are
+    // trimmed on speed alone (a slow kid slides at 1.2 m/s, shuffling off the
+    // carpet is slower), and if nothing is that fast the lap stands as it is.
+    const lap = lapBack(g, a, b, a + s0, a + e0, prevRide);
+    const lapLike = (i: number) => {
+      const k = a + i;
+      if (st[i] !== M) return false;
+      // Going downhill within a lap is the slide itself, at any pace.
+      return (Number.isFinite(g.dop[k]) ? g.dop[k] : g.vh[k]) >= P.LAP_V || g.vz[k] <= -byQ(P.VZ_SKI, g.zq[k] as AltQ);
+    };
+    const keep = (i: number, dir: 1 | -1) => {
+      if (!(lap ? lapLike(i) : sustained(i, dir))) return false;
+      if (!lap) return true;
+      let c = 0;
+      for (let j = 1; j <= 3; j++) if (i + dir * j >= s0 && i + dir * j <= e0 && lapLike(i + dir * j)) c++;
+      return c >= 2 || (dir > 0 ? e0 - i : i - s0) < 3;
+    };
     let i = s;
-    while (i <= e && !sustained(i, 1)) i++;
-    if (i > e) continue;
-    if ((i - s) * step >= P.TRIM_MIN_S) s = i;
-    i = e;
-    while (i >= s && !sustained(i, -1)) i--;
-    if ((e - i) * step >= P.TRIM_MIN_S) e = i;
+    while (i <= e && !keep(i, 1)) i++;
+    if (i <= e) {
+      if ((i - s) * step >= P.TRIM_MIN_S) s = i;
+      i = e;
+      while (i >= s && !keep(i, -1)) i--;
+      if ((e - i) * step >= P.TRIM_MIN_S) e = i;
+    } else if (!lap) continue;
     // "Moving" looks 20 s wide; the 10 s speed says more exactly when the rider set off and stopped.
     while (s < e && g.kind[a + s] !== HOLE && g.v10[a + s] < P.V_MOVE) s++;
     while (e > s && g.kind[a + e] !== HOLE && g.v10[a + e] < P.V_MOVE) e--;
-    if (qualifies(g, a + s, a + e, st, a, prevRide)) for (let j = s; j <= e; j++) isRun[j] = 1;
+    const ok = lap ? movingSeconds(g, a + s, a + e, st, a) >= P.LAP_MIN_MOVING_S : qualifies(g, a + s, a + e, st, a, prevRide);
+    if (ok) for (let j = s; j <= e; j++) isRun[j] = 1;
   }
+  if (!isRun.includes(1)) shuttleLap(g, a, b, prevRide, nextRide, isRun);
 
   // Assemble, folding short stops at the block's ends into the run beside them.
   const segs: CellSeg[] = [];
@@ -224,6 +245,80 @@ function dropGoNowhere(g: Grid, a: number, st: Uint8Array): void {
     }
     if (reach < Math.max(P.PIECE_MIN_REACH, P.PIECE_ACC_K * median(accs))) for (let i = s; i <= e; i++) st[i] = S;
   }
+}
+
+/**
+ * The rider came back down to the bottom of the short lift (carpet, rope
+ * tow, short T-bar) they just rode up: the stretch ends near that lift's
+ * bottom station, having come most of the line's length closer to it.
+ * A slide starts and ends slowly, below "moving", so the ends are looked
+ * for up to LAP_COAST_S beyond the stretch (within the block a..b).
+ */
+function lapBack(g: Grid, a: number, b: number, k0: number, k1: number, ride: Ride | null): boolean {
+  if (!ride || !ride.line || ride.dir <= 0 || ride.line.line.length > P.LAP_MAX_LINE) return false;
+  const l = ride.line.line;
+  // Measured along the lift line: the slide runs beside the lift, not on it.
+  const pj = newProj();
+  const fromBottom = (k: number) => {
+    l.project(g.x[k], g.y[k], pj);
+    return ride.sigma > 0 ? pj.s : l.length - pj.s;
+  };
+  const coast = Math.round(P.LAP_COAST_S / g.stepS);
+  let sStart = -Infinity;
+  for (let k = Math.max(a, k0 - coast); k <= k0; k++) if (g.kind[k] !== HOLE) sStart = Math.max(sStart, fromBottom(k));
+  let sEnd = Infinity;
+  let side = Infinity;
+  let kEnd = k1;
+  for (let k = k1; k <= Math.min(b, k1 + coast); k++) {
+    if (g.kind[k] === HOLE) continue;
+    const s = fromBottom(k);
+    if (s < sEnd) {
+      sEnd = s;
+      side = pj.d;
+      kEnd = k;
+    }
+  }
+  const reach = Math.max(P.LAP_BASE_R, P.LAP_BASE_SHARE * l.length) + Math.min(g.acc[kEnd], P.LIFT_LAT_ACC_CAP);
+  return sEnd <= reach && side <= reach && sStart - sEnd >= P.LAP_BACK_SHARE * l.length;
+}
+
+/**
+ * Up the same short lift twice with no run seen in between: the rider came
+ * back down, the slide just fell between sparse fixes (a 60 s lap is two
+ * fixes on battery saver, and one bad fix leaves nothing to judge). The lap
+ * runs from leaving the top quarter of the line to reaching the bottom one.
+ */
+function shuttleLap(g: Grid, a: number, b: number, prev: Ride | null, next: Ride | null, isRun: Uint8Array): void {
+  if (!prev || !next || !prev.line || !next.line || prev.line.idx !== next.line.idx) return;
+  if (prev.dir <= 0 || next.dir <= 0 || prev.line.line.length > P.LAP_MAX_LINE) return;
+  const l = prev.line.line;
+  const pj = newProj();
+  const fromBottom = (k: number) => {
+    l.project(g.x[k], g.y[k], pj);
+    return prev.sigma > 0 ? pj.s : l.length - pj.s;
+  };
+  const sTop = fromBottom(prev.ku);
+  const sBot = fromBottom(next.kb);
+  if (sTop - sBot < P.LAP_BACK_SHARE * l.length) return;
+  const hi = sBot + 0.75 * (sTop - sBot);
+  const lo = sBot + 0.25 * (sTop - sBot);
+  let s = 0;
+  for (let k = a; k <= b; k++) if (g.kind[k] !== HOLE && fromBottom(k) >= hi) s = k - a + 1;
+  let e = b - a;
+  for (let k = a + s; k <= b; k++) {
+    if (g.kind[k] !== HOLE && fromBottom(k) <= lo) {
+      e = k - a;
+      break;
+    }
+  }
+  if ((e - s + 1) * g.stepS < P.LAP_MIN_MOVING_S) return;
+  for (let i = s; i <= e; i++) isRun[i] = 1;
+}
+
+function movingSeconds(g: Grid, k0: number, k1: number, st: Uint8Array, a: number): number {
+  let c = 0;
+  for (let k = k0; k <= k1; k++) if (st[k - a] === M) c++;
+  return c * g.stepS;
 }
 
 function hasVehicleBetween(st: Uint8Array, from: number, to: number): boolean {

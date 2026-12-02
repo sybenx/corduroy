@@ -23,6 +23,10 @@ export interface Scenario {
   speedTol: number | null;
   /** Distance skied is checked within this share (null: not checked). */
   distTol: number | null;
+  /** Runs that may be missed (and counted short) where the data cannot show them all. */
+  runSlack: number;
+  /** Share of the time that must carry the right type (default by tolerance). */
+  timeFloor?: number;
 }
 
 /** 2026-12-08 09:00 at a resort on UTC-7. */
@@ -47,6 +51,8 @@ function finish(
     vertTol?: number | null;
     speedTol?: number | null;
     distTol?: number | null;
+    runSlack?: number;
+    timeFloor?: number;
     events?: ProcEvent[];
     clip?: [number, number];
   } = {},
@@ -87,6 +93,8 @@ function finish(
     vertTol: o.vertTol === undefined ? 0.05 : o.vertTol,
     speedTol: o.speedTol === undefined ? 0.12 : o.speedTol,
     distTol: o.distTol === undefined ? 0.1 : o.distTol,
+    runSlack: o.runSlack ?? 0,
+    timeFloor: o.timeFloor,
   };
 }
 
@@ -156,6 +164,27 @@ export function scenarios(k = 0): Scenario[] {
     }
     r.stand(60);
     out.push(finish('magic-carpet', 'Kids on the bunny hill: four magic carpet laps of 10 m each.', r, { vertTol: 0.25 }));
+    // GPS altitude cannot see a 10 m drop; 30 s fixes see a lap as a handful of points (review fix 4).
+    out.push(
+      finish('magic-carpet-no-baro', 'The same laps on a phone without a barometer: each return to the carpet is a run.', r, {
+        phone: { seed: 24 + K, baro: false },
+        vertTol: null,
+        speedTol: 0.25,
+        distTol: 0.15,
+      }),
+    );
+    out.push(
+      finish('magic-carpet-saver', 'The same laps on battery saver (one fix per 30 s): laps stay apart.', r, {
+        phone: { seed: 25 + K, lowPowerFrom: DAY0 },
+        tolS: 45,
+        vertTol: null,
+        speedTol: null,
+        distTol: null,
+        // A 60 s slide is one or two fixes: one lap in four may not show.
+        runSlack: 1,
+        timeFloor: 0.8,
+      }),
+    );
   }
 
   {
