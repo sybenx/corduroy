@@ -309,6 +309,29 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.state, .riding)
     }
 
+    func testPausedChecksFollowServerTunables() {
+        var t = TestResort.tunables()
+        t.pausedCheckMinS = 10
+        t.pausedCheckMaxS = 40
+        let h = Harness(config: TestResort.config(tunables: t))
+        h.startAndPause()
+        XCTAssertEqual(h.m.s.nextWindowAt, h.now + 10_000)
+        h.advance(2); h.cue(.motion)
+        XCTAssertEqual(h.m.s.nextWindowAt, h.now + 3_000, "motion checks at most every half of paused_check_min_s")
+        var gaps: [Int] = []
+        var lastOpen = h.now
+        for _ in 0..<300 {
+            h.advance(1)
+            h.tick()
+            if let w = h.m.s.window, w.openedAt == h.now {
+                gaps.append(Int((h.now - lastOpen) / 1000))
+                lastOpen = h.now
+                h.feedHere()
+            }
+        }
+        XCTAssertEqual(Array(gaps.prefix(5)), [3, 20, 40, 40, 40])
+    }
+
     func testPausedMotionCueResetsBackoff() {
         let h = Harness()
         h.startAndPause()
