@@ -3,7 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE } from '../src/store.js';
 import { addDays } from '../src/time.js';
-import { CODE, IN, OUT, join, ndjson, setup, track, type T } from './helpers.js';
+import { BOUNDARY, CODE, IN, OUT, join, ndjson, setup, track, type T } from './helpers.js';
 
 let t: T;
 beforeEach(async () => { t = await setup({ codeAttempts: 3 }); });
@@ -22,7 +22,10 @@ describe('health and errors', () => {
   it('reports the contract version', async () => {
     const res = await t.app.inject('/api/health');
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, version: '0.2.1' });
+    // Also catches a forgotten `npm run gen` after a contract change.
+    const { readFileSync } = await import('node:fs');
+    const contract = /^\s+version:\s*(\S+)/m.exec(readFileSync(new URL('../../schema/openapi.yaml', import.meta.url), 'utf8'))![1];
+    expect(res.json()).toEqual({ ok: true, version: contract });
   });
   it('answers unknown API paths with the error shape', async () => {
     const res = await t.app.inject('/api/nope');
@@ -273,6 +276,30 @@ describe('live pings', () => {
     expect(t.ctx.ingest.getLastSeen(a.rider.id)?.batt).toBe(50);
   });
 
+  it('says since when a rider is in their state, across restarts', async () => {
+    const a = await join(t, 'Ann', red);
+    const live = (state: string, at: number) => t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: at, batt: 80, state, ...(state === 'riding' ? { fix: { t: at - 100, lat: IN.lat, lon: IN.lon } } : {}) } });
+    const lastSeen = async () => (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json().last_seen[0];
+    const t1 = Date.now() - 50_000;
+    await live('riding', t1);
+    await live('riding', t1 + 20_000);
+    expect((await lastSeen()).state_since).toBe(t1);
+    await live('paused', t1 + 30_000);
+    expect((await lastSeen()).state_since).toBe(t1 + 30_000);
+    // A phone clock ahead of the server never puts it in the future.
+    await live('stopped', Date.now() + 3_600_000);
+    const s = (await lastSeen()).state_since;
+    expect(s).toBeLessThanOrEqual(Date.now());
+
+    const { buildApp } = await import('../src/app.js');
+    await t.app.close();
+    const again = await buildApp(t.cfg);
+    t.app = again.app;
+    t.ctx = again.ctx;
+    await t.app.ready();
+    expect((await lastSeen()).state_since).toBe(s);
+  });
+
   it('marks riders stale after stale_after_s', async () => {
     const a = await join(t, 'Ann', red);
     await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused' } });
@@ -484,6 +511,50 @@ describe('resort package', () => {
     expect((await t.app.inject(`/packages/${t.resort.id}/nope.pmtiles`)).statusCode).toBe(404);
   });
 
+  it('imports a pipeline package and passes tile metadata through', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join: pjoin } = await import('node:path');
+    const { importPackage } = await import('../src/packages.js');
+    const dir = mkdtempSync(pjoin(tmpdir(), 'corduroy-pipe-'));
+    try {
+      const resortId = randomUUID();
+      writeFileSync(pjoin(dir, 'boundary.geojson'), JSON.stringify(BOUNDARY));
+      writeFileSync(pjoin(dir, 'runs.geojson'), JSON.stringify({ type: 'FeatureCollection', features: [] }));
+      writeFileSync(pjoin(dir, 'lifts.geojson'), JSON.stringify({ type: 'FeatureCollection', features: [] }));
+      writeFileSync(pjoin(dir, 'terrain.pmtiles'), 'terrain');
+      writeFileSync(pjoin(dir, 'imagery.pmtiles'), 'imagery');
+      writeFileSync(pjoin(dir, 'manifest.json'), JSON.stringify({
+        resort: { id: resortId, name: 'Pipeline Peak', timezone: 'America/Denver', lifts_close: '16:00', buffer_m: 150, package_version: '20261202-abc' },
+        version: '20261202-abc', built_at: 1796000000000, bbox: [-30.02, 44.99, -29.98, 45.02], center: [-30, 45.005],
+        files: {
+          boundary: { url: 'boundary.geojson', bytes: 1, sha256: '0'.repeat(64) },
+          runs: { url: 'runs.geojson', bytes: 1, sha256: '0'.repeat(64) },
+          lifts: { url: 'lifts.geojson', bytes: 1, sha256: '0'.repeat(64) },
+          terrain: { url: 'terrain.pmtiles', bytes: 7, sha256: '0'.repeat(64), tile_size: 512, minzoom: 8, maxzoom: 14, encoding: 'mapbox' },
+          imagery: { url: 'imagery.pmtiles', bytes: 7, sha256: '0'.repeat(64), tile_size: 512, minzoom: 10, maxzoom: 17 },
+        },
+        attribution: ['© OpenStreetMap contributors'],
+      }));
+      const r = importPackage(t.ctx.store, t.cfg.packagesDir, dir);
+      expect(r.id).toBe(resortId);
+      // A rebuild with the same manifest id updates the same resort.
+      expect(importPackage(t.ctx.store, t.cfg.packagesDir, dir).id).toBe(resortId);
+      const pkg = (await t.app.inject(`/api/resorts/${resortId}/package`)).json();
+      expect(pkg.resort).toMatchObject({ id: resortId, name: 'Pipeline Peak', buffer_m: 150, package_version: '20261202-abc' });
+      expect(pkg.built_at).toBe(1796000000000);
+      expect(pkg.files.terrain).toMatchObject({ url: `/packages/${resortId}/terrain.pmtiles?v=20261202-abc`, bytes: 7, tile_size: 512, minzoom: 8, maxzoom: 14, encoding: 'mapbox' });
+      expect(pkg.files.terrain.sha256).not.toBe('0'.repeat(64));
+      expect(pkg.files.imagery).toMatchObject({ tile_size: 512, minzoom: 10, maxzoom: 17 });
+      expect(pkg.files.imagery.encoding).toBeUndefined();
+      expect(pkg.files.boundary.tile_size).toBeUndefined();
+      expect(pkg.attribution).toEqual(['© OpenStreetMap contributors']);
+      expect((await t.app.inject(pkg.files.terrain.url)).body).toBe('terrain');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('404s for the APK until one is placed', async () => {
     expect((await t.app.inject('/corduroy.apk')).statusCode).toBe(404);
   });
@@ -513,11 +584,11 @@ describe('owntracks', () => {
     await post(basic(a.token), { _type: 'location', lat: IN.lat, lon: IN.lon, tst, vel: 18, batt: 64, tid: 'an' });
     await post(basic(a.token), { _type: 'location', lat: IN.lat, lon: IN.lon, tst }); // repeat: stored once
     let ls = t.ctx.ingest.getLastSeen(a.rider.id)!;
-    expect(ls).toMatchObject({ state: 'riding', batt: null, src: 2 });
+    expect(ls).toMatchObject({ state: 'riding', batt: null, src: 2, state_since: tst * 1000 });
     // Still for longer than pause_after_still_s: paused.
     await post(basic(a.token), { _type: 'location', lat: IN.lat + 0.00001, lon: IN.lon, tst: tst + 200, batt: 60 });
     ls = t.ctx.ingest.getLastSeen(a.rider.id)!;
-    expect(ls).toMatchObject({ state: 'paused', batt: 60 });
+    expect(ls).toMatchObject({ state: 'paused', batt: 60, state_since: tst * 1000 + 120_000 });
     const rows = t.ctx.db.prepare('SELECT t, spd FROM points WHERE rider_id = ? AND src = 2 ORDER BY t').all(a.rider.id) as Array<{ t: number; spd: number }>;
     expect(rows).toEqual([{ t: tst * 1000, spd: 5 }, { t: (tst + 200) * 1000, spd: 0 }]);
     // Outside the boundary: no point, shown stopped at the last inside position.

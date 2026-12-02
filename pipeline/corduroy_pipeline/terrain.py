@@ -14,7 +14,6 @@ height_m = -10000 + (R * 65536 + G * 256 + B) * 0.1, lossless PNG, 512 px.
 from __future__ import annotations
 
 import json
-import math
 import re
 import urllib.parse
 from pathlib import Path
@@ -24,8 +23,8 @@ from osgeo import gdal, ogr, osr
 
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
-from .util import (aligned_bounds, bbox_to_merc, env_threads, http_json, log,
-                   pixel_size, short_hash, ground_res)
+from .util import (aligned_bounds, bbox_to_merc, cached_answer, env_threads, ground_res, http_json, log,
+                   cache_file, merc_to_bbox, pixel_size, prune, short_hash)
 
 gdal.UseExceptions()
 
@@ -36,24 +35,32 @@ NODATA = -9999.0
 TILE_PX = 512
 
 
-def tnm_products(dataset: str, bbox: list[float]) -> list[dict]:
-    items, offset = [], 0
-    while True:
-        q = urllib.parse.urlencode({
-            "datasets": dataset, "bbox": ",".join(f"{v:.6f}" for v in bbox),
-            "prodFormats": "GeoTIFF", "max": 200, "offset": offset})
-        page = http_json(f"{TNM}?{q}")
-        batch = page.get("items", [])
-        items += batch
-        offset += len(batch)
-        if not batch or offset >= int(page.get("total", 0)):
-            return items
+def tnm_products(dataset: str, bbox: list[float], cache: Path) -> list[dict]:
+    bbox = [round(v, 6) for v in bbox]
+
+    def fetch():
+        items, offset = [], 0
+        while True:
+            q = urllib.parse.urlencode({
+                "datasets": dataset, "bbox": ",".join(f"{v:.6f}" for v in bbox),
+                "prodFormats": "GeoTIFF", "max": 200, "offset": offset})
+            page = http_json(f"{TNM}?{q}")
+            # An error page or a half answer must not pass for "no data here".
+            if not isinstance(page.get("items"), list) or "total" not in page:
+                raise RuntimeError(f"TNM answer without items/total: {str(page)[:200]}")
+            batch = page["items"]
+            items += batch
+            offset += len(batch)
+            if not batch or offset >= int(page["total"]):
+                return items
+
+    return cached_answer(cache, "tnm", {"d": dataset, "b": bbox}, fetch)
 
 
-def latest_13_cells(bbox: list[float]) -> list[dict]:
+def latest_13_cells(bbox: list[float], cache: Path) -> list[dict]:
     """Newest 1/3 arc-second file per 1x1 degree cell."""
     best: dict[str, dict] = {}
-    for it in tnm_products(DS_13, bbox):
+    for it in tnm_products(DS_13, bbox, cache):
         m = re.search(r"/(n\d+[ew]\d+)/", it["downloadURL"])
         if not m:
             continue
@@ -106,7 +113,7 @@ def _boundary_mask(boundary: ogr.Geometry, ds: gdal.Dataset) -> np.ndarray:
     return mem.ReadAsArray().astype(bool)
 
 
-def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: int,
+def fine_mosaic(folder: Path, boundary: ogr.Geometry, extent: list[float], zmax: int,
                 cells: list[dict], lidar: list[dict]) -> tuple[Path, dict]:
     """10 m DEM upsampled, with 1 m lidar averaged over it where it exists,
     on the max-zoom pixel grid."""
@@ -115,8 +122,8 @@ def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: 
     key = short_hash({"b": [round(v, 2) for v in merc], "r": res,
                       "c": [c["downloadURL"] for c in cells],
                       "l": [t["downloadURL"] for t in lidar]})
-    out = cache / "terrain" / f"fine_{key}.tif"
-    info_path = out.with_suffix(".json")
+    out = cache_file(folder, f"fine_{key}.tif")
+    info_path = cache_file(folder, f"fine_{key}.json")
     if out.exists() and info_path.exists():
         log(f"cached: {out.name}")
         return out, json.loads(info_path.read_text())
@@ -162,14 +169,11 @@ def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: 
     return out, info
 
 
-def coarse_mosaic(cache: Path, extent: list[float], cells: list[dict], res: float, pad_m: float) -> Path:
-    """Low-resolution DEM over a wide area, for the low zooms."""
-    mx = bbox_to_merc(extent)
-    lat = (extent[1] + extent[3]) / 2
-    pad = pad_m / math.cos(math.radians(lat))
-    bounds = (mx[0] - pad, mx[1] - pad, mx[2] + pad, mx[3] + pad)
+def coarse_mosaic(folder: Path, bounds, cells: list[dict], res: float) -> Path:
+    """Low-resolution DEM over every tile of the lowest zoom (3857 bounds),
+    so the low zooms show real ground to their edges."""
     key = short_hash({"b": [round(v) for v in bounds], "r": res, "c": [c["downloadURL"] for c in cells]})
-    out = cache / "terrain" / f"coarse_{key}.tif"
+    out = cache_file(folder, f"coarse_{key}.tif")
     if out.exists():
         log(f"cached: {out.name}")
         return out
@@ -192,24 +196,26 @@ def encode_terrain_rgb(h: np.ndarray) -> bytes:
 
 
 def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
-          out: Path, cfg: dict) -> dict:
+          out: Path, cfg: dict, slug: str) -> dict:
+    folder = cache / "terrain" / slug
     lat = (extent[1] + extent[3]) / 2
-    pad_m = float(cfg.get("wide_pad_m", 40000))
-    wide_res = pixel_size(10, TILE_PX)
-    wide_bbox = geo.bbox(geo.buffer_m(geo.bbox_polygon(extent), pad_m))
+    zmin = int(cfg.get("min_zoom", 8))
+    # The low zooms' tiles reach far past the resort: cover all of them.
+    wide_merc = aligned_bounds(zmin, bbox_to_merc(extent))
+    wide_bbox = merc_to_bbox(wide_merc)
+    wide_res = max(pixel_size(10, TILE_PX), pixel_size(zmin + 2, TILE_PX))
 
     log("terrain: looking up USGS 3DEP products")
-    cells = latest_13_cells(wide_bbox)
+    cells = latest_13_cells(wide_bbox, cache)
     if not cells:
         raise SystemExit("no USGS 1/3 arc-second DEM for this area (3DEP is US-only)")
     lidar = [] if cfg.get("lidar") is False else sorted(
-        tnm_products(DS_1M, extent), key=lambda t: t["publicationDate"])
+        tnm_products(DS_1M, extent, cache), key=lambda t: t["publicationDate"])
     zmax = int(cfg.get("max_zoom") or (14 if lidar else 13))
-    zmin = int(cfg.get("min_zoom", 8))
-    fine_cells = latest_13_cells(extent)
+    fine_cells = latest_13_cells(extent, cache)
 
-    fine, info = fine_mosaic(cache, boundary, extent, zmax, fine_cells, lidar)
-    coarse = coarse_mosaic(cache, extent, cells, wide_res, pad_m)
+    fine, info = fine_mosaic(folder, boundary, extent, zmax, fine_cells, lidar)
+    coarse = coarse_mosaic(folder, wide_merc, cells, wide_res)
     sources = [gdal.Open(str(coarse)), gdal.Open(str(fine))]
 
     def render(z, x, y):
@@ -242,6 +248,8 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     }
     log(f"terrain: tiling z{zmin}-z{zmax} (512 px, ~{ground_res(zmax, TILE_PX, lat):.1f} m/px at max zoom)")
     per_zoom = build_pmtiles(out, work, meta, range(zmin, zmax + 1), bbox_to_merc(extent), render)
+    prune(folder, [fine, fine.with_suffix(".json"), coarse])
+    info["manifest"] = {"tile_size": TILE_PX, "minzoom": zmin, "maxzoom": zmax, "encoding": "mapbox"}
     info.update({
         "min_zoom": zmin, "max_zoom": zmax, "tile_px": TILE_PX,
         "ground_res_m_at_max_zoom": round(ground_res(zmax, TILE_PX, lat), 2),

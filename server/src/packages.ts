@@ -27,11 +27,11 @@ interface Manifest {
   timezone?: string;
   lifts_close?: string;
   buffer_m?: number;
-  resort?: { name?: string; timezone?: string; lifts_close?: string; buffer_m?: number };
+  resort?: { id?: string; name?: string; timezone?: string; lifts_close?: string; buffer_m?: number };
   bbox?: number[];
   center?: number[];
   attribution?: string[];
-  files?: Partial<Record<FileKey, string | { url?: string; path?: string }>>;
+  files?: Partial<Record<FileKey, string | ManifestFile>>;
 }
 
 export function packageDir(packagesDir: string, resortId: string): string {
@@ -53,6 +53,21 @@ function fileName(m: Manifest, key: FileKey): string {
   }
   return DEFAULT_NAMES[key];
 }
+
+interface ManifestFile { url?: string; path?: string; tile_size?: unknown; minzoom?: unknown; maxzoom?: unknown; encoding?: unknown }
+
+/** Tile metadata the pipeline writes for terrain and imagery (contract 0.2.2). */
+function tileMeta(f: string | ManifestFile | undefined): Record<string, number | string> {
+  const out: Record<string, number | string> = {};
+  if (!f || typeof f !== 'object') return out;
+  if (f.tile_size === 256 || f.tile_size === 512) out.tile_size = f.tile_size;
+  if (Number.isInteger(f.minzoom)) out.minzoom = f.minzoom as number;
+  if (Number.isInteger(f.maxzoom)) out.maxzoom = f.maxzoom as number;
+  if (f.encoding === 'mapbox') out.encoding = f.encoding;
+  return out;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 const LIFTS_CLOSE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -105,6 +120,9 @@ export function createResort(store: Store, packagesDir: string, input: ResortInp
  */
 export function importPackage(store: Store, packagesDir: string, srcDir: string, over: Partial<ResortInput> = {}): ResortRow {
   const m = readManifest(srcDir);
+  // The pipeline's stable resort id, so a rebuilt package lands on the same resort.
+  const manifestId = m.resort?.id && UUID_RE.test(m.resort.id) ? m.resort.id.toLowerCase() : undefined;
+  over = { ...over, id: over.id ?? manifestId };
   const existing = over.id ? store.getResort(over.id) : undefined;
   const input: ResortInput = {
     id: over.id,
@@ -171,11 +189,11 @@ export function resortPackage(store: Store, packagesDir: string, r: ResortRow): 
   const boundary = JSON.parse(r.boundary) as GeoJsonPolygon;
   const bb = m.bbox?.length === 4 ? m.bbox : bbox(boundary);
   const center = m.center?.length === 2 ? m.center : [(bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2];
-  const files: Record<string, { url: string; bytes: number; sha256: string }> = {};
+  const files: Record<string, { url: string; bytes: number; sha256: string } & Record<string, unknown>> = {};
   for (const key of FILE_KEYS) {
     const name = fileName(m, key);
     const info = fileInfo(join(dir, name));
-    if (info) files[key] = { url: `/packages/${r.id}/${encodeURIComponent(name)}?v=${encodeURIComponent(r.package_version)}`, ...info };
+    if (info) files[key] = { url: `/packages/${r.id}/${encodeURIComponent(name)}?v=${encodeURIComponent(r.package_version)}`, ...info, ...tileMeta(m.files?.[key]) };
   }
   const builtAt = typeof m.built_at === 'number' ? m.built_at : m.built_at ? Date.parse(m.built_at) || 0 : r.updated_at;
   return {

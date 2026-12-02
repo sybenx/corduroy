@@ -85,6 +85,33 @@ def round_coords(obj, nd=6):
     return obj
 
 
+def compare_with_previous(prev_info_path: Path, info: dict) -> list[str]:
+    """Sharp drops against the package this build would replace."""
+    try:
+        old = json.loads(prev_info_path.read_text())
+    except (OSError, ValueError):
+        return []
+    drops = []
+
+    def get(d, *keys):
+        for k in keys:
+            if not isinstance(d, dict) or k not in d:
+                return None
+            d = d[k]
+        return d
+
+    for label, keys in (("runs", ("steps", "osm", "runs")), ("lifts", ("steps", "osm", "lifts")),
+                        ("boundary area km2", ("steps", "boundary", "area_km2"))):
+        a, b = get(old, *keys), get(info, *keys)
+        if a and b is not None and b < 0.8 * a:
+            drops.append(f"{label} fell from {a} to {b}")
+    a = get(old, "steps", "terrain", "lidar_boundary_coverage")
+    b = get(info, "steps", "terrain", "lidar_boundary_coverage")
+    if a and b is not None and b < a - 0.1:
+        drops.append(f"1 m lidar coverage fell from {a:.0%} to {b:.0%}")
+    return drops
+
+
 def build(args) -> None:
     t0 = time.time()
     cfg, _ = load_config(args)
@@ -121,7 +148,7 @@ def build(args) -> None:
         names = q.get("names") or ([q["name"]] if q.get("name") else [])
         boundary, parts = osm.winter_sports_boundary(pbf, work, names, q.get("ids", []))
         bsrc = {"source": "osm", "parts": parts, "extract": pbf.name,
-                "extract_date": datetime.fromtimestamp(pbf.stat().st_mtime, timezone.utc).isoformat()}
+                "extract_date": osm.extract_timestamp(pbf)}
     else:
         raise SystemExit("boundary needs 'file' or 'osm_winter_sports_area'")
     bbox = [round(v, 6) for v in geo.bbox(boundary)]
@@ -148,6 +175,8 @@ def build(args) -> None:
             for f in fc["features"]:
                 f["geometry"]["coordinates"] = round_coords(f["geometry"]["coordinates"])
         stats["margin_m"] = margin
+        stats["extract"] = pbf.name
+        stats["extract_date"] = osm.extract_timestamp(pbf)
         info["steps"]["osm"] = stats
         if ATTR_OSM not in attribution:
             attribution.append(ATTR_OSM)
@@ -167,7 +196,7 @@ def build(args) -> None:
     if cfg["terrain"].get("enabled"):
         t = time.time()
         from . import terrain
-        info["steps"]["terrain"] = terrain.build(boundary, extent, cache, work, stage / "terrain.pmtiles", cfg["terrain"])
+        info["steps"]["terrain"] = terrain.build(boundary, extent, cache, work, stage / "terrain.pmtiles", cfg["terrain"], slug)
         attribution.append(ATTR_USGS)
         timings["terrain_s"] = round(time.time() - t, 1)
 
@@ -175,7 +204,7 @@ def build(args) -> None:
     if cfg["imagery"].get("enabled"):
         t = time.time()
         from . import imagery
-        im = imagery.build(boundary, extent, cache, work, stage / "imagery.pmtiles", cfg["imagery"])
+        im = imagery.build(boundary, extent, cache, work, stage / "imagery.pmtiles", cfg["imagery"], slug)
         info["steps"]["imagery"] = im
         attribution.append(ATTR_NAIP.format(years=", ".join(str(y) for y in im["years"])))
         timings["imagery_s"] = round(time.time() - t, 1)
@@ -187,6 +216,8 @@ def build(args) -> None:
         p = stage / name
         if p.exists():
             files[key] = {"url": name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+            # Tile archives also say how to draw them (contract 0.2.2).
+            files[key].update(info["steps"].get(key, {}).get("manifest", {}))
     # Build time plus a digest of the files: new on every rebuild, and two
     # packages with the same suffix have the same contents.
     version = f"{stamp}-{short_hash(sorted(f['sha256'] for f in files.values()))[:8]}"
@@ -211,6 +242,15 @@ def build(args) -> None:
 
     final = out_root / slug
     prev = out_root / f"{slug}.prev"
+    drops = compare_with_previous(final / "build-info.json", info)
+    if drops:
+        for d in drops:
+            log(f"WARNING: {d}")
+        if not args.force:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise SystemExit(f"kept the previous package in {final}: this build lost data "
+                             "(often a data source answering badly). Rerun with --force to replace it.")
+        log("--force: replacing the previous package anyway")
     if final.exists():
         shutil.rmtree(prev, ignore_errors=True)
         final.rename(prev)
@@ -239,6 +279,8 @@ def main(argv=None) -> None:
     b.add_argument("--terrain", action=argparse.BooleanOptionalAction, default=None)
     b.add_argument("--imagery", action=argparse.BooleanOptionalAction, default=None)
     b.add_argument("--boundary-only", action="store_true", help="only boundary.geojson, empty runs and lifts")
+    b.add_argument("--force", action="store_true",
+                   help="replace the previous package even if runs, lifts, area or lidar coverage fell sharply")
     b.add_argument("--refresh-osm", action="store_true", help="download the Geofabrik extract even if cached")
     b.add_argument("--cache", default=str(DEFAULT_CACHE))
     b.add_argument("--out", default=str(DEFAULT_OUT))

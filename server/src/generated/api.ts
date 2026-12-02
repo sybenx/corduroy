@@ -697,15 +697,47 @@ export interface components {
             /** Format: int64 */
             bytes: number;
             sha256: string;
+            /**
+             * @description Tile archives only. Pixel size of each tile.
+             * @enum {integer}
+             */
+            tile_size?: 256 | 512;
+            /** @description Tile archives only. */
+            minzoom?: number;
+            /** @description Tile archives only. */
+            maxzoom?: number;
+            /**
+             * @description Terrain only. Terrain-RGB encoding as MapLibre raster-dem expects.
+             * @enum {string}
+             */
+            encoding?: "mapbox";
         };
         /**
-         * @description `boundary`: boundary.geojson. `runs`: runs.geojson (OSM piste features;
-         *     properties carry osm_id, name, difficulty). `lifts`: lifts.geojson (OSM
-         *     aerialway features; properties carry osm_id, name, aerialway).
+         * @description `boundary`: boundary.geojson, a FeatureCollection with one Feature
+         *     (Polygon or MultiPolygon, properties `name`).
+         *
+         *     `runs`: runs.geojson, a FeatureCollection of OSM pistes as LineString,
+         *     MultiLineString, Polygon or MultiPolygon. Properties: `osm_id`,
+         *     `name`, `piste:type`, `piste:difficulty`, `difficulty` (same value as
+         *     `piste:difficulty`), `piste:grooming`. Absent keys are omitted.
+         *
+         *     `lifts`: lifts.geojson, a FeatureCollection of LineString. Properties:
+         *     `osm_id`, `name`, `aerialway`.
+         *
+         *     `osm_id` is `way/<n>` or `relation/<n>`; `Segment.osm_id` uses the
+         *     same string.
+         *
          *     `terrain`: Terrain-RGB elevation tiles, PMTiles. `imagery`: raster
-         *     imagery tiles, PMTiles. `terrain` and `imagery` are absent when the
-         *     package has none (a quick test area); `runs` and `lifts` may be empty
-         *     collections. The map must still work with only a boundary.
+         *     imagery tiles, PMTiles. Both carry `tile_size`, `minzoom`, `maxzoom`.
+         *     `terrain` and `imagery` are absent when the package has none (a quick
+         *     test area); `runs` and `lifts` may be empty collections. The map must
+         *     still work with only a boundary.
+         *
+         *     In the pipeline's `manifest.json` on disk, `url` is a bare file name.
+         *     In the manifest served by `/api/resorts/{id}/package`, the server
+         *     rewrites each `url` to an absolute path (`/packages/<id>/<file>`) and
+         *     fills `resort` (id, name, package_version and the rest) from its own
+         *     records.
          */
         PackageFiles: {
             boundary: components["schemas"]["PackageFile"];
@@ -1006,6 +1038,8 @@ export interface components {
             /** @description When the last ping arrived. */
             t: components["schemas"]["TimeMs"];
             state: components["schemas"]["TrackerState"];
+            /** @description When the rider entered `state` (for "On a break for 12 min"). Absent if unknown. */
+            state_since?: components["schemas"]["TimeMs"];
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
             /** @description Battery percent; null when the source did not send it (OwnTracks may not). */

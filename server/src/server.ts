@@ -4,6 +4,13 @@ import { loadConfig } from './config.js';
 const cfg = loadConfig();
 const { app, ctx } = await buildApp(cfg);
 
+// One bad request must never take the server down unnoticed.
+process.on('uncaughtException', (err) => app.log.error({ err }, 'uncaught exception'));
+process.on('unhandledRejection', (err) => app.log.error({ err }, 'unhandled rejection'));
+
+const swept = ctx.media.sweepIncomplete(3 * 86_400_000);
+if (swept.removed || swept.reset) app.log.info(swept, 'cleared unfinished uploads older than 3 days');
+
 const queued = ctx.processor.catchUp();
 if (queued) app.log.info({ queued }, 'queued unprocessed days');
 

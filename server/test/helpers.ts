@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type Ctx } from '../src/app.js';
+import type { Note, Transport } from '../src/push.js';
 import { loadConfig, type Config } from '../src/config.js';
 import { createResort } from '../src/packages.js';
 import { addDays, localDate } from '../src/time.js';
@@ -26,6 +27,8 @@ export interface T {
   resort: ResortRow;
   trip: TripRow;
   today: string;
+  /** Pushes the server sent, through a recording transport. */
+  pushes: Array<{ kind: 'webpush' | 'fcm'; to: string; note: Note }>;
   close: () => Promise<void>;
 }
 
@@ -41,14 +44,19 @@ export async function setup(over: Partial<Config> = {}): Promise<T> {
     keepaliveMs: 60_000,
     ...over,
   });
-  const { app, ctx } = await buildApp(cfg);
+  const pushes: T['pushes'] = [];
+  const transport: Transport = {
+    webpush: async (sub, note) => { pushes.push({ kind: 'webpush', to: sub.endpoint, note }); },
+    fcm: async (token, note) => { pushes.push({ kind: 'fcm', to: token, note }); },
+  };
+  const { app, ctx } = await buildApp(cfg, { pushTransport: transport });
   await app.ready();
   const group = ctx.store.createGroup('Test family', CODE);
   const resort = createResort(ctx.store, cfg.packagesDir, { name: 'Example Peak', timezone: TZ, liftsClose: '16:00', bufferM: 200 }, BOUNDARY);
   const today = localDate(Date.now(), TZ);
   const trip = ctx.store.createTrip(group.id, resort.id, addDays(today, -1), addDays(today, 1));
   return {
-    app, ctx, cfg, group, resort, trip, today,
+    app, ctx, cfg, group, resort, trip, today, pushes,
     close: async () => {
       await app.close();
       rmSync(dataDir, { recursive: true, force: true });

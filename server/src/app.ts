@@ -15,7 +15,12 @@ import { Ingest, SRC } from './ingest.js';
 import { resortPackage } from './packages.js';
 import { Processor } from './processor.js';
 import { Store, type Auth, type GroupRow } from './store.js';
+import { ApiError } from './errors.js';
 import { isDate } from './time.js';
+import { MediaService } from './media.js';
+import { Messages } from './messages.js';
+import { defaultTransport, findServiceAccount, loadVapid, Push, type Transport } from './push.js';
+import { registerMediaChatRoutes } from './routes-media-chat.js';
 
 export interface Ctx {
   cfg: Config;
@@ -26,6 +31,10 @@ export interface Ctx {
   processor: Processor;
   ingest: Ingest;
   secret: Buffer;
+  media: MediaService;
+  messages: Messages;
+  /** Set in buildApp once the push transport is ready. */
+  push: Push;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,11 +45,7 @@ const BATCH_TEXT_LIMIT = 16 * 1024 * 1024;
 /** Largest OwnTracks body (one location is a few hundred bytes). */
 const OWNTRACKS_BODY_LIMIT = 1024 * 1024;
 
-export class ApiError extends Error {
-  constructor(public status: number, public code: ErrorCode, message: string, public details?: Record<string, string>, public headers?: Record<string, string>) {
-    super(message);
-  }
-}
+export { ApiError };
 
 function send(reply: FastifyReply, e: ApiError): FastifyReply {
   if (e.headers) for (const [k, v] of Object.entries(e.headers)) reply.header(k, v);
@@ -105,6 +110,12 @@ export class CodeLimiter {
   }
 }
 
+export function firstValues(str: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of new URLSearchParams(str)) if (k !== '__proto__' && !(k in out)) out[k] = v;
+  return out;
+}
+
 export function createContext(cfg: Config, log: { error: (o: object, m: string) => void; info?: (o: object, m: string) => void }): Ctx {
   const db = openDb(cfg.dbPath);
   const store = new Store(db);
@@ -115,10 +126,17 @@ export function createContext(cfg: Config, log: { error: (o: object, m: string) 
   const secret = loadSecret(join(cfg.dataDir, 'secret.key'));
   mkdirSync(cfg.packagesDir, { recursive: true });
   mkdirSync(cfg.apkDir, { recursive: true });
-  return { cfg, db, store, seq, hub, processor, ingest, secret };
+  const media = new MediaService(db, store, seq, hub, secret, join(cfg.dataDir, 'media'));
+  const messages = new Messages(db, store, seq, hub);
+  return { cfg, db, store, seq, hub, processor, ingest, secret, media, messages, push: undefined as unknown as Push };
 }
 
-export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx: Ctx }> {
+export interface BuildOptions {
+  /** Replaces web push and FCM sending (tests). */
+  pushTransport?: Transport;
+}
+
+export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ app: FastifyInstance; ctx: Ctx }> {
   const app = Fastify({
     logger: cfg.logLevel === 'silent' ? false : {
       level: cfg.logLevel,
@@ -133,10 +151,16 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
     },
     trustProxy: cfg.trustProxy,
     bodyLimit: 1024 * 1024,
+    // A repeated query key (?sig=a&sig=b) keeps its first value, so every
+    // handler sees plain strings.
+    routerOptions: { querystringParser: firstValues },
   });
   const ctx = createContext(cfg, app.log);
   const { store, ingest, hub, db, seq } = ctx;
   const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs, cfg.codeGlobalAttempts);
+  const vapid = loadVapid(cfg.dataDir);
+  const transport = opts.pushTransport ?? await defaultTransport(vapid, cfg.vapidSubject, findServiceAccount(cfg.dataDir, cfg.fcmServiceAccount ?? undefined), app.log);
+  ctx.push = new Push(db, store, hub, transport, app.log);
 
   const staleTimer = setInterval(() => {
     try { ingest.checkStale(); } catch (err) { app.log.error({ err }, 'stale check failed'); }
@@ -167,7 +191,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
     return reply.type('text/html').send(PLACEHOLDER);
   });
 
-  await app.register(cors, { origin: true, exposedHeaders: ['Upload-Offset', 'Retry-After'] });
+  await app.register(cors, { origin: true, exposedHeaders: ['Upload-Offset', 'Retry-After', 'Content-Range', 'Accept-Ranges'] });
 
   app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
     if (err instanceof ApiError) return send(reply, err);
@@ -306,6 +330,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       const r = store.updateRider(a.rider.id, { name, color: body.color, media_public: body.media_public });
       const view = store.riderView(r);
       hub.broadcast(a.group.id, { type: 'rider', rider: view });
+      if (body.media_public !== undefined) ctx.media.riderVisibilityChanged(a.rider.id);
       return view;
     });
 
@@ -328,7 +353,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
     api.post('/api/live', async (req, reply) => {
       const a = auth(req);
       const ping = check<LivePing>('LivePing', req.body);
-      ingest.live(a.rider, a.group, { batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fix: ping.fix }, SRC.phone);
+      ingest.live(a.rider, a.group, { t: ping.t, batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fix: ping.fix }, SRC.phone);
       return reply.code(204).send();
     });
 
@@ -358,8 +383,10 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       if (!trip || !isDate(date) || date < trip.start_date || date > trip.end_date) throw new ApiError(404, 'not_found', 'No such day.');
       const since = q.since !== undefined && /^\d+$/.test(q.since) ? Number(q.since) : null;
       const rider = q.rider && UUID.test(q.rider) ? q.rider.toLowerCase() : null;
-      optionalAuth(req); // private media arrives with the media phase
-      return buildDay(db, store, trip, date, seq.current(), since, rider);
+      const a = optionalAuth(req);
+      const viewer = { groupId: a && a.group.id === trip.group_id ? a.group.id : null };
+      const cursor = seq.current();
+      return buildDay(db, store, trip, date, cursor, since, rider, Date.now(), ctx.media.forDay(trip.id, date, viewer, since, rider));
     });
 
     api.get('/api/resorts/:id/package', async (req) => {
@@ -386,7 +413,8 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
         ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
       });
       res.flushHeaders?.();
-      const client = { res, groupId: g.id, riderId: a?.rider.id ?? null };
+      // A token from this group adds private media to the stream.
+      const client = { res, groupId: g.id, riderId: a && a.group.id === g.id ? a.rider.id : null };
       const snapshot: Record<string, unknown> = {
         type: 'snapshot',
         server_time: now,
@@ -453,6 +481,9 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       return reply.code(200).send([]);
     });
   });
+
+  // Media, avatars, chat, push targets, FIT import.
+  await registerMediaChatRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
 
   // ---------------------------------------------------------------- static
 
