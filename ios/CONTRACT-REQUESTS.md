@@ -37,3 +37,18 @@ lives elsewhere, add `map_url` to `TrackerConfig` (or say in the contract that `
 
 The iPhone simulator reports no battery level; the app then sends 100. Real phones always know.
 Consider making `LivePing.batt` nullable like `LastSeen.batt`.
+
+## 4. Jump thresholds as tunables
+
+Only `jump_min_airtime_ms` is in `Tunables`. The detector also needs a free-fall threshold, a
+landing threshold and a longest jump, which are compiled in for now. The iPhone build can only be
+replaced over a cable, so the test day can't retune them. Proposal, optional with these defaults:
+
+| Field | iPhone default | Meaning |
+| --- | --- | --- |
+| `jump_freefall_g` | 0.35 | In the air while the size of the acceleration (60 ms average) stays under this. |
+| `jump_contact_g` | 0.6 | Landed once it is back over this for 60 ms (shorter knocks mid-air don't count). |
+| `jump_max_airtime_ms` | 4000 | Longer than this is a dropped phone, not a jump. |
+
+**iPhone today:** uses these values, sampling at 50 Hz while Riding only (not Paused, not in battery
+saver). Android should match them so `biggest_air_ms` means the same on both.

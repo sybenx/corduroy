@@ -1,8 +1,9 @@
 # Corduroy for iPhone
 
 The iPhone tracker. Tap START at the bottom of the mountain and put the phone away: it records every
-run, shows you on the group map, pauses when you stop, picks up again when you move, and ends by
-itself when you leave the resort or the day is over. MAPS opens the group map.
+run and every jump, shows you on the group map, puts the photos and videos you take on the map,
+pauses when you stop, picks up again when you move, and ends by itself when you leave the resort or
+the day is over. MAPS opens the group map.
 
 Everything it does follows `schema/openapi.yaml`. All timings and thresholds come from the server
 (`/api/tracker/config`), so the build never needs changing to retune the day.
@@ -54,11 +55,12 @@ Notes:
    the server moved. Tap **Continue**.
 2. Type your **name** and pick a **color** (taken colors are greyed out), tap **Join**. On a second
    phone for the same person, tap your name under "Already joined on another phone?" instead.
-3. **Ready for the mountain**: tap **Continue** and answer the four questions in order:
+3. **Ready for the mountain**: tap **Continue** and answer the questions in order:
    - Location: **Allow While Using App**
    - Then: **Change to Always Allow** (this is what keeps tracking going in a pocket all day)
    - Motion & Fitness: **Allow**
    - Notifications: **Allow**
+   - Photos: **Allow Full Access** (so photos and videos taken while tracking show up on the map)
 4. Done. On the mountain, tap **START**.
 
 Check once in **Settings > Corduroy**: Location is **Always** with **Precise Location** on, and
@@ -69,6 +71,8 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 - **START / STOP**, the state (Off, Riding, Paused, Stopped) and why ("No movement since 12:03 PM.
   Picks up again when you move.", "You left Test Peak at 4:40 PM.").
 - Battery, last upload and points waiting, whether the live spot is getting through.
+- **Photos**: whether the ones taken today are on the map, or waiting for signal or Wi-Fi. A
+  **Turn on** button if Photos was never allowed.
 - **Upload over cell data**: off by default, so the full track uploads on Wi-Fi. The live spot on
   the map always uses cell data.
 - **MAPS** opens the group map in the browser (add it to the Home Screen from there).
@@ -108,6 +112,36 @@ tracking. Nothing from outside the resort plus buffer is stored or sent.
 
 The rules live in `Corduroy/Core/TrackerMachine.swift`, a plain Swift type with no iOS parts, fed
 fixes, motion, battery and ticks with an explicit clock. `CorduroyTests` checks every transition.
+
+### Jumps
+
+While Riding (not Paused, not in battery saver) the accelerometer runs at 50 Hz. In the air the
+phone feels almost no force, so a jump is the stretch where the size of the acceleration (averaged
+over 60 ms) stays under 0.35 g, from takeoff until it is back over 0.6 g for 60 ms; a knock against
+the leg mid-air does not split it. At least `jump_min_airtime_ms` from the server, at most 4 s.
+Each jump goes up as a `jump` event (`t` is takeoff, `airtime_ms`) with the state events. Samples
+never leave the phone. The 0.35 g, 0.6 g and 4 s are starting values for the test day
+(`Corduroy/Core/JumpDetector.swift`; see `CONTRACT-REQUESTS.md`).
+
+### Photos and videos
+
+Photos and videos taken between START and the stop show up on the group map by themselves.
+Screenshots, screen recordings and anything taken before START or after the stop are left out.
+
+- A small preview (a 1280 px JPEG, a still frame for a video) goes up first, on any network, so it
+  is on the map within a minute. The full-size file follows on Wi-Fi, or on cell data when
+  **Upload over cell data** is on. Every preview goes before any full-size file.
+- Uploads go in pieces of at most `max_chunk_bytes` and pick up where they stopped after no signal,
+  a closed app or a phone restart (the contract's resumable upload).
+- The camera's own position goes along when the photo has one; otherwise the server places it on
+  the track by time.
+- While tracking, the app is running anyway, so it copies each full-size file out of the photo
+  library and announces it right away. When tracking is off and the app goes to the background,
+  the remaining pieces are handed to iOS, which sends them with the app closed (on Wi-Fi unless
+  cell data is allowed) and wakes the app to hand over the next piece. Anything not yet copied out
+  waits until Corduroy runs again.
+- Needs Photos set to **Full Access**. With "only the photos you pick", new photos stay invisible
+  to the app; the main screen says so.
 
 ## Staying alive all day in a pocket
 
@@ -160,7 +194,7 @@ Estimates from typical figures for GPS trackers on recent iPhones, not measured 
 
 | State | Per hour | Where it goes |
 | --- | --- | --- |
-| Riding | about 4 to 7% | GPS at 1 Hz, a live ping every 45 s |
+| Riding | about 4 to 7% | GPS at 1 Hz, a live ping every 45 s, the accelerometer for jumps |
 | Riding, battery saver (under 20%) | about 1.5 to 3% | GPS on a few seconds per fix, every 30 s |
 | Paused | about 1 to 2%, **measure on the test day** | coarse 100 m location, a short GPS check every 30 s to 5 min, a ping after each check |
 | Stopped, Off | about 0% | nothing runs |
@@ -200,6 +234,9 @@ changes, pings, uploads, permission changes, relaunches). Useful lines:
 - `can't record: approximate_location`, then `can record again`
 - `batch 1a2b3c4d set aside: the server could not read it (422)`
 - `install works until 2026-12-05T22:12:00Z` (also in the header of the shared log)
+- `jump detection on`, `jump: 0.62 s in the air`
+- `media: 2 new photos and videos to share`, `photo from 14:32 (1a2b3c4d) is on the map`,
+  `full size uploaded`, `handed 2 uploads to iOS to finish`
 
 ## Building and testing
 
@@ -211,8 +248,12 @@ xcodebuild -project Corduroy.xcodeproj -scheme Corduroy -configuration Debug \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
 xcodebuild -project Corduroy.xcodeproj -scheme Corduroy \
-  -destination 'platform=iOS Simulator,name=iPhone 17' CODE_SIGNING_ALLOWED=NO test
+  -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:CorduroyTests test
 ```
+
+`CorduroyUITests` holds one UI test, `PhotosAccessUITests`, which opens the app and answers the
+Photos question with "Allow Full Access" (recent simulators ignore `simctl privacy grant photos`).
+The photo test below runs it; plain `test` without `-only-testing` runs it too.
 
 **A ski day in the simulator.** `Tools/sim_route_test.py` boots a simulator headless (or reuses a
 booted one), starts `Tools/mock_server.py` (a stand-in server for the tracker endpoints, with fast
@@ -229,18 +270,33 @@ python3 Tools/sim_route_test.py \
   --app <DerivedData>/Build/Products/Debug-iphonesimulator/Corduroy.app --out /tmp/corduroy-route
 ```
 
+**Photos and videos in the simulator.** `Tools/sim_media_test.py` builds a Debug app and answers the
+Photos question with the UI test, makes test media with `Tools/make_test_media.swift` (a photo from
+two hours ago, then a photo with a camera position inside the resort and a short video), starts
+tracking, adds them to the simulator's photo library, kills the app halfway through a full-size
+upload and opens it again. The mock server takes 256 KB pieces with a short wait on each. It checks
+that the old photo never went up, the positions and lengths, previews before originals, piece sizes,
+that the cut upload went on from where it stopped, and that every file arrived whole (checksums).
+
+```bash
+python3 Tools/sim_media_test.py --out /tmp/corduroy-media
+```
+
+The simulator has no accelerometer, so jumps are covered by `JumpDetectorTests` only.
+
 The same GPX works in Xcode (Debug > Simulate Location) against the mock server:
 `python3 Tools/mock_server.py --port 8787`, group code `TEST`, server `http://127.0.0.1:8787`.
 
 Debug builds accept launch arguments for this test (`-CorduroyTestServer`, `-CorduroyTestJoin
 "code|name|#color"`, `-CorduroyTestSkipSetup YES`, `-CorduroyTestStart YES`, and
-`-CorduroyTestQuiet YES` to skip the questions after START, for screenshots, and
-`-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours). Release builds, which is
+`-CorduroyTestQuiet YES` to skip the questions after START, for screenshots,
+`-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours, and
+`-CorduroyTestAskPhotos YES` to ask the Photos question at launch). Release builds, which is
 what Run installs on a phone, leave them out.
 
-Layout: `Corduroy/Core` (rules, boundary math, store, codecs; plain Foundation, shared with
-`Package.swift`), `Corduroy/App` (CoreLocation, motion, uploads, notifications), `Corduroy/Views`
-(SwiftUI), `CorduroyTests`, `Tools`. The Xcode project uses folder-synced groups: new files in
+Layout: `Corduroy/Core` (rules, boundary math, jump detector, media plan, store, codecs; plain
+Foundation, shared with `Package.swift`), `Corduroy/App` (CoreLocation, motion, photos, uploads,
+notifications), `Corduroy/Views` (SwiftUI), `CorduroyTests`, `CorduroyUITests`, `Tools`. The Xcode project uses folder-synced groups: new files in
 those folders are picked up without editing the project. Deployment target iOS 16; iOS 17 and 18
 location sessions are used when present.
 
