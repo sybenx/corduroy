@@ -19,7 +19,7 @@ from .util import download, log, run
 GEOFABRIK = "https://download.geofabrik.de"
 
 # Lift ways that a rider never rides, or that are not lifts at all.
-SKIP_AERIALWAY = {"pylon", "station", "goods", "yes"}
+SKIP_AERIALWAY = {"pylon", "station", "goods", "zip_line", "yes"}
 RUN_KEEP = ["name", "piste:type", "piste:difficulty", "piste:grooming"]
 LIFT_KEEP = ["name", "aerialway"]
 
