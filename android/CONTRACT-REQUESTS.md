@@ -45,8 +45,14 @@ All live in `app/src/main/java/cc/aaro/corduroy/core/Model.kt` (`Rules`).
   same batch id.
 - **Low battery:** the fused location provider is asked for one fix every
   `battery_low_fix_interval_ms`; Android manages the GPS duty cycle itself.
-- **Photos and videos:** an EXIF or video position outside the area plus
-  buffer is left out, so the server places the item from the track.
+- **Photos and videos (0.3.4):** "this phone's camera" is the camera's own
+  app as the item's owner (Android 11+), else the DCIM folder, else EXIF
+  Make or Model; screenshots and other apps' folders (WhatsApp, downloads,
+  shared items) are skipped. An item with a location but no boundary to judge
+  it by stays on the phone. Originals are not copied at all: they are read
+  straight from the photo library when they may be sent, so free space only
+  matters for the small previews (kept 500 MB clear). An original edited
+  after it was declared stays on the phone; its preview remains on the map.
 - **`app_closed`:** not sent on Android. Swiping the app away does not stop
   the tracker, and a force stop cannot be seen from inside the app.
 
