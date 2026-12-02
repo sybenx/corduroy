@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 #if SWIFT_PACKAGE
 @testable import CorduroyCore
@@ -195,6 +196,37 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(open.first?.lastError, "HTTP 500")
         store.clearAllBackgroundFlags()
         XCTAssertEqual(store.openBatches().first?.background, false)
+    }
+
+    func testQuarantinedBatchSurvivesReopenUntilCleared() throws {
+        try store.insert(Fix(t: 1, lat: 30, lon: -140))
+        _ = try store.makeBatch(id: "bad", maxPoints: 10, now: 5)
+        try store.insert(Fix(t: 2, lat: 30, lon: -140))
+        _ = try store.makeBatch(id: "good", maxPoints: 10, now: 6)
+        store.setBatchQuarantined("bad", true)
+        XCTAssertEqual(store.openBatches().first { !$0.quarantined }?.id, "good", "later batches still go")
+        store = nil
+        store = try TrackStore(path: dir.appendingPathComponent("t.sqlite").path)
+        XCTAssertEqual(store.openBatches().filter(\.quarantined).map(\.id), ["bad"])
+        store.clearQuarantine()
+        XCTAssertTrue(store.openBatches().allSatisfy { !$0.quarantined })
+        XCTAssertEqual(store.pendingPointCount(), 2, "quarantine never deletes points")
+    }
+
+    func testOldDatabaseGainsTheQuarantineColumn() throws {
+        let path = dir.appendingPathComponent("old.sqlite").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        sqlite3_exec(db, """
+            CREATE TABLE batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, count INTEGER NOT NULL,
+              first_t INTEGER, last_t INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+              background INTEGER NOT NULL DEFAULT 0, last_error TEXT);
+            INSERT INTO batches(id, created, count) VALUES('first-release', 1, 0);
+            """, nil, nil, nil)
+        sqlite3_close(db)
+        let upgraded = try TrackStore(path: path)
+        XCTAssertEqual(upgraded.openBatches().map(\.id), ["first-release"])
+        XCTAssertEqual(upgraded.openBatches().first?.quarantined, false)
     }
 
     func testEventsQueue() throws {

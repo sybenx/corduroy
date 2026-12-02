@@ -176,7 +176,7 @@ final class Uploader: ObservableObject {
         guard let store, let api = model.api() else { return }
         let maxPoints = max(50, min(model.config?.tunables.batchMaxPoints ?? 3600, batchCap))
         for _ in 0..<40 {
-            var batch = store.openBatches().first { !$0.background }
+            var batch = store.openBatches().first { !$0.background && !$0.quarantined }
             if batch == nil, store.unbatchedCount() > 0 {
                 batch = try? store.makeBatch(id: UUID().uuidString.lowercased(), maxPoints: maxPoints, now: nowMs())
             }
@@ -203,8 +203,11 @@ final class Uploader: ObservableObject {
                     log.add("upload", "batch too large for the server; trying \(batchCap) points")
                     continue
                 case 422:
-                    backoff("batch \(short(b.id)) unreadable by the server", minimum: 1800)
-                    return
+                    // The server can't read this one at all. Keep its points, set it aside so it
+                    // doesn't hold up the rest, and try it again on the next launch.
+                    store.setBatchQuarantined(b.id, true)
+                    log.add("upload", "batch \(short(b.id)) set aside: the server could not read it (422); \(b.count) points kept, later batches go on")
+                    continue
                 default:
                     backoff("batch \(short(b.id)): \(e)")
                     return
@@ -261,7 +264,7 @@ final class Uploader: ObservableObject {
         while store.unbatchedCount() > 0,
               (try? store.makeBatch(id: UUID().uuidString.lowercased(), maxPoints: maxPoints, now: nowMs())) != nil {}
         var handed = 0
-        for b in store.openBatches() where !b.background {
+        for b in store.openBatches() where !b.background && !b.quarantined {
             guard let file = batchFile(b) else { continue }
             let t = bgSession.uploadTask(with: api.batchRequest(id: b.id, allowCell: model.cellUpload), fromFile: file)
             t.taskDescription = "batch:\(b.id)"
@@ -288,8 +291,10 @@ final class Uploader: ObservableObject {
     /// Make sure the background session exists (iOS relaunched the app for it).
     func touchBackgroundSession() { _ = bgSession }
 
-    /// After a launch: batches marked as with iOS but no longer queued there go back to normal.
+    /// After a launch: batches marked as with iOS but no longer queued there go back to normal, and
+    /// set-aside batches get one more try.
     func reconcileBackgroundTasks() {
+        store?.clearQuarantine()
         bgSession.getAllTasks { [weak self] tasks in
             let live = Set(tasks.compactMap { t -> String? in
                 guard let d = t.taskDescription, d.hasPrefix("batch:") else { return nil }

@@ -17,6 +17,8 @@ final class TrackStore {
         var attempts: Int
         var background: Bool
         var lastError: String?
+        /// The server could not read it (422): skipped so later batches still go; retried next launch.
+        var quarantined: Bool = false
     }
 
     private var db: OpaquePointer?
@@ -61,7 +63,23 @@ final class TrackStore {
               t INTEGER NOT NULL,
               body TEXT NOT NULL);
             """)
+        try migrate()
         insertStmt = try prepare("INSERT INTO points(t,lat,lon,alt,p,spd,acc) VALUES(?,?,?,?,?,?,?)")
+    }
+
+    /// Columns added after the first release, so an installed copy keeps its data.
+    private func migrate() throws {
+        if !columns(of: "batches").contains("quarantined") {
+            try exec("ALTER TABLE batches ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 0;")
+        }
+    }
+
+    private func columns(of table: String) -> Set<String> {
+        guard let st = try? prepare("PRAGMA table_info(\(table))") else { return [] }
+        defer { sqlite3_finalize(st) }
+        var out: Set<String> = []
+        while sqlite3_step(st) == SQLITE_ROW { if let n = text(st, 1) { out.insert(n) } }
+        return out
     }
 
     deinit {
@@ -145,7 +163,7 @@ final class TrackStore {
 
     func openBatches() -> [BatchInfo] {
         guard let st = try? prepare("""
-            SELECT id, created, count, first_t, last_t, attempts, background, last_error
+            SELECT id, created, count, first_t, last_t, attempts, background, last_error, quarantined
             FROM batches ORDER BY created, id
             """) else { return [] }
         defer { sqlite3_finalize(st) }
@@ -158,7 +176,8 @@ final class TrackStore {
                                  lastT: sqlite3_column_type(st, 4) == SQLITE_NULL ? nil : sqlite3_column_int64(st, 4),
                                  attempts: Int(sqlite3_column_int64(st, 5)),
                                  background: sqlite3_column_int64(st, 6) != 0,
-                                 lastError: text(st, 7)))
+                                 lastError: text(st, 7),
+                                 quarantined: sqlite3_column_int64(st, 8) != 0))
         }
         return out
     }
@@ -195,6 +214,15 @@ final class TrackStore {
 
     func clearAllBackgroundFlags() {
         try? exec("UPDATE batches SET background = 0;")
+    }
+
+    func setBatchQuarantined(_ id: String, _ on: Bool) {
+        try? run("UPDATE batches SET quarantined = ?2 WHERE id = ?1", [id, on ? "1" : "0"])
+    }
+
+    /// Give quarantined batches another try (once per launch).
+    func clearQuarantine() {
+        try? exec("UPDATE batches SET quarantined = 0;")
     }
 
     func noteBatchFailure(_ id: String, _ message: String) {
