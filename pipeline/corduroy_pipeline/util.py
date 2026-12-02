@@ -57,10 +57,56 @@ def download(url: str, dest: Path, max_age_s: float | None = None) -> Path:
             return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
-    run(["curl", "-fL", "--retry", "5", "--retry-delay", "5", "-A", USER_AGENT,
-         "-o", part, url])
+    try:
+        run(["curl", "-fL", "--retry", "5", "--retry-delay", "5", "-A", USER_AGENT,
+             "-o", part, url])
+    except subprocess.CalledProcessError as e:
+        part.unlink(missing_ok=True)
+        if dest.exists():
+            log(f"WARNING: could not refresh {dest.name} ({e}); using the cached copy")
+            return dest
+        raise SystemExit(f"download failed: {url}")
     part.replace(dest)
     return dest
+
+
+def cache_file(folder: Path, name: str) -> Path:
+    """folder/name, taking over a file of that name from the older flat
+    layout (folder's parent) so an existing cache keeps working."""
+    path = folder / name
+    old = folder.parent / name
+    if not path.exists() and old.is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        old.replace(path)
+    return path
+
+
+def prune(folder: Path, keep: list[Path]) -> None:
+    """Delete files in folder that this build did not use (older generations)."""
+    names = {k.name for k in keep}
+    if not folder.is_dir():
+        return
+    for f in folder.iterdir():
+        if f.is_file() and f.name not in names:
+            log(f"cache: removing old {f.name}")
+            f.unlink()
+
+
+def cached_answer(cache: Path, kind: str, key, fetch):
+    """Ask a catalog (fetch() returns JSON-able data, raising on a bad answer)
+    and keep the answer. When the catalog is down, use the last good answer
+    for the same question, with a warning."""
+    path = cache / "catalog" / f"{kind}_{short_hash(key)}.json"
+    try:
+        data = fetch()
+    except Exception as e:
+        if path.exists():
+            log(f"WARNING: {kind} catalog failed ({e}); using the answer saved "
+                f"{(time.time() - path.stat().st_mtime) / 3600:.0f} h ago")
+            return json.loads(path.read_text())
+        raise SystemExit(f"{kind} catalog failed and no saved answer: {e}")
+    write_json(path, data, compact=True)
+    return data
 
 
 def sha256_file(path: Path) -> str:
@@ -94,6 +140,18 @@ def lonlat_to_merc(lon: float, lat: float) -> tuple[float, float]:
     lat = max(min(lat, 85.05112878), -85.05112878)
     y = math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)) * ORIGIN / math.pi
     return x, y
+
+
+def merc_to_lonlat(x: float, y: float) -> tuple[float, float]:
+    lon = x * 180.0 / ORIGIN
+    lat = math.degrees(2 * math.atan(math.exp(y * math.pi / ORIGIN)) - math.pi / 2)
+    return lon, lat
+
+
+def merc_to_bbox(b) -> list[float]:
+    w, s = merc_to_lonlat(b[0], b[1])
+    e, n = merc_to_lonlat(b[2], b[3])
+    return [w, s, e, n]
 
 
 def bbox_to_merc(bbox: list[float]) -> tuple[float, float, float, float]:

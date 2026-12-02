@@ -7,6 +7,7 @@ locally with osmium. No Overpass, no live API.
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from .util import download, log, run
 GEOFABRIK = "https://download.geofabrik.de"
 
 # Lift ways that a rider never rides, or that are not lifts at all.
-SKIP_AERIALWAY = {"pylon", "station", "goods", "yes"}
+SKIP_AERIALWAY = {"pylon", "station", "goods", "zip_line", "yes"}
 RUN_KEEP = ["name", "piste:type", "piste:difficulty", "piste:grooming"]
 LIFT_KEEP = ["name", "aerialway"]
 
@@ -31,6 +32,17 @@ def region_pbf(region: str, cache: Path, max_age_h: float = 20, refresh: bool = 
     dest = cache / "osm" / (region.replace("/", "_") + "-latest.osm.pbf")
     return download(f"{GEOFABRIK}/{region}-latest.osm.pbf", dest,
                     max_age_s=0 if refresh else max_age_h * 3600)
+
+
+def extract_timestamp(pbf: Path) -> str | None:
+    """When the extract's data was cut (its replication timestamp), e.g.
+    2026-12-01T21:21:52Z. None if the file does not say."""
+    try:
+        out = subprocess.run(["osmium", "fileinfo", "-g", "header.option.osmosis_replication_timestamp",
+                              str(pbf)], check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return out or None
 
 
 def _osm_id(kind: str, oid: int) -> str:
@@ -181,13 +193,19 @@ class _Features(osmium.SimpleHandler):
         (self.runs if kind == "run" else self.lifts).append(f)
 
     def route_features(self) -> list[dict]:
+        """Route relations, minus member ways already drawn as pistes of their
+        own (those get the route's name instead), so no trail is drawn twice."""
+        emitted = {int(f["properties"]["osm_id"].split("/")[1]) for f in self.runs
+                   if f["properties"]["osm_id"].startswith("way/")}
         out = []
         for rid, rel in self.routes.relations.items():
-            lines = [self.member_lines[w] for w in rel["ways"] if w in self.member_lines]
-            if not lines:
-                self.skipped["route without geometry"] += 1
-                continue
             if rel["tags"].get("piste:abandoned") == "yes":
+                continue
+            lines = [self.member_lines[w] for w in rel["ways"]
+                     if w in self.member_lines and w not in emitted]
+            if not lines:
+                if not any(w in emitted for w in rel["ways"]):
+                    self.skipped["route without geometry"] += 1
                 continue
             out.append({"type": "Feature",
                         "properties": _props("run", _osm_id("relation", rid), rel["tags"]),

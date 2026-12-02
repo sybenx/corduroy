@@ -53,9 +53,9 @@ overzooms past the last level.
 
 ## Running it
 
-**Docker (normal way).** `run.sh` builds the image `corduroy-pipeline:dev` the
-first time (`--rebuild-image` forces it after code changes), then runs it with
-the cache and output folders mounted. Any file you name on the command line,
+**Docker (normal way).** `run.sh` builds the image `corduroy-pipeline:dev` on
+every run (about a second when nothing changed, so code edits always count),
+then runs it with the cache and output folders mounted. Any file you name on the command line,
 and a config's boundary file, is mounted read-only at its own path, so files
 anywhere on disk work. On a Mac without Docker Desktop, `colima start` gives a
 headless Docker; `colima stop` when done.
@@ -64,7 +64,9 @@ Folders (both outside the repo by default):
 
 - `CORDUROY_CACHE` (default `~/corduroy-data/pipeline-cache`): the Geofabrik
   extract (reused for 20 hours; Geofabrik refreshes daily, `--refresh-osm`
-  forces a new one), the clipped elevation and photo mosaics.
+  forces a new one), the elevation and photo mosaics (one set per resort in
+  `terrain/<slug>/` and `imagery/<slug>/`; a build deletes the older ones) and
+  the last answer from each data catalog (`catalog/`, used if a catalog is down).
 - `CORDUROY_OUT` (default `~/corduroy-data/packages`).
 
 The container runs at `nice 10` with `GDAL_NUM_THREADS=2` and `--cpus 2`.
@@ -166,8 +168,8 @@ The manifest's `attribution` lines carry these credits for the map to show.
   piste areas, so open bowls are centerlines only); 32 lifts, 31 named,
   covering the front side, Back Bowls and Blue Sky. No piste route relations.
 - Terrain: 1 m lidar (USGS project CO_Central_Western_2016, 7 tiles) covers
-  100% of the boundary. Tiles z8 to z14, about 3.7 m per pixel: 15.1 MB.
+  100% of the boundary. Tiles z8 to z14, about 3.7 m per pixel: 14.5 MB.
 - Imagery: NAIP 2023 at 0.3 m, photographed 31 August and 7 September 2023;
   tiles z10 to z16, about 0.9 m per pixel: 42.1 MB.
-- Package: 57.3 MB in all. Raising `imagery.max_zoom` to 17 (about 0.46 m per
+- Package: 56.7 MB in all. Raising `imagery.max_zoom` to 17 (about 0.46 m per
   pixel) would add roughly 130 MB and four times the photo download.

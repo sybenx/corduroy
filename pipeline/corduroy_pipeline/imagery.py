@@ -20,8 +20,8 @@ from osgeo import gdal, ogr, osr
 
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
-from .util import (aligned_bounds, bbox_to_merc, env_threads, ground_res, http_json,
-                   log, pixel_size, short_hash)
+from .util import (aligned_bounds, bbox_to_merc, cache_file, cached_answer, env_threads, ground_res, http_json,
+                   log, pixel_size, prune, short_hash)
 
 gdal.UseExceptions()
 
@@ -30,51 +30,71 @@ TOKEN = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"
 TILE_PX = 512
 
 
-def naip_items(bbox: list[float]) -> list[dict]:
-    items, body = [], {"collections": ["naip"], "bbox": bbox, "limit": 250}
-    url = STAC
-    while url:
-        page = http_json(url, body)
-        items += page.get("features", [])
-        nxt = [l for l in page.get("links", []) if l.get("rel") == "next"]
-        if not nxt:
-            break
-        url, body = nxt[0]["href"], nxt[0].get("body", body)
-    return items
+def naip_items(bbox: list[float], cache: Path) -> list[dict]:
+    bbox = [round(v, 6) for v in bbox]
+
+    def fetch():
+        items, body = [], {"collections": ["naip"], "bbox": bbox, "limit": 250}
+        url = STAC
+        while url:
+            page = http_json(url, body)
+            if not isinstance(page.get("features"), list):
+                raise RuntimeError(f"STAC answer without features: {str(page)[:200]}")
+            items += page["features"]
+            nxt = [l for l in page.get("links", []) if l.get("rel") == "next"]
+            if not nxt:
+                break
+            url, body = nxt[0]["href"], nxt[0].get("body", body)
+        return items
+
+    return cached_answer(cache, "naip", {"b": bbox}, fetch)
 
 
 def pick_year(items: list[dict], area: ogr.Geometry) -> tuple[list[dict], dict]:
-    """Newest year whose photos cover the area; else every year, newest on top."""
+    """The newest year's photos; where they leave a gap, photos from the
+    next older year that cover it, and so on. Older photos go first in the
+    list so newer ones are drawn on top."""
     by_year = defaultdict(list)
     for it in items:
         by_year[int(it["properties"].get("naip:year") or it["properties"]["datetime"][:4])].append(it)
-    total = area.GetArea()
-    cover = {}
+    total = area.GetArea() or 1.0
+    remaining = area.Clone()
+    chosen, used, cover = [], [], {}
     for year in sorted(by_year, reverse=True):
+        geoms = {it["id"]: geo.from_geojson(it["geometry"]) for it in by_year[year]}
         u = None
-        for it in by_year[year]:
-            g = geo.from_geojson(it["geometry"])
+        for g in geoms.values():
             u = g if u is None else u.Union(g)
-        frac = u.Intersection(area).GetArea() / total if total else 0
-        cover[year] = round(frac, 4)
-        if frac >= 0.999:
-            chosen = sorted(by_year[year], key=lambda i: i["properties"]["datetime"])
-            return chosen, {"years": [year], "coverage_by_year": cover}
-    chosen = sorted(items, key=lambda i: i["properties"]["datetime"])
-    return chosen, {"years": sorted(by_year), "coverage_by_year": cover,
-                    "note": "no single year covers the area; years are mixed, newest on top"}
+        cover[year] = round(u.Intersection(area).GetArea() / total, 4)
+        if remaining.IsEmpty() or remaining.GetArea() / total < 0.001:
+            continue
+        picks = [it for it in by_year[year] if geoms[it["id"]].Intersects(remaining)]
+        if not picks:
+            continue
+        chosen += picks
+        used.append(year)
+        for it in picks:
+            remaining = remaining.Difference(geoms[it["id"]])
+    chosen.sort(key=lambda i: i["properties"]["datetime"])
+    info = {"years": sorted(used), "coverage_by_year": cover}
+    if len(used) > 1:
+        info["note"] = f"{used[0]} does not cover the whole area; older photos fill only the gap"
+    gap = 0.0 if remaining.IsEmpty() else remaining.GetArea() / total
+    if gap >= 0.001:
+        info["uncovered_fraction"] = round(gap, 4)
+    return chosen, info
 
 
-def mosaic(cache: Path, extent: list[float], zmax: int, items: list[dict]) -> Path:
+def mosaic(folder: Path, extent: list[float], zmax: int, items: list[dict]) -> Path:
     merc = aligned_bounds(zmax, bbox_to_merc(extent))
     res = pixel_size(zmax, TILE_PX)
     key = short_hash({"b": [round(v, 2) for v in merc], "r": res, "i": [i["id"] for i in items]})
-    out = cache / "imagery" / f"naip_{key}.tif"
+    out = cache_file(folder, f"naip_{key}.tif")
     if out.exists():
         log(f"cached: {out.name}")
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    srcs = fetch_windows(cache / "imagery" / "naip-src", extent, res, items)
+    srcs = fetch_windows(folder / "naip-src", extent, res, items)
     log(f"imagery: mosaicking {len(srcs)} pieces at {res:.2f} m (EPSG:3857)")
     tmp = out.with_suffix(".part.tif")
     gdal.Warp(str(tmp), srcs, format="GTiff", dstSRS="EPSG:3857", outputBounds=merc,
@@ -92,7 +112,7 @@ def mosaic(cache: Path, extent: list[float], zmax: int, items: list[dict]) -> Pa
     ds.BuildOverviews("AVERAGE", levels)
     ds = None
     tmp.replace(out)
-    shutil.rmtree(cache / "imagery" / "naip-src", ignore_errors=True)  # the mosaic is the cache
+    shutil.rmtree(folder / "naip-src", ignore_errors=True)  # the mosaic is the cache
     return out
 
 
@@ -169,7 +189,8 @@ def fetch_windows(folder: Path, extent: list[float], res: float, items: list[dic
 
 
 def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
-          out: Path, cfg: dict) -> dict:
+          out: Path, cfg: dict, slug: str) -> dict:
+    folder = cache / "imagery" / slug
     lat = (extent[1] + extent[3]) / 2
     zmax = int(cfg.get("max_zoom", 16))
     zmin = int(cfg.get("min_zoom", 10))
@@ -177,7 +198,7 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     area = geo.bbox_polygon(extent)
 
     log("imagery: searching NAIP on Planetary Computer")
-    items = naip_items(extent)
+    items = naip_items(extent, cache)
     if not items:
         raise SystemExit("no NAIP imagery for this area (NAIP is US-only)")
     chosen, info = pick_year(items, area)
@@ -186,7 +207,9 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     info["photo_dates"] = sorted({i["properties"]["datetime"][:10] for i in chosen})
     log(f"imagery: NAIP {info['years']} ({len(chosen)} photos, gsd {info['source_gsd_m']} m)")
 
-    src = gdal.Open(str(mosaic(cache, extent, zmax, chosen)))
+    mosaic_path = mosaic(folder, extent, zmax, chosen)
+    prune(folder, [mosaic_path])
+    src = gdal.Open(str(mosaic_path))
 
     def render(z, x, y):
         arr = warp_tile([src], z, x, y, TILE_PX, 4, "bilinear" if z >= zmax else "average")
@@ -210,6 +233,7 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     }
     log(f"imagery: tiling z{zmin}-z{zmax} (512 px, ~{ground_res(zmax, TILE_PX, lat):.2f} m/px at max zoom)")
     per_zoom = build_pmtiles(out, work, meta, range(zmin, zmax + 1), bbox_to_merc(extent), render)
+    info["manifest"] = {"tile_size": TILE_PX, "minzoom": zmin, "maxzoom": zmax}
     info.update({"min_zoom": zmin, "max_zoom": zmax, "tile_px": TILE_PX, "webp_quality": quality,
                  "ground_res_m_at_max_zoom": round(ground_res(zmax, TILE_PX, lat), 2),
                  "per_zoom": per_zoom})
