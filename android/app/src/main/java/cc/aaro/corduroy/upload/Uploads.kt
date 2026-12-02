@@ -1,0 +1,140 @@
+package cc.aaro.corduroy.upload
+
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import cc.aaro.corduroy.core.Json
+import cc.aaro.corduroy.data.Api
+import cc.aaro.corduroy.data.Prefs
+import cc.aaro.corduroy.data.TrackDb
+import cc.aaro.corduroy.log.DebugLog
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * Detailed track upload. Points wait in the local database and go up in gzip
+ * NDJSON batches on wifi (or any network when the rider allows cell). A batch
+ * keeps its id across retries, and its rows are deleted only after a 200.
+ * State events are tiny and go on any network.
+ */
+object Uploads {
+    private fun pointsConstraints(context: Context) = Constraints.Builder()
+        .setRequiredNetworkType(if (Prefs(context).cellUpload) NetworkType.CONNECTED else NetworkType.UNMETERED)
+        .build()
+
+    /** Upload soon. [replace] re-reads the wifi/cell choice for work already waiting. */
+    fun kickPoints(context: Context, replace: Boolean = false) {
+        val req = OneTimeWorkRequestBuilder<PointsWorker>()
+            .setConstraints(pointsConstraints(context))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork("points", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
+    }
+
+    fun kickEvents(context: Context) {
+        val req = OneTimeWorkRequestBuilder<EventsWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("events", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    /** Backstop in case a one-off upload was lost: every hour, same network rule. */
+    fun schedulePeriodic(context: Context, update: Boolean = false) {
+        val req = PeriodicWorkRequestBuilder<PointsWorker>(1, TimeUnit.HOURS)
+            .setConstraints(pointsConstraints(context))
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            "points-periodic",
+            if (update) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
+            req,
+        )
+    }
+}
+
+class PointsWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        DebugLog.init(applicationContext)
+        val prefs = Prefs(applicationContext)
+        val token = prefs.token ?: return Result.success()
+        val dao = TrackDb.get(applicationContext).dao()
+        val api = Api(prefs.server, token)
+        val max = prefs.config()?.tunables?.batchMaxPoints ?: 3600
+        var sent = 0
+        try {
+            // Batches that already have an id go first, with the same id.
+            for (id in dao.openBatches()) {
+                if (!send(api, dao, prefs, id)) return Result.retry()
+                sent++
+            }
+            while (true) {
+                val id = UUID.randomUUID().toString()
+                if (dao.newBatch(id, max) == 0) break
+                if (!send(api, dao, prefs, id)) return Result.retry()
+                sent++
+                if (sent > 200) break
+            }
+            prefs.lastUploadProblem = null
+            return Result.success()
+        } catch (e: Exception) {
+            prefs.lastUploadProblem = Api.problem(e)
+            DebugLog.log("Upload failed: ${Api.problem(e)}")
+            return Result.retry()
+        }
+    }
+
+    private fun send(api: Api, dao: cc.aaro.corduroy.data.TrackDao, prefs: Prefs, id: String): Boolean {
+        val rows = dao.batch(id)
+        if (rows.isEmpty()) return true
+        val r = api.pointsBatch(id, rows.map { Json.point(it.fix()) })
+        if (r.code == 200) {
+            dao.deleteBatch(id)
+            prefs.lastUploadAt = System.currentTimeMillis()
+            val o = runCatching { r.json() }.getOrNull() ?: JSONObject()
+            DebugLog.log(
+                "Uploaded ${rows.size} points: ${o.optInt("accepted")} new, ${o.optInt("duplicates")} repeats, " +
+                    "${o.optInt("dropped")} dropped, ${o.optInt("rejected")} rejected",
+            )
+            return true
+        }
+        prefs.lastUploadProblem = "Server answered ${r.code}"
+        DebugLog.log("Upload of ${rows.size} points refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
+        return false
+    }
+}
+
+class EventsWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        DebugLog.init(applicationContext)
+        val prefs = Prefs(applicationContext)
+        val token = prefs.token ?: return Result.success()
+        val dao = TrackDb.get(applicationContext).dao()
+        return try {
+            while (true) {
+                val rows = dao.events(1000)
+                if (rows.isEmpty()) break
+                val r = Api(prefs.server, token).events(rows.map { JSONObject(it.json) })
+                if (r.code != 200) {
+                    DebugLog.log("Events refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
+                    return Result.retry()
+                }
+                dao.deleteEvents(rows.map { it.id })
+                DebugLog.log("Sent ${rows.size} state events")
+            }
+            Result.success()
+        } catch (e: Exception) {
+            DebugLog.log("Events failed: ${Api.problem(e)}")
+            Result.retry()
+        }
+    }
+}
