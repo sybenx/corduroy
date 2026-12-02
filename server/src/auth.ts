@@ -1,4 +1,7 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scryptAsync = promisify(scrypt) as (pw: string, salt: string, len: number) => Promise<Buffer>;
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -34,8 +37,9 @@ export function hashCode(code: string, salt?: string): { salt: string; hash: str
   return { salt: s, hash };
 }
 
-export function checkCode(code: string, salt: string, hash: string): boolean {
-  const got = Buffer.from(hashCode(code, salt).hash, 'hex');
+/** Off the main thread (libuv pool), so a burst of code checks never stalls pings. */
+export async function checkCode(code: string, salt: string, hash: string): Promise<boolean> {
+  const got = await scryptAsync(normalizeCode(code), salt, 32);
   const want = Buffer.from(hash, 'hex');
   return got.length === want.length && timingSafeEqual(got, want);
 }

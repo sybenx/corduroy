@@ -61,6 +61,31 @@ describe('join', () => {
     expect((await t.app.inject(`/api/group/riders?code=${encodeURIComponent(CODE)}`)).statusCode).toBe(429);
   });
 
+  it('buckets IPv6 by /64 and caps wrong codes across all addresses', async () => {
+    const { ipBucket } = await import('../src/app.js');
+    expect(ipBucket('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64');
+    expect(ipBucket('2001:db8:1:2:bbbb:cccc:dddd:eeee')).toBe('2001:db8:1:2::/64');
+    expect(ipBucket('2001:db8::5')).toBe('2001:db8:0:0::/64');
+    expect(ipBucket('::ffff:10.1.2.3')).toBe('10.1.2.3');
+    expect(ipBucket('192.168.1.9')).toBe('192.168.1.9');
+
+    // Same /64, different addresses: one bucket (limit 3 here).
+    const v6 = (n: number) => t.app.inject({ url: '/api/group/riders?code=x', remoteAddress: `2001:db8:1:2::${n}` });
+    for (let i = 1; i <= 3; i++) expect((await v6(i)).statusCode).toBe(403);
+    expect((await v6(99)).statusCode).toBe(429);
+
+    const g = await setup({ codeAttempts: 100, codeGlobalAttempts: 4 });
+    try {
+      for (let i = 1; i <= 4; i++) {
+        expect((await g.app.inject({ url: '/api/group/riders?code=x', remoteAddress: `10.0.0.${i}` })).statusCode).toBe(403);
+      }
+      const res = await g.app.inject({ url: '/api/group/riders?code=x', remoteAddress: '10.0.0.50' });
+      expect(res.statusCode).toBe(429);
+    } finally {
+      await g.close();
+    }
+  });
+
   it('is retry-safe on device_id', async () => {
     const device = randomUUID();
     const a = await join(t, 'Ann', red, device);

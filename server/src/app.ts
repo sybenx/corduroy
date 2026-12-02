@@ -49,23 +49,59 @@ function send(reply: FastifyReply, e: ApiError): FastifyReply {
   return reply.code(e.status).send(body);
 }
 
-/** Per-IP limit on wrong group codes. */
-class CodeLimiter {
+/** Address bucket for limits: IPv4 as is, IPv6 by its /64. */
+export function ipBucket(ip: string): string {
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.split('::');
+  const h = head ? head.split(':') : [];
+  const tl = tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...h, ...Array(8 - h.length - tl.length).fill('0'), ...tl] : h;
+  return full.slice(0, 4).map((x) => (x || '0').toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+/** Limits wrong group codes per address (IPv6 per /64) and in total. */
+export class CodeLimiter {
   private fails = new Map<string, number[]>();
-  constructor(private max: number, private windowMs: number) {}
+  private all: number[] = [];
+  private lastPrune = 0;
+  constructor(private max: number, private windowMs: number, private globalMax: number) {}
+
+  private prune(now: number): void {
+    this.all = this.all.filter((t) => now - t < this.windowMs);
+    if (now - this.lastPrune < 60_000 && this.fails.size < 10_000) return;
+    this.lastPrune = now;
+    for (const [k, list] of this.fails) {
+      const kept = list.filter((t) => now - t < this.windowMs);
+      if (kept.length) this.fails.set(k, kept); else this.fails.delete(k);
+    }
+  }
+
   check(ip: string): void {
     const now = Date.now();
-    const list = (this.fails.get(ip) ?? []).filter((t) => now - t < this.windowMs);
-    if (list.length) this.fails.set(ip, list); else this.fails.delete(ip);
-    if (list.length >= this.max) {
-      const retry = Math.max(1, Math.ceil((list[0] + this.windowMs - now) / 1000));
+    this.prune(now);
+    const key = ipBucket(ip);
+    const list = (this.fails.get(key) ?? []).filter((t) => now - t < this.windowMs);
+    if (list.length) this.fails.set(key, list); else this.fails.delete(key);
+    const blocked = list.length >= this.max ? list[0] : this.all.length >= this.globalMax ? this.all[0] : null;
+    if (blocked !== null) {
+      const retry = Math.max(1, Math.ceil((blocked + this.windowMs - now) / 1000));
       throw new ApiError(429, 'rate_limited', 'Too many wrong codes. Try again later.', undefined, { 'Retry-After': String(retry) });
     }
   }
+
   fail(ip: string): void {
-    const list = this.fails.get(ip) ?? [];
-    list.push(Date.now());
-    this.fails.set(ip, list);
+    const now = Date.now();
+    const key = ipBucket(ip);
+    const list = this.fails.get(key) ?? [];
+    list.push(now);
+    this.fails.set(key, list);
+    this.all.push(now);
+  }
+
+  size(): number {
+    return this.fails.size;
   }
 }
 
@@ -100,7 +136,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
   });
   const ctx = createContext(cfg, app.log);
   const { store, ingest, hub, db, seq } = ctx;
-  const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs);
+  const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs, cfg.codeGlobalAttempts);
 
   const staleTimer = setInterval(() => {
     try { ingest.checkStale(); } catch (err) { app.log.error({ err }, 'stale check failed'); }
@@ -183,8 +219,9 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
     api.get('/api/group/riders', async (req) => {
       limiter.check(req.ip);
       const code = (req.query as { code?: string }).code ?? '';
-      const g = code ? store.groupByCode(code) : undefined;
+      const g = code ? await store.groupByCode(code) : undefined;
       if (!g) {
+        req.log.warn({ ip: req.ip, bucket: ipBucket(req.ip) }, 'wrong group code');
         limiter.fail(req.ip);
         throw new ApiError(403, 'bad_code', 'That code does not match a group.');
       }
@@ -202,8 +239,9 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
         name?: string; color?: string; rider_id?: string;
       }>('JoinRequest', req.body);
       limiter.check(req.ip);
-      const g = store.groupByCode(body.code);
+      const g = await store.groupByCode(body.code);
       if (!g) {
+        req.log.warn({ ip: req.ip, bucket: ipBucket(req.ip) }, 'wrong group code');
         limiter.fail(req.ip);
         throw new ApiError(403, 'bad_code', 'That code does not match a group.');
       }

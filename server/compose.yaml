@@ -14,6 +14,8 @@ services:
       - ${CORDUROY_DATA:-./data}:/data
     environment:
       LOG_LEVEL: info
-      # Who may set X-Forwarded-For. Default: loopback and private networks,
-      # where the reverse proxy or tunnel container connects from.
-      # TRUST_PROXY: "172.16.0.0/12,127.0.0.1"
+      # Who may set X-Forwarded-For (the client address used for the wrong-code
+      # limit). Default: loopback and private networks. Once the reverse proxy
+      # is set up, put its address here, e.g. "172.18.0.5" or "127.0.0.1".
+      # Failed codes are logged with the address the server saw.
+      # TRUST_PROXY: "loopback,linklocal,uniquelocal"

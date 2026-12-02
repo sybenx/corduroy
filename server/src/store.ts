@@ -82,7 +82,7 @@ export class Store {
   }
 
   /** The group this code opens, or undefined. */
-  groupByCode(code: string): GroupRow | undefined {
+  async groupByCode(code: string): Promise<GroupRow | undefined> {
     const key = createHash('sha256').update(normalizeCode(code)).digest('hex');
     const hit = this.codeCache.get(key);
     if (hit) {
@@ -91,7 +91,7 @@ export class Store {
       this.codeCache.delete(key);
     }
     for (const g of this.listGroups()) {
-      if (checkCode(code, g.code_salt, g.code_hash)) {
+      if (await checkCode(code, g.code_salt, g.code_hash)) {
         this.codeCache.set(key, { groupId: g.id, hash: g.code_hash });
         return g;
       }
