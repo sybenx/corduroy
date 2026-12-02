@@ -246,6 +246,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         ensureMachine()
         if (machine.session.state.active || starting) return
         starting = true
+        main.removeCallbacks(ticker)
+        main.post(ticker)
         StatusHub.starting.value = true
         StatusHub.message.value = null
         refreshNotification()
@@ -303,6 +305,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     }
 
     private fun finishNow() {
+        // A START that arrived after the stop was queued wins.
+        if (starting || (ready && machine.session.state.active)) return
         DebugLog.log("Service stopping")
         main.removeCallbacks(ticker)
         location.stop()
