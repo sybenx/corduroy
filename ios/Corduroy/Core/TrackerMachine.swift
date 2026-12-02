@@ -31,8 +31,6 @@ enum Mechanics {
     static let samplingThresholdMs: Int64 = 10_000
     /// In that mode, the GPS turns on this long before the next fix is due.
     static let sampleLeadMs: Int64 = 5_000
-    /// In Paused, motion can trigger a GPS check at most this often.
-    static let motionProbeGapMs: Int64 = 15_000
     /// Cached fixes older than this are ignored.
     static let maxFixAgeMs: Int64 = 600_000
     /// A clock moving backwards by more than this re-anchors the timers.
@@ -329,7 +327,8 @@ struct TrackerMachine {
         case .paused:
             s.probeIntervalS = t.pausedCheckMin
             guard s.window == nil else { return }
-            let earliest = c == .motion ? (s.lastProbeEndedAt ?? 0) + Mechanics.motionProbeGapMs : now
+            // Motion checks are spaced at least half of paused_check_min_s apart (15 s by default).
+            let earliest = c == .motion ? (s.lastProbeEndedAt ?? 0) + Int64(t.pausedCheckMin) * 500 : now
             if now >= earliest {
                 openWindow(.probe, now: now)
             } else {

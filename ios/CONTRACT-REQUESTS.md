@@ -17,7 +17,7 @@ iPhone already reads every one of them when the server sends it.
 | `move_speed_mps` | 1.5 | ...or a reported speed this fast, when its speed accuracy is no worse than half the speed and the fix is within `good_fix_accuracy_m`. |
 | `good_fix_accuracy_m` | 20 | A GPS check (Paused) or a sampled fix (low battery) ends early at this accuracy. |
 | `record_max_accuracy_m` | 100 | Fixes worse than this are not stored or sent (cell-tower fixes in a gondola). |
-| `paused_check_min_s` | 30 | First GPS check this long after pausing; also the spacing after motion is seen. |
+| `paused_check_min_s` | 30 | First GPS check this long after pausing. Motion seen resets the doubling to this, and motion can trigger a check at most every half of it. |
 | `paused_check_max_s` | 300 | The gap between checks doubles while still, up to this. |
 | `gps_window_s` | 20 | How long one GPS check (or low-battery sample) may keep the GPS on. |
 | `start_fix_timeout_s` | 20 | How long START looks for a fix before deciding. |
