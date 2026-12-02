@@ -161,7 +161,7 @@ changes, pings, uploads, permission changes, relaunches). Useful lines:
 - `state riding -> paused: still after 120 s`, `state paused -> riding: moved 84 m`
 - `gps keepAlive -> high` (a GPS check starts), `GPS check: ±5 m fix, no movement; next in 40 s`
 - `restart-on-move on` (relaunch backstop armed), `left the pause spot region`
-- `launch in the background by a location event` and `picking up the paused session after launch`
+- `launch by iOS for a location event` and `picking up the paused session after launch`
 - `app closed while tracking (swiped away, or ended by iOS)`
 
 ## Building and testing
@@ -182,8 +182,9 @@ booted one), starts `Tools/mock_server.py` (a stand-in server for the tracker en
 tunables and a made-up resort in the North Pacific), installs a Debug build, grants Location, starts
 tracking, sends the app to the background, and plays `Tools/routes/test-peak-day.gpx`: ride, stand
 still, ride again, leave the resort. Midway it kills the app and opens it again. It then checks the
-state events (riding, paused, riding, stopped for boundary), the pings, the uploaded batches and that
-nothing from outside the resort reached the server, and cleans up after itself.
+state events (riding, paused, riding, stopped for boundary), that riding resumed within 30 s of
+moving again, the pings, the uploaded batches and that nothing from outside the resort reached the
+server, and cleans up after itself.
 
 ```bash
 python3 Tools/sim_route_test.py \
