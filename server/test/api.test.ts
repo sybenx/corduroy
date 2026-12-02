@@ -3,7 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE } from '../src/store.js';
 import { addDays } from '../src/time.js';
-import { CODE, IN, OUT, join, ndjson, setup, track, type T } from './helpers.js';
+import { BOUNDARY, CODE, IN, OUT, join, ndjson, setup, track, type T } from './helpers.js';
 
 let t: T;
 beforeEach(async () => { t = await setup({ codeAttempts: 3 }); });
@@ -22,7 +22,7 @@ describe('health and errors', () => {
   it('reports the contract version', async () => {
     const res = await t.app.inject('/api/health');
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, version: '0.2.1' });
+    expect(res.json()).toEqual({ ok: true, version: '0.2.2' });
   });
   it('answers unknown API paths with the error shape', async () => {
     const res = await t.app.inject('/api/nope');
@@ -482,6 +482,50 @@ describe('resort package', () => {
     expect(range.statusCode).toBe(206);
     expect((await t.app.inject(`/api/resorts/${randomUUID()}/package`)).statusCode).toBe(404);
     expect((await t.app.inject(`/packages/${t.resort.id}/nope.pmtiles`)).statusCode).toBe(404);
+  });
+
+  it('imports a pipeline package and passes tile metadata through', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join: pjoin } = await import('node:path');
+    const { importPackage } = await import('../src/packages.js');
+    const dir = mkdtempSync(pjoin(tmpdir(), 'corduroy-pipe-'));
+    try {
+      const resortId = randomUUID();
+      writeFileSync(pjoin(dir, 'boundary.geojson'), JSON.stringify(BOUNDARY));
+      writeFileSync(pjoin(dir, 'runs.geojson'), JSON.stringify({ type: 'FeatureCollection', features: [] }));
+      writeFileSync(pjoin(dir, 'lifts.geojson'), JSON.stringify({ type: 'FeatureCollection', features: [] }));
+      writeFileSync(pjoin(dir, 'terrain.pmtiles'), 'terrain');
+      writeFileSync(pjoin(dir, 'imagery.pmtiles'), 'imagery');
+      writeFileSync(pjoin(dir, 'manifest.json'), JSON.stringify({
+        resort: { id: resortId, name: 'Pipeline Peak', timezone: 'America/Denver', lifts_close: '16:00', buffer_m: 150, package_version: '20261202-abc' },
+        version: '20261202-abc', built_at: 1796000000000, bbox: [-30.02, 44.99, -29.98, 45.02], center: [-30, 45.005],
+        files: {
+          boundary: { url: 'boundary.geojson', bytes: 1, sha256: '0'.repeat(64) },
+          runs: { url: 'runs.geojson', bytes: 1, sha256: '0'.repeat(64) },
+          lifts: { url: 'lifts.geojson', bytes: 1, sha256: '0'.repeat(64) },
+          terrain: { url: 'terrain.pmtiles', bytes: 7, sha256: '0'.repeat(64), tile_size: 512, minzoom: 8, maxzoom: 14, encoding: 'mapbox' },
+          imagery: { url: 'imagery.pmtiles', bytes: 7, sha256: '0'.repeat(64), tile_size: 512, minzoom: 10, maxzoom: 17 },
+        },
+        attribution: ['© OpenStreetMap contributors'],
+      }));
+      const r = importPackage(t.ctx.store, t.cfg.packagesDir, dir);
+      expect(r.id).toBe(resortId);
+      // A rebuild with the same manifest id updates the same resort.
+      expect(importPackage(t.ctx.store, t.cfg.packagesDir, dir).id).toBe(resortId);
+      const pkg = (await t.app.inject(`/api/resorts/${resortId}/package`)).json();
+      expect(pkg.resort).toMatchObject({ id: resortId, name: 'Pipeline Peak', buffer_m: 150, package_version: '20261202-abc' });
+      expect(pkg.built_at).toBe(1796000000000);
+      expect(pkg.files.terrain).toMatchObject({ url: `/packages/${resortId}/terrain.pmtiles?v=20261202-abc`, bytes: 7, tile_size: 512, minzoom: 8, maxzoom: 14, encoding: 'mapbox' });
+      expect(pkg.files.terrain.sha256).not.toBe('0'.repeat(64));
+      expect(pkg.files.imagery).toMatchObject({ tile_size: 512, minzoom: 10, maxzoom: 17 });
+      expect(pkg.files.imagery.encoding).toBeUndefined();
+      expect(pkg.files.boundary.tile_size).toBeUndefined();
+      expect(pkg.attribution).toEqual(['© OpenStreetMap contributors']);
+      expect((await t.app.inject(pkg.files.terrain.url)).body).toBe('terrain');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('404s for the APK until one is placed', async () => {

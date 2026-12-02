@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const src = join(here, '..', '..', 'schema', 'openapi.yaml');
+// Optional argument: another copy of the contract (e.g. main's, before a merge).
+const src = process.argv[2] ?? join(here, '..', '..', 'schema', 'openapi.yaml');
 const out = join(here, '..', 'src', 'generated', 'openapi.json');
 mkdirSync(dirname(out), { recursive: true });
 const doc = parse(readFileSync(src, 'utf8'));
