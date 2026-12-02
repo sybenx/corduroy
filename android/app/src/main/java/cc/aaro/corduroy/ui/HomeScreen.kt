@@ -105,6 +105,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     var check by remember { mutableStateOf(checks(context)) }
     var pending by remember { mutableIntStateOf(0) }
     var pendingPhotos by remember { mutableIntStateOf(0) }
+    var setAside by remember { mutableIntStateOf(0) }
     var confirmLeave by remember { mutableStateOf<String?>(null) }
     var lastUpload by remember { mutableLongStateOf(prefs.lastUploadAt) }
     var lastLive by remember { mutableLongStateOf(prefs.lastLiveOkAt) }
@@ -125,6 +126,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
         while (true) {
             pending = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().pendingPointCount() }.getOrDefault(0) }
             pendingPhotos = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().mediaPending() }.getOrDefault(0) }
+            setAside = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().quarantinedCount() }.getOrDefault(0) }
             lastUpload = prefs.lastUploadAt
             lastLive = prefs.lastLiveOkAt
             battery = StatusHub.battery.value ?: batteryPercent(context)
@@ -315,6 +317,13 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                     timeText(lastUpload) + if (pending > 0) ", more on the way" else "",
                 )
                 if (pendingPhotos > 0) InfoRow("Photos to share", "$pendingPhotos")
+                if (setAside > 0) {
+                    Text(
+                        "$setAside points couldn't upload. Corduroy keeps them and tries again tomorrow.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                }
                 if (check.ready && !check.photos) {
                     TextButton(onClick = { step[0] = 4; next() }) { Text("Share photos you take while skiing", fontSize = 14.sp) }
                 }
@@ -348,7 +357,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                 Text("Version ${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " (test build)" else ""}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!s.state.active) {
                     TextButton(onClick = {
-                        val warn = cc.aaro.corduroy.core.LeaveRules.unsentWarning(pending, pendingPhotos)
+                        val warn = cc.aaro.corduroy.core.LeaveRules.unsentWarning(pending, pendingPhotos, setAside)
                         if (warn != null) {
                             confirmLeave = warn
                         } else {

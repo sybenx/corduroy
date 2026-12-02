@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import cc.aaro.corduroy.core.Json
+import cc.aaro.corduroy.core.Quarantine
 import cc.aaro.corduroy.data.Api
 import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.data.TrackDb
@@ -90,6 +91,13 @@ class PointsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val max = prefs.config()?.tunables?.batchMaxPoints ?: 3600
         var sent = 0
         try {
+            // Batches set aside on an earlier day get one more try (the server may have been fixed).
+            val today = Quarantine.day(System.currentTimeMillis())
+            for (tag in dao.quarantinedTags()) {
+                val id = Quarantine.dueForRetry(tag, today) ?: continue
+                dao.renameBatch(tag, id)
+                DebugLog.log("Trying set-aside batch ${id.take(8)} again")
+            }
             // Batches that already have an id go first, with the same id.
             for (id in dao.openBatches()) {
                 if (!send(api, dao, prefs, id)) return Result.retry()
@@ -129,8 +137,8 @@ class PointsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (r.code == 401) prefs.needsJoin = true
         if (r.code == 413 || r.code == 422) {
             // Refused for good: keep the rows on the phone, but out of the way of later batches.
-            dao.quarantine(id)
-            DebugLog.log("Batch ${id.take(8)} of ${rows.size} points refused for good (HTTP ${r.code}); set aside")
+            dao.renameBatch(id, Quarantine.tag(id, Quarantine.day(System.currentTimeMillis())))
+            DebugLog.log("Batch ${id.take(8)} of ${rows.size} points refused (HTTP ${r.code}); set aside, trying again tomorrow")
             return true
         }
         DebugLog.log("Upload of ${rows.size} points refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
