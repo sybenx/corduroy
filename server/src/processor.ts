@@ -1,0 +1,145 @@
+// Runs track processing for a rider's day a while after its last write, then
+// stores segments, stats and how far they reach.
+import type { DB, Seq } from './db.js';
+import type { Hub } from './hub.js';
+import { resortFeatures } from './packages.js';
+import { processRiderDay, type ProcEvent, type ProcPoint, type Src } from './processing/index.js';
+import type { Store } from './store.js';
+
+const SRC_NAMES: Src[] = ['phone', 'garmin', 'owntracks'];
+
+export interface DayKey { tripId: string; day: string; riderId: string; groupId: string }
+
+interface Pending { key: DayKey; timer: NodeJS.Timeout; first: number }
+
+interface PointRow { src: number; t: number; lat: number; lon: number; alt: number | null; p: number | null; spd: number | null; acc: number | null; alt_best: number | null; merged: number }
+
+export class Processor {
+  private pending = new Map<string, Pending>();
+  private closed = false;
+
+  constructor(
+    private db: DB,
+    private store: Store,
+    private seq: Seq,
+    private hub: Hub,
+    private packagesDir: string,
+    private debounceMs: number,
+    private maxWaitMs: number,
+    private log: { error: (o: object, msg: string) => void; info?: (o: object, msg: string) => void },
+  ) {}
+
+  schedule(key: DayKey): void {
+    if (this.closed) return;
+    const id = `${key.riderId}|${key.tripId}|${key.day}`;
+    const now = Date.now();
+    const prev = this.pending.get(id);
+    const first = prev?.first ?? now;
+    if (prev) clearTimeout(prev.timer);
+    const wait = Math.max(0, Math.min(this.debounceMs, first + this.maxWaitMs - now));
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      this.run(key);
+    }, wait);
+    timer.unref();
+    this.pending.set(id, { key, timer, first });
+  }
+
+  /** Queues every rider-day with points newer than its last processing. */
+  catchUp(): number {
+    const rows = this.db.prepare(
+      `SELECT p.rider_id AS riderId, p.trip_id AS tripId, p.day AS day, r.group_id AS groupId
+       FROM (SELECT rider_id, trip_id, day, MAX(seq) AS s FROM points GROUP BY rider_id, trip_id, day) p
+       JOIN riders r ON r.id = p.rider_id
+       LEFT JOIN day_stats d ON d.rider_id = p.rider_id AND d.trip_id = p.trip_id AND d.day = p.day
+       WHERE d.processed_seq IS NULL OR d.processed_seq < p.s`,
+    ).all() as DayKey[];
+    for (const k of rows) this.schedule(k);
+    return rows.length;
+  }
+
+  /** Processes now. Exposed for tests and the CLI. */
+  run(key: DayKey): boolean {
+    try {
+      const trip = this.store.getTrip(key.tripId);
+      const resort = trip ? this.store.getResort(trip.resort_id) : undefined;
+      if (!trip || !resort) return false;
+      const processedSeq = this.seq.current();
+      const rows = this.db.prepare(
+        'SELECT src, t, lat, lon, alt, p, spd, acc, alt_best, merged FROM points WHERE trip_id = ? AND day = ? AND rider_id = ?',
+      ).all(key.tripId, key.day, key.riderId) as PointRow[];
+      const points: ProcPoint[] = rows.map((r) => {
+        const p: ProcPoint = { t: r.t, lat: r.lat, lon: r.lon, src: SRC_NAMES[r.src] };
+        if (r.alt !== null) p.alt = r.alt;
+        if (r.p !== null) p.p = r.p;
+        if (r.spd !== null) p.spd = r.spd;
+        if (r.acc !== null) p.acc = r.acc;
+        return p;
+      });
+      const events = (this.db.prepare(
+        'SELECT t, type, airtime_ms, state FROM events WHERE trip_id = ? AND day = ? AND rider_id = ? ORDER BY t',
+      ).all(key.tripId, key.day, key.riderId) as Array<{ t: number; type: 'jump' | 'state'; airtime_ms: number | null; state: ProcEvent['state'] | null }>).map((e) => {
+        const ev: ProcEvent = { t: e.t, type: e.type };
+        if (e.airtime_ms !== null) ev.airtime_ms = e.airtime_ms;
+        if (e.state !== null) ev.state = e.state;
+        return ev;
+      });
+      const started = Date.now();
+      const result = processRiderDay(points, events, resortFeatures(this.packagesDir, resort));
+      const took = Date.now() - started;
+
+      // Which stored fixes the merged track uses, and any better altitude.
+      const mergedBy = new Map<string, ProcPoint>();
+      for (const m of result.merged) mergedBy.set(`${SRC_NAMES.indexOf(m.src)}|${m.t}`, m);
+      const seq = this.seq.next();
+      const update = this.db.prepare('UPDATE points SET merged = ?, alt_best = ?, seq = ? WHERE rider_id = ? AND src = ? AND t = ?');
+      let processedUntil = 0;
+      this.db.transaction(() => {
+        for (const r of rows) {
+          if (r.t > processedUntil) processedUntil = r.t;
+          const m = mergedBy.get(`${r.src}|${r.t}`);
+          const merged = m ? 1 : 0;
+          const altBest = m && m.alt !== undefined && m.alt !== r.alt ? m.alt : null;
+          if (merged !== r.merged || altBest !== r.alt_best) update.run(merged, altBest, seq, key.riderId, r.src, r.t);
+        }
+        this.db.prepare('DELETE FROM segments WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
+        const ins = this.db.prepare(
+          `INSERT INTO segments (rider_id, trip_id, day, idx, type, start, "end", osm_id, name, difficulty, vertical_m, distance_m, top_speed_mps)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        result.segments.forEach((s, i) => ins.run(key.riderId, key.tripId, key.day, i, s.type, s.start, s.end, s.osm_id, s.name, s.difficulty, s.vertical_m, s.distance_m, s.top_speed_mps));
+        const st = result.stats;
+        this.db.prepare(
+          `INSERT INTO day_stats (rider_id, trip_id, day, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms, processed_until, processed_seq, seq)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(rider_id, trip_id, day) DO UPDATE SET vertical_m = excluded.vertical_m, distance_m = excluded.distance_m,
+             top_speed_mps = excluded.top_speed_mps, run_count = excluded.run_count, named_runs = excluded.named_runs,
+             biggest_air_ms = excluded.biggest_air_ms, processed_until = excluded.processed_until,
+             processed_seq = excluded.processed_seq, seq = excluded.seq`,
+        ).run(key.riderId, key.tripId, key.day, st.vertical_m, st.distance_m, st.top_speed_mps, st.run_count, JSON.stringify(st.named_runs), st.biggest_air_ms, processedUntil, processedSeq, seq);
+      })();
+      this.log.info?.({ rider: key.riderId, day: key.day, points: rows.length, segments: result.segments.length, ms: took }, 'processed day');
+      this.hub.broadcast(key.groupId, { type: 'day_updated', trip_id: key.tripId, date: key.day, rider_id: key.riderId });
+      return true;
+    } catch (err) {
+      // A processing fault must never block ingest: the raw track still serves.
+      this.log.error({ err, key }, 'track processing failed');
+      return false;
+    }
+  }
+
+  /** Runs everything pending now (tests, shutdown). */
+  flush(): void {
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer);
+      this.pending.delete(id);
+      this.run(p.key);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const p of this.pending.values()) clearTimeout(p.timer);
+    this.pending.clear();
+  }
+}

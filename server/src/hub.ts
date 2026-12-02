@@ -1,0 +1,64 @@
+// Live stream fan-out: one set of open SSE connections per group.
+import type { ServerResponse } from 'node:http';
+import type { StreamEvent } from './contract.js';
+
+export interface Client {
+  res: ServerResponse;
+  groupId: string;
+  /** Rider whose token opened the stream, if any (adds private media later). */
+  riderId: string | null;
+}
+
+export class Hub {
+  private groups = new Map<string, Set<Client>>();
+  private timer: NodeJS.Timeout;
+
+  constructor(keepaliveMs: number) {
+    this.timer = setInterval(() => this.keepalive(), keepaliveMs);
+    this.timer.unref();
+  }
+
+  add(c: Client): () => void {
+    let set = this.groups.get(c.groupId);
+    if (!set) this.groups.set(c.groupId, (set = new Set()));
+    set.add(c);
+    return () => {
+      set!.delete(c);
+      if (!set!.size) this.groups.delete(c.groupId);
+    };
+  }
+
+  count(groupId?: string): number {
+    if (groupId) return this.groups.get(groupId)?.size ?? 0;
+    let n = 0;
+    for (const s of this.groups.values()) n += s.size;
+    return n;
+  }
+
+  static frame(ev: StreamEvent): string {
+    return `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`;
+  }
+
+  send(c: Client, ev: StreamEvent): void {
+    if (!c.res.writableEnded) c.res.write(Hub.frame(ev));
+  }
+
+  broadcast(groupId: string, ev: StreamEvent): void {
+    const set = this.groups.get(groupId);
+    if (!set) return;
+    const frame = Hub.frame(ev);
+    for (const c of set) if (!c.res.writableEnded) c.res.write(frame);
+  }
+
+  private keepalive(): void {
+    for (const set of this.groups.values()) {
+      for (const c of set) if (!c.res.writableEnded) c.res.write(': keepalive\n\n');
+    }
+  }
+
+  close(): void {
+    clearInterval(this.timer);
+    for (const set of this.groups.values()) for (const c of set) c.res.end();
+    this.groups.clear();
+  }
+}
