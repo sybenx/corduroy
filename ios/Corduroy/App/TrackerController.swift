@@ -65,6 +65,7 @@ final class TrackerController: NSObject, ObservableObject {
     private var lastWatchdogArm = Date.distantPast
     private var lastPersist = Date.distantPast
     private var recordedSinceCount = 0
+    private var handOffAfterProcess = false
     private var observers: [NSObjectProtocol] = []
 
     // START flow
@@ -344,6 +345,13 @@ final class TrackerController: NSObject, ObservableObject {
         updateWatchdog()
         persist(force: transitioned)
         publish()
+        if handOffAfterProcess {
+            // After the loop, so the stop's own state event is in the store and goes along.
+            handOffAfterProcess = false
+            if UIApplication.shared.applicationState == .background {
+                uploader.handOffToBackground(reason: "tracking stopped")
+            }
+        }
     }
 
     private func transitionHappened(from: TrackerState, to: TrackerState) {
@@ -358,9 +366,7 @@ final class TrackerController: NSObject, ObservableObject {
             notifier.disarmWatchdog()
             lastWatchdogArm = .distantPast
             uploader.flush(reason: "stopped", force: true)
-            if UIApplication.shared.applicationState == .background {
-                uploader.handOffToBackground(reason: "tracking stopped")
-            }
+            handOffAfterProcess = true
         case .off:
             break
         }
