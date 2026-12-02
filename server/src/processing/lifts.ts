@@ -804,6 +804,72 @@ function segDist2Local(x: number, y: number, ax: number, ay: number, bx: number,
   return (ax + u * dx - x) ** 2 + (ay + u * dy - y) ** 2;
 }
 
+/**
+ * Lifts side by side (two chairs out of one base, a chair beside a
+ * gondola that goes on further) fit a ride about equally well along the
+ * way. The ride is the lift whose station at the ride's end is nearest
+ * where the rider got off; between lifts as near, the one the ride kept
+ * closer to. A ride the data cut off before its end keeps its line.
+ */
+function pickParallel(ctx: Ctx, rides: Ride[]): Ride[] {
+  if (!ctx.F || ctx.F.lifts.length < 2) return rides;
+  return rides.map((r) => {
+    if (!r.line || r.origin === 'silence' || r.m.open) return r;
+    const fits = lineFits(ctx, r);
+    if (fits.length < 2) return r;
+    const g = ctx.g;
+    const margin = Math.max(P.PARALLEL_END_MARGIN, 2 * Math.min(g.acc[r.ku], P.LIFT_LAT_ACC_CAP));
+    const nearest = Math.min(...fits.map((f) => f.end));
+    let best = fits[0];
+    for (const f of fits) if (f.end <= nearest + margin && (best.end > nearest + margin || f.lat < best.lat)) best = f;
+    if (best.line.idx === r.line.idx) return r;
+    return remeasure(ctx, { ...r, line: best.line, sigma: best.sigma, ref: { line: best.line.line, cx: 0, cy: 0, ux: 0, uy: 0 } });
+  });
+}
+
+/** Lines that fit a ride as matchLine would take them, with how far their end station is from where it ended. */
+function lineFits(ctx: Ctx, r: Ride): Array<{ line: LiftLine; sigma: 1 | -1; lat: number; end: number }> {
+  const g = ctx.g;
+  const a = r.kb;
+  const b = r.ku;
+  const chord = Math.hypot(g.x[b] - g.x[a], g.y[b] - g.y[a]);
+  if (chord < 20) return [];
+  const hx = (g.x[b] - g.x[a]) / chord;
+  const hy = (g.y[b] - g.y[a]) / chord;
+  const accs: number[] = [];
+  for (let k = a; k <= b; k++) if (g.kind[k] !== HOLE) accs.push(g.acc[k]);
+  const medAcc = Math.min(median(accs), P.LIFT_LAT_ACC_CAP);
+  const pj = newProj();
+  const ds: number[] = [];
+  const out: Array<{ line: LiftLine; sigma: 1 | -1; lat: number; end: number }> = [];
+  for (const L of ctx.F!.lifts) {
+    const l = L.line;
+    ds.length = 0;
+    let near = 0;
+    let cosSum = 0;
+    let s0 = NaN;
+    let s1 = NaN;
+    for (let k = a; k <= b; k++) {
+      if (g.kind[k] === HOLE) continue;
+      l.project(g.x[k], g.y[k], pj);
+      ds.push(pj.d);
+      if (pj.d <= P.MATCH_LIFT_NEAR + medAcc) near++;
+      cosSum += Math.abs(hx * pj.tx + hy * pj.ty);
+      if (Number.isNaN(s0)) s0 = pj.s;
+      s1 = pj.s;
+    }
+    if (!ds.length) continue;
+    const lat = median(ds);
+    if (lat > P.MATCH_LIFT_MEAN + medAcc / 2 || near / ds.length < P.MATCH_LIFT_NEAR_SHARE || cosSum / ds.length < P.MATCH_LIFT_COS) continue;
+    const sigma: 1 | -1 = s1 >= s0 ? 1 : -1;
+    const n = l.xs.length - 1;
+    const ex = sigma > 0 ? l.xs[n] : l.xs[0];
+    const ey = sigma > 0 ? l.ys[n] : l.ys[0];
+    out.push({ line: L, sigma, lat, end: Math.hypot(g.x[b] - ex, g.y[b] - ey) });
+  }
+  return out;
+}
+
 export function detectLifts(g: Grid, F: Features | null, fixes: Fix[] | null, explain: Explain | null): Ride[] {
   const ctx: Ctx = { g, F, explain, fixes };
   const cands: Cand[] = [];
@@ -814,7 +880,7 @@ export function detectLifts(g: Grid, F: Features | null, fixes: Fix[] | null, ex
     const r = evaluate(ctx, c);
     if (r) rides.push(r);
   }
-  return silentRides(ctx, resolve(ctx, checkLineSpeeds(ctx, rides)));
+  return silentRides(ctx, pickParallel(ctx, resolve(ctx, checkLineSpeeds(ctx, rides))));
 }
 
 /**

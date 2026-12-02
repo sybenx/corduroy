@@ -3,7 +3,7 @@
 import type { ProcEvent, ProcPoint, ResortFeatures } from '../../../src/processing/index.js';
 import { Rider, type Sample, type TruthSeg } from './rider.js';
 import { garmin, owntracks, phone, type PhoneOpts } from './sensors.js';
-import { along, BOWL_LINE, featureCollections, LIFTS, OFFPISTE, pathLength, PISTES, RIDGE_WALK, ROADS, TO_EAGLE, type XY } from './world.js';
+import { along, BOWL_LINE, featureCollections, LIFTS, OFFPISTE, pathLength, PISTES, RIDGE_WALK, ROADS, TO_EAGLE, toLatLon, type LiftDef, type XY } from './world.js';
 
 export interface Scenario {
   name: string;
@@ -231,6 +231,43 @@ export function scenarios(k = 0): Scenario[] {
     r.ride(L.gondola, { from: 1, to: 0 });
     r.walk([[0, 0], [-30, -60], [-80, -120]]);
     out.push(finish('download', 'Up the gondola, photos at the top, ride it back down.', r));
+  }
+
+  {
+    // Two lifts out of one base, 18 m apart and parallel for 1.8 km: a chair
+    // that stops there and a gondola that goes on 900 m (review fix 3). The
+    // ride is the lift whose top the rider got off at.
+    const chair: LiftDef = { name: 'Lionside Express', osm_id: 'way/2101', kind: 'chair_lift', pts: [[1800, 300], [1830, 2130]], speed: 5, detachable: true };
+    const gondola: LiftDef = { name: 'Valley Gondola', osm_id: 'way/2102', kind: 'gondola', pts: [[1782, 296], [1830, 3010]], speed: 6, detachable: true };
+    const down = (from: XY): XY[] => [from, [1960, from[1] - 120], [2010, 1900], [1990, 1100], [1940, 500], [1795, 290]];
+    const r = new Rider(DAY0, [1790, 240], 33 + K);
+    for (const l of [chair, chair, gondola]) {
+      r.queue(60, bottom(l));
+      r.ride(l);
+      r.stand(15);
+      r.ski(down(l.pts[l.pts.length - 1]));
+    }
+    r.stand(60);
+    const base = featureCollections();
+    const features = {
+      runs: base.runs,
+      lifts: {
+        ...base.lifts,
+        features: [
+          ...base.lifts.features,
+          ...[chair, gondola].map((l) => ({
+            type: 'Feature' as const,
+            properties: { osm_id: l.osm_id, name: l.name, aerialway: l.kind },
+            geometry: { type: 'LineString' as const, coordinates: l.pts.map(([x, y]) => [...toLatLon(x, y)].reverse()) },
+          })),
+        ],
+      },
+    };
+    const par = { features, distTol: 0.15 };
+    out.push(finish('parallel-lifts', 'A chair and a gondola side by side: twice up the chair, once up the gondola.', r, { phone: { seed: 30 + K }, ...par }));
+    out.push(finish('parallel-lifts-noisy', 'The same without a barometer and twice the GPS error.', r, { phone: { seed: 31 + K, baro: false, noise: 2 }, ...par, vertTol: 0.1, speedTol: 0.2 }));
+    out.push(finish('parallel-lifts-saver', 'The same on battery saver (one fix per 30 s).', r, { phone: { seed: 32 + K, lowPowerFrom: DAY0 }, ...par, tolS: 45, vertTol: 0.1, speedTol: null, distTol: null }));
+    out.push(finish('parallel-lifts-coarse', 'The same from coarse live pings only.', r, { phone: { seed: 33 + K, coarse: true }, ...par, tolS: 60, vertTol: 0.1, speedTol: null, distTol: null }));
   }
 
   {

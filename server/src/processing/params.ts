@@ -173,6 +173,8 @@ export const P = {
   MATCH_LIFT_NEAR_SHARE: 0.7,
   /** |cos| between travel and the lift line for a match. */
   MATCH_LIFT_COS: 0.85,
+  /** Lifts side by side: the one whose end station is nearest where the rider got off, unless another is within this (m, or twice the accuracy) as near. */
+  PARALLEL_END_MARGIN: 100,
   /** Speed ranges by aerialway type, m/s, before the tolerance below. */
   LIFT_SPEEDS: {
     gondola: [2.5, 8],
