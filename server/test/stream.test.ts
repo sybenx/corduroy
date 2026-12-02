@@ -115,3 +115,32 @@ describe('processing catch-up', () => {
     expect(t.ctx.processor.catchUp()).toBe(0);
   });
 });
+
+describe('cursor across a restart', () => {
+  it('never goes back, even after writes that stored nothing new', async () => {
+    const { buildApp } = await import('../src/app.js');
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const fix = { t: Date.now() - 5000, lat: IN.lat, lon: IN.lon };
+    for (let i = 0; i < 5; i++) {
+      await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 60, state: 'paused', fix } });
+    }
+    const url = `/api/trips/${t.trip.id}/days/${t.today}`;
+    const cursor = Number((await t.app.inject(url)).json().cursor);
+    expect(cursor).toBeGreaterThanOrEqual(5);
+
+    // Restart on the same data folder.
+    await t.app.close();
+    const again = await buildApp(t.cfg);
+    t.app = again.app;
+    t.ctx = again.ctx;
+    await t.app.ready();
+    expect(t.ctx.seq.current()).toBe(cursor);
+    await t.app.inject({
+      method: 'POST', url: '/api/points/batch', payload: ndjson(track(3, Date.now() - 1000)),
+      headers: { ...a.auth, 'content-encoding': 'gzip', 'x-batch-id': randomUUID() },
+    });
+    const top = (await t.app.inject(`${url}?since=${cursor}`)).json();
+    expect(top.tracks[0].t).toHaveLength(3);
+    expect(Number(top.cursor)).toBeGreaterThan(cursor);
+  });
+});

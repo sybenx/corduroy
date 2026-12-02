@@ -229,11 +229,12 @@ function migrate(db: DB): void {
 /**
  * Monotonic change counter. Every stored or changed row carries the value at
  * its write; a day's `cursor` is the counter when the response was built.
- * Only the server process writes counted rows, so an in-memory counter seeded
- * from the database is enough.
+ * The counter is saved in `meta` on every step, so it never goes back after a
+ * restart, even when a step stored no row (an open map's cursor stays valid).
  */
 export class Seq {
   private value: number;
+  private save: Database.Statement;
   constructor(db: DB) {
     const row = db
       .prepare(
@@ -242,13 +243,17 @@ export class Seq {
           SELECT MAX(seq) FROM events UNION ALL
           SELECT MAX(seq) FROM day_stats UNION ALL
           SELECT MAX(seq) FROM media UNION ALL
-          SELECT MAX(seq) FROM messages)`,
+          SELECT MAX(seq) FROM messages UNION ALL
+          SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq')`,
       )
       .get() as { m: number | null };
     this.value = row.m ?? 0;
+    this.save = db.prepare(`INSERT INTO meta (key, value) VALUES ('seq', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
   }
   next(): number {
-    return ++this.value;
+    this.value++;
+    this.save.run(String(this.value));
+    return this.value;
   }
   current(): number {
     return this.value;
