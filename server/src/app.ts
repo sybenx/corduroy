@@ -256,7 +256,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
           if (existing.token_hash !== tokenHash(token)) store.setDeviceTokenHash(deviceId, tokenHash(token));
           return { token, rider: store.riderView(r), device_id: deviceId, group: store.groupView(g) };
         }
-        store.deleteDevice(deviceId); // moving to another group
+        // Moving to another group: the old link goes only once the new join is valid (below).
       }
 
       const isNew = body.rider_id === undefined;
@@ -279,6 +279,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
         created = true;
       }
       db.transaction(() => {
+        if (existing) store.deleteDevice(deviceId);
         if (created) riderId = store.createRider(g.id, body.name!.trim(), body.color!).id;
         store.createDevice(deviceId, riderId, body.platform, body.device_name ?? null, tokenHash(token));
       })();

@@ -135,6 +135,22 @@ describe('join', () => {
     expect((await t.app.inject({ url: '/api/me', headers: a.auth })).statusCode).toBe(200);
   });
 
+  it('keeps a device in its group until a move to another group is valid', async () => {
+    const other = t.ctx.store.createGroup('Other family', 'other code');
+    const device = randomUUID();
+    const a = await join(t, 'Ann', red, device);
+    const post = (payload: object) => t.app.inject({ method: 'POST', url: '/api/join', payload: { code: 'other code', platform: 'android', device_id: device, ...payload } });
+    // Invalid move (no color): nothing changes.
+    expect((await post({ name: 'Ann' })).statusCode).toBe(422);
+    let me = (await t.app.inject({ url: '/api/me', headers: a.auth })).json();
+    expect(me.group.id).toBe(t.group.id);
+    // Valid move: the same device now belongs to the other group.
+    const res = await post({ name: 'Ann', color: green });
+    expect(res.statusCode).toBe(200);
+    me = (await t.app.inject({ url: '/api/me', headers: { authorization: `Bearer ${res.json().token}` } })).json();
+    expect(me.group.id).toBe(other.id);
+  });
+
   it('adds a second device to an existing rider', async () => {
     const a = await join(t, 'Ann', red);
     const res = await t.app.inject({ method: 'POST', url: '/api/join', payload: { code: CODE, platform: 'web', device_id: randomUUID(), rider_id: a.rider.id } });
