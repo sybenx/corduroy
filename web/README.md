@@ -1,0 +1,191 @@
+# Corduroy web map
+
+The one map: live riders, replay of any trip day, the resort's runs and lifts,
+photos and videos where they were taken, chat, and each rider's day. Runs in a
+browser, inside the Android app's WebView, and as an iPhone home-screen app.
+
+Vite + TypeScript + Preact for the floating UI, MapLibre GL JS for the map,
+`pmtiles` for terrain and imagery. Everything is bundled: no CDNs, no
+third-party tile or font servers at run time.
+
+## Build
+
+```bash
+cd web
+npm install
+npm run build        # type-checks, then writes dist/
+```
+
+The server serves `web/dist/` at `/` with SPA fallback. The map reads the
+contract's endpoints on the same origin (`/api/...`) and the resort package
+files from the URLs in `/api/resorts/{id}/package`.
+
+Pages:
+
+- `/` the live map.
+- `/welcome` the landing page: open the live map, get the Android app
+  (`/corduroy.apk`), "Talk to Aaron for iPhone". Served by the same SPA
+  fallback; it does not load the map code.
+
+## What the map does
+
+- **Live is the right-hand end of the timeline.** The bottom card holds the
+  time, the day's slider (chat and photo marks on it) and LIVE. The slider only
+  moves when dragged. LIVE lights up when the view is in the past and jumps
+  back to now. The top bar's day name opens the trip's days; a past day opens
+  at its end.
+- **Replay** moves every dot along its track to the slider's time, shows the
+  track so far solid and the rest faint, shows only photos taken by then, and
+  shows the chat as it was. Chat lines from the last three minutes float over
+  the sender's dot, live and in replay.
+- **Riding now**: while looking back, a banner says how many riders are moving
+  right now (riding and not stale; paused does not count), with Go live.
+- **Rider card**: live status ("On a break for 12 min" from
+  `LastSeen.state_since`), speed, altitude, battery, the day's vertical, runs,
+  top speed, distance, biggest air, named runs, and every run and lift. Tapping
+  a run replays the map to it.
+- **Chat**: floating panel. Reading needs nothing; writing needs a token.
+  Messages are posted with a client id and shown at once, confirmed when the
+  server answers, with a retry if it fails.
+- **Photos and videos**: pins with thumbnails. The viewer plays video with
+  `playsinline` and `preload="metadata"` straight from `original_url` (the
+  server answers Range requests, which iPhone needs). Save uses the server's
+  URL plus `download=1`; the whole day uses `media_zip_url`. Media URLs are
+  never built here.
+- **Join**: a small Join button in the top bar. Group code, then a name and a
+  color (taken colors greyed out), or "I've joined before" to pick yourself.
+  `device_id` is made once and kept, so retries never make a second rider.
+- **Offline**: see below.
+- **Home screen**: `manifest.webmanifest`, icons, and Apple touch icon, so
+  iPhones can add it to the Home Screen.
+- **Chat alerts**: after joining, one tap turns on web push
+  (`/api/push/vapid-key`, then `PUT /api/device/push` with `kind: webpush`).
+  On iPhone this exists only in the home-screen app (iOS 16.4+); in a Safari
+  tab the card says how to add it to the Home Screen instead.
+
+## Offline
+
+`public/sw.js` (registered only in production builds, and only on https or
+localhost):
+
+- **App shell** (page, scripts, styles, label font, icons): cached on install,
+  plus whatever the first visit loaded before the worker took over.
+- **Resort package**: after the map loads the package, the page posts the
+  manifest to the worker, which fetches every file whole (boundary, runs,
+  lifts, terrain and imagery PMTiles) into `corduroy-pkg-<resort>-<version>`.
+  Range requests from the PMTiles reader are answered by slicing the cached
+  file. A new `package_version` means a new cache; the old one is dropped. The
+  first time it finishes, the map says "Map saved. It works without signal
+  now."
+- **Trips, days, chat, group**: network first, last copy when offline. Photo
+  previews and avatars: last copy at once, refreshed behind.
+- **Live stream**: never cached. With no signal the top bar says Offline.
+
+## Push payload the worker expects
+
+The contract does not describe the push body yet (see `CONTRACT-REQUESTS.md`).
+The worker reads JSON `{ "title", "body", "tag"?, "url"? }`, falls back to the
+plain text as the body, and opens the map with chat open on tap.
+
+## Develop without the server
+
+```bash
+npm run mock         # mock server on :8787, also serves dist/
+npm run dev          # Vite on :5173, proxies /api, /packages to the mock
+```
+
+`dev/mock-server.mjs` answers with contract-shaped data (0.2.3) for a made-up
+resort ("Juniper Ridge"): five simulated riders (three riding, one on a break,
+one whose phone went quiet), today and yesterday with runs, lifts, jumps and
+stats, chat, photos and a short video (`dev/fixtures/clip.webm`), the join
+flow (group code `POWDER`), and push endpoints. `dev-token` is a valid token
+for Maya. Options:
+
+| Env | Effect |
+| --- | --- |
+| `PORT=9000` | Different port. |
+| `MOCK_SCENARIO=boundary-only` | Package with an empty runs and lifts list, like a quick test area. |
+| `MOCK_SCENARIO=3d` | Adds made-up terrain and imagery PMTiles, built in memory at start (a few seconds). |
+| `MOCK_PROXY=http://xumbrel:7490` | Serve `dist/` but pass `/api` and `/packages` to a real server. |
+| `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
+
+Point the dev server at a real server instead: `CORDUROY_API=https://host npm run dev`.
+
+## Screenshots and checks
+
+```bash
+npm run build && npm run shots              # everything
+npm run shots -- replay chat                # only some groups
+```
+
+Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
+`offline`, `3d`, `boundary`. Starts the mock, drives headless Chromium
+(Playwright, no visible window) at phone (390x844) and desktop (1440x900)
+width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
+others: the token handover, the day top-up after `day_updated`, LIVE and the
+riding-now banner, that the slider stays put until dragged, the day picker,
+sending chat, chat hidden after the replay time, photo pins and save links,
+video playback, the join flow, offline map drawing, and reconnecting. It
+closes the browser and the mock on exit, also on failure.
+
+`node dev/probe.mjs <scenario> <width> <height> [rider | js:<code>]` opens one
+headless page, runs one step and prints the camera state; handy for map bugs.
+Icons come from `brand/` at the repo root, copied into `public/`. `node dev/make-clip.mjs`
+re-records the mock video.
+
+## How the page gets the token
+
+Watching needs no token. A token lets you chat and adds photos and videos
+from riders who keep theirs to the group. The page looks for it in this order:
+
+1. **URL fragment (Android WebView, links).** Load the map as
+   `https://<host>/#token=<rider token>`. The page reads it once, stores it in
+   `localStorage` (`corduroy.token`), and removes it from the address bar.
+   Other fragment parameters are kept.
+2. **JavaScript call.** `window.Corduroy.setToken('<token>')` stores it and
+   reconnects the live stream with it. `window.Corduroy.clearToken()` forgets
+   it; `window.Corduroy.hasToken()` says whether one is stored. Handy from
+   `WebView.evaluateJavascript` when the app gets a new token later.
+3. **Web join.** Joining with the group code stores the token the same way.
+
+With a token the live stream is opened with `fetch` and an
+`Authorization: Bearer` header; without one, plain `EventSource`. Reads send
+the header too. If the server answers `401`, the page carries on without the
+token.
+
+The Android WebView needs `settings.domStorageEnabled = true` so the token
+survives restarts; without it the page keeps it for that visit only.
+
+## Resort packages
+
+Read from `/api/resorts/{id}/package` (contract 0.2.2+). Runs may be lines or
+areas; color comes from `piste:difficulty` (falling back to `difficulty`), and
+pistes whose `piste:type` is not `downhill` get a quiet dashed line. Terrain
+and imagery use the manifest's `tile_size` (512 when absent), `minzoom`,
+`maxzoom` and `encoding`. 3D switches on only after the first heights have
+loaded, then the map tilts in. The overview frames the runs and lifts; with
+none (a test area) it frames today's riding, else the boundary.
+
+## Optional URL parameters
+
+- `?group=<uuid>` passes a group id to group-scoped reads (`/api/trips`,
+  `/api/stream`, `/api/messages`). Omit it for the server's default group.
+- `?chat=1` opens with the chat panel open (used by alert taps).
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/main.tsx` | Boot: token, service worker, landing page or map. |
+| `src/mapApp.tsx` | The map and its UI, loaded as one chunk. |
+| `src/live.ts` | Picks the trip, loads the resort and a day, follows the stream, tops up on `day_updated`, chat. |
+| `src/replay.ts` | Where each rider is at the map's time; the day's slider range. |
+| `src/stream.ts` | Live stream with reconnect and backoff. |
+| `src/store.ts` | App state and track merging. |
+| `src/offline.ts`, `public/sw.js` | Service worker hookup and the worker. |
+| `src/push.ts` | Chat alerts. |
+| `src/map/` | Map style, resort layers, tracks, rider dots, photo pins. |
+| `src/ui/` | Floating UI (Preact): top bar, timeline, rider card, chat, viewer, join, landing page. |
+| `src/generated/api.ts` | Types from `schema/openapi.yaml` (`npm run gen`). |
+| `public/glyphs/` | Map label font (Inter, OFL), prebuilt by `npm run glyphs`. |
+| `dev/` | Mock server, screenshot script, probe, clip and glyph builders. |

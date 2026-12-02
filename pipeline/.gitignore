@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*.pmtiles
+*.mbtiles
+*.osm.pbf

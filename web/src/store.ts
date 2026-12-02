@@ -1,0 +1,171 @@
+// App state: one plain object, change listeners batched per animation frame.
+import type { DayStats, Event, LastSeen, Media, Me, Message, ResortPackage, Rider, Segment, Track, Trip } from './api';
+import type { StreamStatus } from './stream';
+
+export interface RiderTrack {
+  t: number[];
+  lat: number[];
+  lon: number[];
+  alt: (number | null)[];
+  spd: (number | null)[];
+}
+
+export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
+export type Panel = null | 'chat' | 'join' | 'days';
+
+export interface ChatItem extends Message {
+  /** sent from here and not confirmed yet */
+  pending?: boolean;
+  failed?: boolean;
+}
+
+export interface State {
+  phase: Phase;
+  trip: Trip | null;
+  pkg: ResortPackage | null;
+  /** the day being shown (resort-local date) */
+  date: string | null;
+  /** today in the resort's zone */
+  today: string | null;
+  days: string[];
+  cursor: string | null;
+  dayLoading: boolean;
+  riders: Map<string, Rider>;
+  lastSeen: Map<string, LastSeen>;
+  tracks: Map<string, RiderTrack>;
+  stats: Map<string, DayStats>;
+  segments: Map<string, Segment[]>;
+  events: Map<string, Event[]>;
+  media: Map<string, Media>;
+  mediaZipUrl: string | null;
+  messages: Map<string, ChatItem>;
+  olderMessages: boolean;
+  chatReadT: number;
+  me: Me | null;
+  stream: StreamStatus;
+  online: boolean;
+  /** server clock minus local clock, ms */
+  clockSkew: number;
+  /** null: live (the right-hand end of today). Otherwise the replay time. */
+  viewTime: number | null;
+  selected: string | null;
+  following: boolean;
+  panel: Panel;
+  viewer: string | null;
+  toast: string | null;
+  /** bumps whenever track geometry changes */
+  tracksRev: number;
+}
+
+function readNum(key: string): number {
+  try { return Number(localStorage.getItem(key)) || 0; } catch { return 0; }
+}
+
+export const state: State = {
+  phase: 'loading',
+  trip: null,
+  pkg: null,
+  date: null,
+  today: null,
+  days: [],
+  cursor: null,
+  dayLoading: false,
+  riders: new Map(),
+  lastSeen: new Map(),
+  tracks: new Map(),
+  stats: new Map(),
+  segments: new Map(),
+  events: new Map(),
+  media: new Map(),
+  mediaZipUrl: null,
+  messages: new Map(),
+  olderMessages: true,
+  chatReadT: readNum('corduroy.chatRead'),
+  me: null,
+  stream: 'connecting',
+  online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+  clockSkew: 0,
+  viewTime: null,
+  selected: null,
+  following: false,
+  panel: null,
+  viewer: null,
+  toast: null,
+  tracksRev: 0,
+};
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let scheduled = false;
+
+export function subscribe(f: Listener): () => void {
+  listeners.add(f);
+  return () => listeners.delete(f);
+}
+
+export function changed() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    listeners.forEach((f) => f());
+  });
+}
+
+export function update(patch: Partial<State>) {
+  Object.assign(state, patch);
+  changed();
+}
+
+export const serverNow = () => Date.now() + state.clockSkew;
+
+/** The moment the map shows: now when live, else the replay time. */
+export const viewT = () => state.viewTime ?? serverNow();
+export const isLive = () => state.viewTime === null;
+
+export function markChatRead() {
+  const t = Math.max(serverNow(), ...[...state.messages.values()].map((m) => m.t));
+  state.chatReadT = t;
+  try { localStorage.setItem('corduroy.chatRead', String(t)); } catch { /* fine */ }
+  changed();
+}
+
+let toastTimer: number | null = null;
+export function toast(text: string, ms = 3500) {
+  update({ toast: text });
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => update({ toast: null }), ms);
+}
+
+/** Merge points into a rider's track, keeping it sorted by time with no repeats. */
+export function mergeTrack(riderId: string, inc: Pick<Track, 't' | 'lat' | 'lon' | 'alt' | 'spd'>) {
+  if (!inc.t.length) return;
+  let cur = state.tracks.get(riderId);
+  if (!cur) {
+    cur = { t: [], lat: [], lon: [], alt: [], spd: [] };
+    state.tracks.set(riderId, cur);
+  }
+  const last = cur.t.length ? cur.t[cur.t.length - 1] : -Infinity;
+  if (inc.t[0] > last) {
+    // Common case: new points after the end.
+    for (let i = 0; i < inc.t.length; i++) {
+      if (i > 0 && inc.t[i] <= inc.t[i - 1]) continue;
+      cur.t.push(inc.t[i]); cur.lat.push(inc.lat[i]); cur.lon.push(inc.lon[i]);
+      cur.alt.push(inc.alt[i] ?? null); cur.spd.push(inc.spd[i] ?? null);
+    }
+  } else {
+    const byT = new Map<number, number>();
+    const rows: [number, number, number, number | null, number | null][] = [];
+    for (let i = 0; i < cur.t.length; i++) { byT.set(cur.t[i], rows.length); rows.push([cur.t[i], cur.lat[i], cur.lon[i], cur.alt[i], cur.spd[i]]); }
+    for (let i = 0; i < inc.t.length; i++) {
+      const row: [number, number, number, number | null, number | null] = [inc.t[i], inc.lat[i], inc.lon[i], inc.alt[i] ?? null, inc.spd[i] ?? null];
+      const at = byT.get(inc.t[i]);
+      if (at !== undefined) rows[at] = row; // later data for the same instant wins
+      else { byT.set(inc.t[i], rows.length); rows.push(row); }
+    }
+    rows.sort((a, b) => a[0] - b[0]);
+    cur.t = rows.map((r) => r[0]); cur.lat = rows.map((r) => r[1]); cur.lon = rows.map((r) => r[2]);
+    cur.alt = rows.map((r) => r[3]); cur.spd = rows.map((r) => r[4]);
+  }
+  state.tracksRev++;
+}

@@ -1,0 +1,11 @@
+# Used by BuildKit for server/Dockerfile; paths are relative to the repo root.
+*
+!server/package.json
+!server/package-lock.json
+!server/tsconfig.json
+!server/src
+!web
+web/node_modules
+web/dist
+web/build
+web/docs

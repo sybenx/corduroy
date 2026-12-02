@@ -1,0 +1,140 @@
+package cc.aaro.corduroy.data
+
+import android.os.Build
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.zip.GZIPOutputStream
+
+class HttpResult(val code: Int, val body: String) {
+    val ok: Boolean get() = code in 200..299
+    fun json(): JSONObject = JSONObject(body)
+    fun errorCode(): String? = runCatching { json().optString("error") }.getOrNull()
+}
+
+data class Rider(val id: String, val name: String, val color: String)
+data class PaletteColor(val color: String, val takenBy: String?)
+data class JoinScreen(val groupName: String, val riders: List<Rider>, val palette: List<PaletteColor>)
+data class Joined(val token: String, val rider: Rider, val groupName: String)
+
+/**
+ * The few contract calls the tracker makes, over plain HttpURLConnection.
+ * Every call is blocking: run it off the main thread.
+ */
+class Api(private val base: String, private val token: String? = null) {
+
+    fun request(
+        method: String,
+        path: String,
+        body: ByteArray? = null,
+        contentType: String = "application/json",
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 15_000,
+    ): HttpResult {
+        val c = URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = method
+            c.connectTimeout = timeoutMs
+            c.readTimeout = timeoutMs
+            c.setRequestProperty("Accept", "application/json")
+            c.setRequestProperty("User-Agent", "Corduroy-Android/${cc.aaro.corduroy.BuildConfig.VERSION_NAME}")
+            token?.let { c.setRequestProperty("Authorization", "Bearer $it") }
+            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            if (body != null) {
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", contentType)
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+            }
+            val code = c.responseCode
+            val stream = if (code >= 400) c.errorStream else c.inputStream
+            val text = stream?.use { it.readBytes().decodeToString() } ?: ""
+            return HttpResult(code, text)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun json(method: String, path: String, o: JSONObject? = null, timeoutMs: Int = 15_000) =
+        request(method, path, o?.toString()?.toByteArray(), timeoutMs = timeoutMs)
+
+    // ---------------------------------------------------------------- join
+
+    fun joinScreen(code: String): HttpResult = json("GET", "/api/group/riders?code=" + URLEncoder.encode(code.trim(), "UTF-8"))
+
+    fun parseJoinScreen(r: HttpResult): JoinScreen {
+        val o = r.json()
+        val g = o.getJSONObject("group")
+        val ridersA = g.getJSONArray("riders")
+        val riders = (0 until ridersA.length()).map { i -> rider(ridersA.getJSONObject(i)) }
+        val pal = o.getJSONArray("palette")
+        val palette = (0 until pal.length()).map { i ->
+            val p = pal.getJSONObject(i)
+            PaletteColor(p.getString("color"), if (p.isNull("taken_by")) null else p.optString("taken_by"))
+        }
+        return JoinScreen(g.optString("name"), riders, palette)
+    }
+
+    fun join(code: String, deviceId: String, name: String?, color: String?, riderId: String?): HttpResult {
+        val o = JSONObject().apply {
+            put("code", code.trim())
+            put("platform", "android")
+            put("device_id", deviceId)
+            put("device_name", (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(64))
+            if (riderId != null) put("rider_id", riderId) else {
+                put("name", name)
+                put("color", color)
+            }
+        }
+        return json("POST", "/api/join", o)
+    }
+
+    fun parseJoined(r: HttpResult): Joined {
+        val o = r.json()
+        return Joined(o.getString("token"), rider(o.getJSONObject("rider")), o.getJSONObject("group").optString("name"))
+    }
+
+    private fun rider(o: JSONObject) = Rider(o.getString("id"), o.getString("name"), o.getString("color"))
+
+    // ---------------------------------------------------------------- tracking
+
+    fun trackerConfig(timeoutMs: Int = 15_000): HttpResult = json("GET", "/api/tracker/config", timeoutMs = timeoutMs)
+
+    fun live(ping: JSONObject): HttpResult = json("POST", "/api/live", ping, timeoutMs = 15_000)
+
+    fun events(events: List<JSONObject>): HttpResult =
+        json("POST", "/api/events", JSONObject().put("events", org.json.JSONArray(events)))
+
+    /** One gzipped NDJSON batch. The same [batchId] on a retry is safe. */
+    fun pointsBatch(batchId: String, lines: List<JSONObject>): HttpResult {
+        val buf = ByteArrayOutputStream()
+        GZIPOutputStream(buf).use { gz ->
+            for (l in lines) {
+                gz.write(l.toString().toByteArray())
+                gz.write('\n'.code)
+            }
+        }
+        return request(
+            "POST",
+            "/api/points/batch",
+            buf.toByteArray(),
+            contentType = "application/x-ndjson",
+            headers = mapOf("X-Batch-Id" to batchId, "Content-Encoding" to "gzip"),
+            timeoutMs = 60_000,
+        )
+    }
+
+    companion object {
+        /** Plain words for a failed call, for the screen and the log. */
+        fun problem(e: Throwable): String = when (e) {
+            is java.net.UnknownHostException -> "Can't find the server"
+            is java.net.SocketTimeoutException -> "The server took too long"
+            is java.net.ConnectException -> "Can't reach the server"
+            is IOException -> "No connection"
+            else -> e.javaClass.simpleName
+        }
+    }
+}
