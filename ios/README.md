@@ -150,7 +150,7 @@ Estimates from typical figures for GPS trackers on recent iPhones, not measured 
 
 A typical day (6 hours riding, a long lunch) uses roughly 30 to 45% on top of normal use. Cold
 batteries drain faster: an inside pocket helps. The test day should replace these guesses with real
-numbers (the log records battery level changes).
+numbers: every live ping line in the log carries the battery level.
 
 ## Troubleshooting
 
