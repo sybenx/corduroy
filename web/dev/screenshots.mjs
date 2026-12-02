@@ -53,6 +53,10 @@ async function shoot(name, ctxOpts, steps) {
     await page.goto(BASE + '/', { waitUntil: 'load' });
     await page.waitForSelector('.rdot', { timeout: 20_000 }).catch(() => {});
     await page.waitForTimeout(2500); // tiles, labels, a few live pings
+    if (name.includes('3d') || steps.some((s) => s.name.startsWith('3d'))) {
+      // Wait for the tilt into 3D to finish.
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+    }
     for (const s of steps) {
       await s.run?.(page);
       await page.waitForTimeout(s.wait ?? 900);

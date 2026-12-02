@@ -116,8 +116,9 @@ export async function showResort(pkg: ResortPackage) {
       map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
       hasTerrain = true;
       changed();
-      // Tilt into 3D unless the viewer has already moved the map.
-      if (!userMoved) fitResort(true);
+      // Tilt into 3D once the heights under the camera are in, unless the
+      // viewer has already moved the map.
+      map.once('idle', () => { if (!userMoved) fitResort(true); });
     };
     const onData = (e: maplibregl.MapSourceDataEvent) => { if (e.sourceId === 'terrain') enable3d(); };
     map.on('sourcedata', onData);
