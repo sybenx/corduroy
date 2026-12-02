@@ -37,6 +37,7 @@ final class TrackerController: NSObject, ObservableObject {
     private var machine: TrackerMachine
     private let manager = CLLocationManager()
     private let activity = CMMotionActivityManager()
+    private let jumps = JumpWatcher()
     private let altimeter = CMAltimeter()
     private let paths: AppPaths
     private let log: DebugLog
@@ -112,6 +113,7 @@ final class TrackerController: NSObject, ObservableObject {
         UIDevice.current.isBatteryMonitoringEnabled = true
         backgroundRefresh = UIApplication.shared.backgroundRefreshStatus
         observeSystem()
+        jumps.onJump = { [weak self] j in onMain { self?.jumped(j) } }
     }
 
     // MARK: - Launch and lifecycle
@@ -547,6 +549,23 @@ final class TrackerController: NSObject, ObservableObject {
 
         if tracking { startMotion() } else { stopMotion() }
         if machine.state == .riding || collectingStartFix { startBarometer() } else { stopBarometer() }
+
+        // Jumps only while Riding, and not while saving battery.
+        if machine.state == .riding, !machine.s.lowPower, let minAir = machine.config?.tunables.jumpMinAirtimeMs,
+           jumps.available {
+            if !jumps.running { log.add("motion", "jump detection on (at least \(minAir) ms in the air)") }
+            jumps.start(minAirtimeMs: minAir)
+        } else if jumps.running {
+            jumps.stop()
+            log.add("motion", "jump detection off")
+        }
+    }
+
+    /// A jump while Riding: a contract `jump` event (`t` is takeoff). Goes up with the state events.
+    private func jumped(_ j: JumpDetector.Jump) {
+        guard machine.state == .riding else { return }
+        uploader.queue(event: EventIn(id: UUID().uuidString.lowercased(), t: j.takeoff, type: "jump", airtimeMs: j.airtimeMs))
+        log.add("jump", String(format: "%.2f s in the air", Double(j.airtimeMs) / 1000))
     }
 
     private func updatePauseRegion(always: Bool) {
