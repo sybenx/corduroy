@@ -142,7 +142,11 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         location = LocationEngine(this, ::onLocation)
         motion = MotionDetector(this) { main.post { machine.onMotion() } }
         baro = Barometer(this) { hPa -> main.post { if (ready) machine.onPressure(hPa) } }
-        jumps = JumpSensor(this) { takeoff, airtime -> main.post { onJump(takeoff, airtime) } }
+        jumps = JumpSensor(
+            this,
+            params = { cc.aaro.corduroy.core.JumpParams.from(machine.config?.tunables ?: cc.aaro.corduroy.core.Tunables()) },
+            onJump = { takeoff, airtime -> main.post { onJump(takeoff, airtime) } },
+        )
         media = MediaWatcher(this)
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         ridingLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "corduroy:riding").apply { setReferenceCounted(false) }
@@ -450,8 +454,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     private fun onJump(takeoff: Long, airtimeMs: Long) {
         if (!ready || machine.session.state != TrackerState.RIDING) return
         val tun = machine.config?.tunables ?: return
-        if (airtimeMs < tun.jumpMinAirtimeMs) return
-        // Only while actually moving: a phone dropped in the lift line is not a jump.
+        // The detector applies jump_min/max_airtime_ms. Jumps count only while moving at
+        // move_speed_mps or faster: a phone dropped in the lift line is not a jump.
         if (System.currentTimeMillis() - lastSpeedAt > 15_000 || lastSpeed < tun.moveSpeedMps) return
         DebugLog.log("Jump: ${airtimeMs} ms in the air")
         val id = UUID.randomUUID().toString()

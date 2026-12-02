@@ -2,51 +2,67 @@ package cc.aaro.corduroy.core
 
 import kotlin.math.sqrt
 
+/** Jump thresholds from the contract's tunables (0.3.3), so Android and iPhone agree. */
+data class JumpParams(
+    val freefallG: Double = 0.35,
+    val contactG: Double = 0.6,
+    val minAirtimeMs: Long = 250,
+    val maxAirtimeMs: Long = 4000,
+) {
+    companion object {
+        fun from(t: Tunables) = JumpParams(t.jumpFreefallG, t.jumpContactG, t.jumpMinAirtimeMs, t.jumpMaxAirtimeMs)
+    }
+}
+
 /**
  * Finds jumps in accelerometer samples. In the air, rider and phone fall
- * together, so the phone feels almost no acceleration; the landing ends it
- * with a jolt. Airtime is how long that free fall lasted.
- *
- * Reports every free fall between [MIN_REPORT_MS] and [MAX_AIRTIME_MS]; the
- * caller applies the contract's `jump_min_airtime_ms`. Raw samples are never
- * stored or sent.
+ * together, so the phone feels almost no acceleration: below
+ * `jump_freefall_g` is free fall. It ends when the magnitude is back above
+ * `jump_contact_g` for [CONTACT_MS]; the airtime runs from the first free-fall
+ * sample to the start of that contact. Airtime under `jump_min_airtime_ms` is
+ * not a jump, over `jump_max_airtime_ms` is a dropped phone. The caller only
+ * feeds samples while Riding and moving at `move_speed_mps` or faster. Raw
+ * samples are never stored or sent.
  */
-class JumpDetector(private val onJump: (takeoffMs: Long, airtimeMs: Long) -> Unit) {
-
+class JumpDetector(
+    private val params: () -> JumpParams = { JumpParams() },
+    private val onJump: (takeoffMs: Long, airtimeMs: Long) -> Unit,
+) {
     companion object {
-        /** Below this the phone is in free fall (about 0.4 g). */
-        const val FREE_FALL_MPS2 = 4.0
+        const val G = 9.80665
 
-        /** Brief blips above the threshold mid-air (a flailing arm) are allowed this long. */
-        const val BLIP_MS = 60L
-
-        /** Shorter falls are noise; longer ones are a dropped or thrown phone, not a jump. */
-        const val MIN_REPORT_MS = 100L
-        const val MAX_AIRTIME_MS = 3000L
+        /** How long the magnitude must stay above contact to count as landed (contract: 60 ms). */
+        const val CONTACT_MS = 60L
     }
 
     private var fallStart = -1L
-    private var lastLow = -1L
+    private var contactStart = -1L
 
     /** One sample: wall-clock ms and acceleration in m/s^2 (gravity included). */
     fun onSample(tMs: Long, x: Float, y: Float, z: Float) {
-        val mag = sqrt((x * x + y * y + z * z).toDouble())
-        if (mag < FREE_FALL_MPS2) {
-            if (fallStart < 0) fallStart = tMs
-            lastLow = tMs
+        val p = params()
+        val g = sqrt((x * x + y * y + z * z).toDouble()) / G
+        if (fallStart < 0) {
+            if (g < p.freefallG) {
+                fallStart = tMs
+                contactStart = -1
+            }
             return
         }
-        if (fallStart < 0) return
-        if (tMs - lastLow <= BLIP_MS && mag < 2 * 9.81) return // a blip, still in the air
-        val air = lastLow - fallStart
+        if (g <= p.contactG) {
+            contactStart = -1 // still in the air (a blip above free fall, or free fall itself)
+            return
+        }
+        if (contactStart < 0) contactStart = tMs
+        if (tMs - contactStart < CONTACT_MS) return
+        val air = contactStart - fallStart
         val takeoff = fallStart
-        fallStart = -1
-        lastLow = -1
-        if (air in MIN_REPORT_MS..MAX_AIRTIME_MS) onJump(takeoff, air)
+        reset()
+        if (air in p.minAirtimeMs..p.maxAirtimeMs) onJump(takeoff, air)
     }
 
     fun reset() {
         fallStart = -1
-        lastLow = -1
+        contactStart = -1
     }
 }

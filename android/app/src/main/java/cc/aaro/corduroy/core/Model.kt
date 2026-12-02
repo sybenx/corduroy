@@ -3,7 +3,7 @@ package cc.aaro.corduroy.core
 /**
  * Pure Kotlin model of the tracker. Nothing in `core` touches Android, so the
  * whole state machine runs in plain JVM unit tests with a fake clock.
- * Rules follow the `Tunables` description in contract 0.3.2.
+ * Rules follow the `Tunables` description in contract 0.3.3.
  */
 
 enum class TrackerState(val wire: String?) {
@@ -72,6 +72,9 @@ data class Tunables(
     val batteryLowFixIntervalMs: Long = 30000,
     val batteryStopPct: Int = 10,
     val jumpMinAirtimeMs: Long = 250,
+    val jumpFreefallG: Double = 0.35,
+    val jumpContactG: Double = 0.6,
+    val jumpMaxAirtimeMs: Long = 4000,
     val batchMaxPoints: Int = 3600,
     val maxChunkBytes: Long = 8388608,
     val moveRadiusM: Double = 30.0,
