@@ -12,6 +12,7 @@ Spec: https://claude.ai/artifact/Aj7jiHqYgzbStArxygj3xy ("Family ski tracker: bu
 ## Hosting
 
 - The server runs on one of Aaron's Umbrel boxes as a Docker stack, behind a reverse proxy, most likely a Cloudflare tunnel.
+- Backup reverse proxy: racknerd or racknerd2 (his VPSes, reached over Tailscale). Keep the server free of anything that only works behind one proxy.
 - Design for that proxy: every request under 100 MB (media goes up in 8 MiB chunks), and the live stream sends a keepalive every 20 s so it outlives the proxy's idle timeout.
 - Adding the tunnel route or DNS name is his call: ask him for that specific yes before touching Cloudflare.
 
