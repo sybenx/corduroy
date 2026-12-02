@@ -1,4 +1,6 @@
-import type { LastSeen, Rider } from '../api';
+import type { Rider } from '../api';
+import type { RiderNow } from '../replay';
+import { minutes } from '../time';
 import { serverNow, state } from '../store';
 
 const imperial = (() => {
@@ -42,13 +44,7 @@ export const fmt = {
   },
 };
 
-export type Look = 'riding' | 'paused' | 'stopped' | 'stale' | 'none';
-
-export function lookOf(ls: LastSeen | undefined): Look {
-  if (!ls) return 'none';
-  if (ls.stale) return 'stale';
-  return ls.state;
-}
+export type { Look } from '../replay';
 
 const REASON: Record<string, string> = {
   boundary: 'Left the area',
@@ -57,12 +53,24 @@ const REASON: Record<string, string> = {
   low_battery: 'Stopped, battery low',
 };
 
-/** One short line about what a rider is doing. */
-export function statusLine(ls: LastSeen | undefined): string {
+/** One short line about what a rider is doing, live or at the replay time. */
+export function statusLine(now: RiderNow, live: boolean): string {
+  const ls = now.ls;
+  if (!live) {
+    if (now.look === 'none') return 'Not out yet';
+    if (now.look === 'stale') return now.t ? `Last seen at ${fmt.clock(now.t)}` : 'Not out';
+    if (now.look === 'paused') return 'Taking a break';
+    if (now.look === 'stopped') return 'Stopped';
+    return now.spd != null && now.spd > 0.8 ? `Riding · ${fmt.speed(now.spd)}` : 'Riding';
+  }
   if (!ls) return 'Not out today';
   if (ls.stale) return `Last seen ${fmt.ago(ls.t)}`;
-  if (ls.state === 'paused') return 'Taking a break';
-  if (ls.state === 'stopped') return REASON[ls.reason ?? 'user'] ?? 'Stopped';
+  const since = ls.state_since != null ? minutes(serverNow() - ls.state_since) : null;
+  if (ls.state === 'paused') return since ? `On a break for ${since}` : 'Taking a break';
+  if (ls.state === 'stopped') {
+    const why = REASON[ls.reason ?? 'user'] ?? 'Stopped';
+    return ls.state_since != null ? `${why} at ${fmt.clock(ls.state_since)}` : why;
+  }
   const spd = ls.fix?.spd;
   return spd != null && spd > 0.8 ? `Riding · ${fmt.speed(spd)}` : 'Riding';
 }

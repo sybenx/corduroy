@@ -52,6 +52,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
       lifts: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       stations: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       tracks: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
+      'tracks-edge': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': C.bg } },
@@ -121,16 +122,36 @@ export function baseStyle(glyphs: string): StyleSpecification {
         minzoom: 12,
         paint: { 'circle-color': '#ffffff', 'circle-stroke-color': C.lift, 'circle-stroke-width': 1.6, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 2.5, 16, 4.5] },
       },
-      // Rider tracks.
+      // Rider tracks, cut into one-minute pieces so replay only swaps filters:
+      // pieces after the replay time are faint, the piece under it is drawn
+      // exactly from 'tracks-edge'.
+      {
+        id: 'tracks-future', type: 'line', source: 'tracks',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        filter: ['>', ['get', 't1'], 1e15],
+        paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.18, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 15, 3, 17, 5] },
+      },
       {
         id: 'tracks-casing', type: 'line', source: 'tracks',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-opacity': ['get', 'opacity'], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 4, 15, 8, 17, 11] },
+        filter: ['<=', ['get', 't1'], 1e15],
+        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 4, 15, 8, 17, 11] },
       },
       {
         id: 'tracks', type: 'line', source: 'tracks',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-opacity': ['get', 'opacity'], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.2, 15, 4.5, 17, 7] },
+        filter: ['<=', ['get', 't1'], 1e15],
+        paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.2, 15, 4.5, 17, 7] },
+      },
+      {
+        id: 'tracks-edge-casing', type: 'line', source: 'tracks-edge',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 4, 15, 8, 17, 11] },
+      },
+      {
+        id: 'tracks-edge', type: 'line', source: 'tracks-edge',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.2, 15, 4.5, 17, 7] },
       },
       // Labels on top.
       {

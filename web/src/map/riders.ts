@@ -1,8 +1,10 @@
-// Rider dots: plain DOM markers, so avatars, names and battery stay crisp.
+// Rider dots: plain DOM markers, so avatars, names, battery and chat bubbles
+// stay crisp. Live they sit at the last ping; in replay, on the track.
 import maplibregl from 'maplibre-gl';
 import type { Rider } from '../api';
-import { state, update } from '../store';
-import { fmt, initials, lookOf, onColor } from '../ui/format';
+import { riderNow } from '../replay';
+import { isLive, state, update, viewT } from '../store';
+import { fmt, initials, onColor } from '../ui/format';
 import { map } from './map';
 
 interface Entry {
@@ -13,20 +15,14 @@ interface Entry {
 }
 const entries = new Map<string, Entry>();
 
-/** Where to draw a rider: the newest of their last ping and their track. */
-export function riderPosition(id: string): { lon: number; lat: number; t: number } | null {
-  const ls = state.lastSeen.get(id);
-  const tr = state.tracks.get(id);
-  let best: { lon: number; lat: number; t: number } | null = ls?.fix ? { lon: ls.fix.lon, lat: ls.fix.lat, t: ls.fix.t } : null;
-  if (tr && tr.t.length) {
-    const i = tr.t.length - 1;
-    if (!best || tr.t[i] > best.t) best = { lon: tr.lon[i], lat: tr.lat[i], t: tr.t[i] };
-  }
-  return best;
+/** Where a rider is drawn right now, for camera moves. */
+export function riderPosition(id: string): { lon: number; lat: number } | null {
+  return riderNow(id).pos;
 }
 
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+
 function avatarHtml(r: Rider): string {
-  const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
   return r.avatar_url
     ? `<img src="${esc(r.avatar_url)}" alt="" draggable="false">`
     : `<span style="color:${onColor(r.color)}">${esc(initials(r))}</span>`;
@@ -37,7 +33,7 @@ function build(r: Rider): { outer: HTMLDivElement; el: HTMLDivElement } {
   const el = document.createElement('div');
   outer.appendChild(el);
   el.className = 'rdot';
-  el.innerHTML = `<div class="rdot-pulse"></div><div class="rdot-av"></div><div class="rdot-badge"></div><div class="rdot-label"><b></b><i></i></div>`;
+  el.innerHTML = `<div class="rdot-say"></div><div class="rdot-pulse"></div><div class="rdot-av"></div><div class="rdot-badge"></div><div class="rdot-label"><b></b><i></i></div>`;
   el.addEventListener('click', (e) => {
     e.stopPropagation();
     update({ selected: state.selected === r.id ? null : r.id, following: false });
@@ -45,34 +41,51 @@ function build(r: Rider): { outer: HTMLDivElement; el: HTMLDivElement } {
   return { outer, el };
 }
 
+const SAY_MS = 3 * 60_000;
+
+/** The rider's latest chat line within a few minutes before the map's time. */
+function recentLine(id: string, T: number): string | null {
+  let best: { t: number; text: string } | null = null;
+  for (const m of state.messages.values()) {
+    if (m.rider_id !== id || m.t > T || T - m.t > SAY_MS) continue;
+    if (!best || m.t > best.t) best = m;
+  }
+  return best ? best.text : null;
+}
+
 export function drawRiders() {
   if (!map) return;
   const seen = new Set<string>();
+  const live = isLive() && state.date === state.today;
+  const T = viewT();
   for (const [id, r] of state.riders) {
-    const pos = riderPosition(id);
-    if (!pos) continue;
+    const now = riderNow(id);
+    if (!now.pos) continue;
     seen.add(id);
     let e = entries.get(id);
     if (!e) {
       const { outer, el } = build(r);
-      const marker = new maplibregl.Marker({ element: outer, anchor: 'center' }).setLngLat([pos.lon, pos.lat]).addTo(map);
+      const marker = new maplibregl.Marker({ element: outer, anchor: 'center' }).setLngLat([now.pos.lon, now.pos.lat]).addTo(map);
       e = { marker, el, key: '' };
       entries.set(id, e);
     }
-    e.marker.setLngLat([pos.lon, pos.lat]);
-    const ls = state.lastSeen.get(id);
-    const look = lookOf(ls);
-    const low = ls?.batt != null && ls.batt <= 20;
-    const sub = look === 'stale' ? fmt.ago(ls!.t) : ls?.batt != null ? `${ls.batt}%` : '';
+    e.marker.setLngLat([now.pos.lon, now.pos.lat]);
+    const look = now.look;
+    const ls = now.ls;
+    const low = live && ls?.batt != null && ls.batt <= 20;
+    let sub = '';
+    if (live) sub = look === 'stale' && ls ? fmt.ago(ls.t) : ls?.batt != null ? `${ls.batt}%` : '';
+    else if (look === 'stale' && now.t) sub = `at ${fmt.clock(now.t)}`;
+    const say = recentLine(id, T);
     const selected = state.selected === id;
     const dim = !!state.selected && !selected;
-    const key = [r.name, r.color, r.avatar_url, look, sub, low, selected, dim].join('|');
+    const key = [r.name, r.color, r.avatar_url, look, sub, low, selected, dim, say].join('|');
     if (key === e.key) continue;
     e.key = key;
     const el = e.el;
-    el.className = `rdot is-${look}${selected ? ' is-selected' : ''}${dim ? ' is-dim' : ''}${low ? ' is-low' : ''}`;
+    el.className = `rdot is-${look}${selected ? ' is-selected' : ''}${dim ? ' is-dim' : ''}${low ? ' is-low' : ''}${say ? ' has-say' : ''}`;
     el.style.setProperty('--c', r.color);
-    e.marker.getElement().style.zIndex = selected ? '20' : look === 'riding' ? '10' : look === 'stale' ? '1' : '5';
+    e.marker.getElement().style.zIndex = selected ? '20' : say ? '15' : look === 'riding' ? '10' : look === 'stale' ? '1' : '5';
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', `${r.name}`);
     const av = el.querySelector('.rdot-av') as HTMLDivElement;
@@ -82,6 +95,7 @@ export function drawRiders() {
     const i = el.querySelector('.rdot-label i') as HTMLElement;
     i.textContent = sub;
     i.style.display = sub ? '' : 'none';
+    (el.querySelector('.rdot-say') as HTMLElement).textContent = say ?? '';
   }
   for (const [id, e] of entries) {
     if (!seen.has(id) || !state.riders.has(id)) { e.marker.remove(); entries.delete(id); }

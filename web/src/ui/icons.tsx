@@ -34,3 +34,12 @@ export const IconBattery = (p: { pct: number; size?: number }) => {
     </svg>
   );
 };
+export const IconChat = (p: { size?: number }) => <S {...p} d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5Z" />;
+export const IconDownload = (p: { size?: number }) => <S {...p} d="M12 4v11M7 10.5l5 5 5-5M5 20h14" />;
+export const IconChevron = (p: { size?: number; dir?: 'down' | 'left' | 'right' | 'up' }) => (
+  <S size={p.size} d={{ down: 'M6 9l6 6 6-6', up: 'M6 15l6-6 6 6', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6' }[p.dir ?? 'down']} />
+);
+export const IconSend = (p: { size?: number }) => <S {...p} d="M5 12h13M13 6l6 6-6 6" />;
+export const IconPin = (p: { size?: number }) => <S {...p} d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z M12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z" />;
+export const IconBell = (p: { size?: number }) => <S {...p} d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15Z M10 20.5a2 2 0 0 0 4 0" />;
+export const IconLift = (p: { size?: number }) => <S {...p} d="M3 5l18 4M12 7v5M8 12h8v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2Z" />;
