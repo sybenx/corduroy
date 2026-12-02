@@ -233,7 +233,8 @@ export const P = {
   /**
    * A silence the rider comes out of at least HOLE_LIFT_MIN_CLIMB higher,
    * at HOLE_LIFT_MIN_VZ or more on average (faster than anyone walks up),
-   * was a lift ride. It is named after a lift whose bottom station is
+   * and at least HOLE_MOVE_MIN_DISP (and as far as up) across, was a lift
+   * ride. It is named after a lift whose bottom station is
    * within HOLE_LIFT_END_R (plus accuracy) of where the silence began, that
    * the rider came out at least HOLE_LIFT_TOP_SHARE of the way up and
    * within HOLE_LIFT_SIDE of, in no less time than the lift takes and no

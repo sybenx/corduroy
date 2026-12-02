@@ -921,8 +921,11 @@ function silentRides(ctx: Ctx, rides: Ride[]): Ride[] {
     const climb = zNear(g, kn, 6) - zNear(g, kp, 6);
     const dtS = (g.tc[kn] - g.tc[kp]) / 1000;
     if (!(climb >= byQ(P.HOLE_LIFT_MIN_CLIMB, q)) || climb / dtS < P.HOLE_LIFT_MIN_VZ) continue;
-    const best = silentLine(ctx, kp, kn, dtS);
+    // A lift carries the rider across at least as far as up: a phone left
+    // indoors can come back with its GPS altitude 100 m off, having gone nowhere.
     const chord = Math.hypot(g.x[kn] - g.x[kp], g.y[kn] - g.y[kp]);
+    if (chord < Math.max(P.HOLE_MOVE_MIN_DISP, climb)) continue;
+    const best = silentLine(ctx, kp, kn, dtS);
     const ref = best ? { line: best.line.line, cx: 0, cy: 0, ux: 0, uy: 0 } : { line: null, cx: (g.x[kp] + g.x[kn]) / 2, cy: (g.y[kp] + g.y[kn]) / 2, ux: (g.x[kn] - g.x[kp]) / Math.max(chord, 1e-9), uy: (g.y[kn] - g.y[kp]) / Math.max(chord, 1e-9) };
     const m: RideMetrics = {
       durS: dtS,

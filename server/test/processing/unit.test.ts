@@ -519,6 +519,19 @@ describe('silences', () => {
     expect(r.segments.filter((s) => s.type === 'lift')).toHaveLength(2);
     expect(r.stats.run_count).toBe(3);
   });
+
+  it('makes no ride of a silence a phone indoors came out of with its altitude off', () => {
+    // Sitting in a lodge, one fix a minute with GPS altitude only; after a
+    // 7 min silence the altitude reads 120 m high for a while, having gone nowhere.
+    const pts: ProcPoint[] = [];
+    for (let i = 0; i < 40; i++) {
+      if (i >= 15 && i < 21) continue;
+      const [lat, lon] = toLatLon(3 * Math.sin(i), 3 * Math.cos(i));
+      pts.push({ t: T0 + i * 60_000, lat, lon, src: 'owntracks', acc: 30, alt: 2600 + (i >= 21 && i < 30 ? 120 : 0) });
+    }
+    const r = processRiderDay(pts, [], null);
+    expect(r.segments.map((s) => s.type)).toEqual(['idle']);
+  });
 });
 
 describe('data arriving in stages', () => {
