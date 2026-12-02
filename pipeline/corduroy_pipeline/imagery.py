@@ -51,25 +51,38 @@ def naip_items(bbox: list[float], cache: Path) -> list[dict]:
 
 
 def pick_year(items: list[dict], area: ogr.Geometry) -> tuple[list[dict], dict]:
-    """Newest year whose photos cover the area; else every year, newest on top."""
+    """The newest year's photos; where they leave a gap, photos from the
+    next older year that cover it, and so on. Older photos go first in the
+    list so newer ones are drawn on top."""
     by_year = defaultdict(list)
     for it in items:
         by_year[int(it["properties"].get("naip:year") or it["properties"]["datetime"][:4])].append(it)
-    total = area.GetArea()
-    cover = {}
+    total = area.GetArea() or 1.0
+    remaining = area.Clone()
+    chosen, used, cover = [], [], {}
     for year in sorted(by_year, reverse=True):
+        geoms = {it["id"]: geo.from_geojson(it["geometry"]) for it in by_year[year]}
         u = None
-        for it in by_year[year]:
-            g = geo.from_geojson(it["geometry"])
+        for g in geoms.values():
             u = g if u is None else u.Union(g)
-        frac = u.Intersection(area).GetArea() / total if total else 0
-        cover[year] = round(frac, 4)
-        if frac >= 0.999:
-            chosen = sorted(by_year[year], key=lambda i: i["properties"]["datetime"])
-            return chosen, {"years": [year], "coverage_by_year": cover}
-    chosen = sorted(items, key=lambda i: i["properties"]["datetime"])
-    return chosen, {"years": sorted(by_year), "coverage_by_year": cover,
-                    "note": "no single year covers the area; years are mixed, newest on top"}
+        cover[year] = round(u.Intersection(area).GetArea() / total, 4)
+        if remaining.IsEmpty() or remaining.GetArea() / total < 0.001:
+            continue
+        picks = [it for it in by_year[year] if geoms[it["id"]].Intersects(remaining)]
+        if not picks:
+            continue
+        chosen += picks
+        used.append(year)
+        for it in picks:
+            remaining = remaining.Difference(geoms[it["id"]])
+    chosen.sort(key=lambda i: i["properties"]["datetime"])
+    info = {"years": sorted(used), "coverage_by_year": cover}
+    if len(used) > 1:
+        info["note"] = f"{used[0]} does not cover the whole area; older photos fill only the gap"
+    gap = 0.0 if remaining.IsEmpty() else remaining.GetArea() / total
+    if gap >= 0.001:
+        info["uncovered_fraction"] = round(gap, 4)
+    return chosen, info
 
 
 def mosaic(cache: Path, extent: list[float], zmax: int, items: list[dict]) -> Path:
