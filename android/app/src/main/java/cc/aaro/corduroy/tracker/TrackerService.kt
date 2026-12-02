@@ -135,6 +135,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         netLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "corduroy:net")
 
         battery = readBattery(registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
+        locationWasOn = Health.locationOn(this)
         registerReceiver(providersReceiver, IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION))
         if (cc.aaro.corduroy.BuildConfig.DEBUG) {
             ContextCompat.registerReceiver(
@@ -147,7 +148,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         DebugLog.log(
             "Service created. Motion: ${motion.kind}. Barometer: ${if (baro.present) "yes" else "no"}. " +
                 "Battery ${battery?.percent}%${if (battery?.charging == true) " charging" else ""}. " +
-                "Battery optimization ${if (Health.batteryExempt(this)) "off" else "ON"}",
+                "Background exemption: ${if (Health.batteryExempt(this)) "yes" else "NO"}",
         )
         main.post(ticker)
     }
@@ -233,6 +234,9 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         if (ready) return
         ready = true
         machine.restore(prefs.config(), prefs.session())
+        if (machine.session.state.active && !Health.locationOn(this)) {
+            Notifications.problem(this, "Location is off", "Corduroy can't record your runs. Tap to turn it back on.")
+        }
         publish()
     }
 
@@ -259,20 +263,32 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                     return@post
                 }
                 DebugLog.log("START: finding the phone's position")
-                location.current(30_000) { loc ->
-                    main.post {
-                        val fix = loc?.let(::toFix)
-                        if (fix != null) DebugLog.log("START fix: acc ${fix.acc?.toInt()} m")
-                        when (val r = machine.start(cfg, fix)) {
-                            is StartResult.Refused -> refused(r.why)
-                            StartResult.Started -> {
-                                starting = false
-                                StatusHub.starting.value = false
-                                Notifications.clearProblem(this@TrackerService)
-                                NotificationManagerCompat.from(this@TrackerService).cancel(Notifications.ID_STOPPED)
-                                publish()
-                            }
-                        }
+                locateAndStart(cfg, fresh = false)
+            }
+        }
+    }
+
+    /**
+     * A recent cached position makes START instant. If that one says "outside",
+     * look again with a fresh fix before saying no: the rider may have just arrived.
+     */
+    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean) {
+        location.current(30_000, if (fresh) 0 else 20_000) { loc ->
+            main.post {
+                val fix = loc?.let(::toFix)
+                if (fix != null) DebugLog.log("START ${if (fresh) "fresh" else "recent"} fix: acc ${fix.acc?.toInt()} m")
+                if (!fresh && fix != null && cfg != null && machine.pastEdgeM(cfg, fix) > 0) {
+                    locateAndStart(cfg, fresh = true)
+                    return@post
+                }
+                when (val r = machine.start(cfg, fix)) {
+                    is StartResult.Refused -> refused(r.why)
+                    StartResult.Started -> {
+                        starting = false
+                        StatusHub.starting.value = false
+                        Notifications.clearProblem(this@TrackerService)
+                        NotificationManagerCompat.from(this@TrackerService).cancel(Notifications.ID_STOPPED)
+                        publish()
                     }
                 }
             }
@@ -364,9 +380,13 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
     override fun read(): Battery? = battery
 
+    private var locationWasOn: Boolean? = null
+
     private val providersReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val on = Health.locationOn(c)
+            if (on == locationWasOn) return // one change sends a broadcast per provider
+            locationWasOn = on
             DebugLog.log("Location setting changed: ${if (on) "on" else "OFF"}")
             if (!on && ready && machine.session.state.active) {
                 Notifications.problem(c, "Location is off", "Corduroy can't record your runs. Tap to turn it back on.")
@@ -416,6 +436,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 cfg
             } else {
                 DebugLog.log("Settings fetch failed: HTTP ${r.code} ${r.errorCode() ?: ""}")
+                if (r.code == 401) prefs.needsJoin = true
                 null
             }
         } catch (e: Exception) {
@@ -474,6 +495,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                     if (ping.state != TrackerState.RIDING) DebugLog.log("Live update sent (${ping.state.wire})")
                 } else {
                     DebugLog.log("Live update refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
+                    if (r.code == 401) prefs.needsJoin = true
                 }
             } catch (e: Exception) {
                 DebugLog.log("Live update failed: ${Api.problem(e)}")
@@ -523,7 +545,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         if (!ready) return "Corduroy" to "Getting ready"
         val s = machine.session
         return when (s.state) {
-            TrackerState.RIDING -> "Recording" to (if (s.lowPower) "Battery saver: fewer points. " else "") + s.reason
+            TrackerState.RIDING -> "Recording" to (if (s.lowPower) "Battery saver on. " else "") + s.reason
             TrackerState.PAUSED -> "Paused" to s.reason
             else -> "Corduroy" to s.reason
         }

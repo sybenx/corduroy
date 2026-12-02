@@ -108,6 +108,7 @@ class PointsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             return true
         }
         prefs.lastUploadProblem = "Server answered ${r.code}"
+        if (r.code == 401) prefs.needsJoin = true
         DebugLog.log("Upload of ${rows.size} points refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
         return false
     }
@@ -126,6 +127,7 @@ class EventsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 val r = Api(prefs.server, token).events(rows.map { JSONObject(it.json) })
                 if (r.code != 200) {
                     DebugLog.log("Events refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
+                    if (r.code == 401) prefs.needsJoin = true
                     return Result.retry()
                 }
                 dao.deleteEvents(rows.map { it.id })

@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                     ConfigHub.version.value++
                 } else if (r.code == 401) {
                     DebugLog.log("Server no longer knows this phone (401)")
+                    prefs.needsJoin = true
                 }
             } catch (e: Exception) {
                 DebugLog.log("Config refresh failed: ${Api.problem(e)}")

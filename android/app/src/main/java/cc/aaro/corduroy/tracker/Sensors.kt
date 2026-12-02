@@ -66,11 +66,11 @@ class LocationEngine(context: Context, private val onFix: (Location) -> Unit) {
 
     /** One fresh fix for START, or null after [timeoutMs]. */
     @SuppressLint("MissingPermission")
-    fun current(timeoutMs: Long, done: (Location?) -> Unit) {
+    fun current(timeoutMs: Long, maxAgeMs: Long, done: (Location?) -> Unit) {
         val req = CurrentLocationRequest.Builder()
             .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
             .setDurationMillis(timeoutMs)
-            .setMaxUpdateAgeMillis(20_000)
+            .setMaxUpdateAgeMillis(maxAgeMs)
             .build()
         try {
             client.getCurrentLocation(req, null).addOnCompleteListener { t ->

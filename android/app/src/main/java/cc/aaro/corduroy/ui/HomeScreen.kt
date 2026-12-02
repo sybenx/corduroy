@@ -100,6 +100,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     var confirmStop by remember { mutableStateOf(false) }
     var startAfterSetup by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
+    var needsJoin by remember { mutableStateOf(prefs.needsJoin) }
     val s = session ?: prefs.session()
     val config = remember(configVersion, s) { prefs.config() }
 
@@ -114,6 +115,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
             lastLive = prefs.lastLiveOkAt
             battery = StatusHub.battery.value ?: batteryPercent(context)
             check = checks(context)
+            needsJoin = prefs.needsJoin
             delay(3000)
         }
     }
@@ -217,11 +219,23 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                         Text("Since ${timeText(s.since)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     }
                     if (s.state == TrackerState.RIDING && s.lowPower) {
-                        Text("Battery saver: fewer points to make it last.", fontSize = 13.sp)
+                        Text("Battery saver on: records a bit less often so the phone lasts.", fontSize = 13.sp)
                     }
                 }
             }
 
+            if (needsJoin) {
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Join again to keep sharing", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "The server doesn't recognize this phone anymore. Join again and tap your name. Everything recorded so far is kept.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = onLeave, modifier = Modifier.fillMaxWidth()) { Text("Join again") }
+                    }
+                }
+            }
             message?.let {
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
                     Text(it, Modifier.fillMaxWidth().padding(14.dp), fontWeight = FontWeight.Medium)
@@ -275,7 +289,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                 InfoRow("Map updated", timeText(lastLive))
                 InfoRow(
                     "Track uploaded",
-                    timeText(lastUpload) + if (pending > 0) " ($pending points waiting)" else "",
+                    timeText(lastUpload) + if (pending > 0) ", more on the way" else "",
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -306,6 +320,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                 Text("Version ${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " (test build)" else ""}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!s.state.active) {
                     TextButton(onClick = {
+                        Thread { runCatching { TrackDb.get(context).clearAllTables() } }.start()
                         prefs.forget()
                         StatusHub.session.value = null
                         onLeave()

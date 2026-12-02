@@ -147,6 +147,12 @@ class TrackerMachine(
         return StartResult.Started
     }
 
+    /** Meters past boundary plus buffer (0 or less means inside). */
+    fun pastEdgeM(cfg: TrackerConfig, fix: Fix): Double {
+        val area = cfg.area ?: return 0.0
+        return area.distanceOutsideM(fix.lat, fix.lon) - (cfg.trip?.bufferM ?: 0.0)
+    }
+
     private fun refuse(why: String): StartResult {
         ports.log("START refused: $why")
         return StartResult.Refused(why)

@@ -39,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +123,7 @@ fun JoinScreen(onJoined: () -> Unit) {
             busy = false
             if (result is cc.aaro.corduroy.data.Joined) {
                 prefs.token = result.token
+                prefs.needsJoin = false
                 prefs.riderId = result.rider.id
                 prefs.riderName = result.rider.name
                 prefs.riderColor = result.rider.color
@@ -201,6 +204,7 @@ fun JoinScreen(onJoined: () -> Unit) {
                         val picked = color == p.color
                         Box(
                             Modifier
+                                .semantics { contentDescription = if (taken) "Color taken" else "Color ${p.color}" }
                                 .size(44.dp)
                                 .alpha(if (taken) 0.25f else 1f)
                                 .border(if (picked) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)

@@ -51,6 +51,11 @@ class Prefs(context: Context) {
 
     val joined: Boolean get() = token != null
 
+    /** The server answered 401: this phone has to join again (its unsent track is kept). */
+    var needsJoin: Boolean
+        get() = p.getBoolean("needsJoin", false)
+        set(v) = p.edit().putBoolean("needsJoin", v).apply()
+
     // ---------------------------------------------------------------- config cache
 
     var configJson: String?
