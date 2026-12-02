@@ -85,6 +85,33 @@ def round_coords(obj, nd=6):
     return obj
 
 
+def compare_with_previous(prev_info_path: Path, info: dict) -> list[str]:
+    """Sharp drops against the package this build would replace."""
+    try:
+        old = json.loads(prev_info_path.read_text())
+    except (OSError, ValueError):
+        return []
+    drops = []
+
+    def get(d, *keys):
+        for k in keys:
+            if not isinstance(d, dict) or k not in d:
+                return None
+            d = d[k]
+        return d
+
+    for label, keys in (("runs", ("steps", "osm", "runs")), ("lifts", ("steps", "osm", "lifts")),
+                        ("boundary area km2", ("steps", "boundary", "area_km2"))):
+        a, b = get(old, *keys), get(info, *keys)
+        if a and b is not None and b < 0.8 * a:
+            drops.append(f"{label} fell from {a} to {b}")
+    a = get(old, "steps", "terrain", "lidar_boundary_coverage")
+    b = get(info, "steps", "terrain", "lidar_boundary_coverage")
+    if a and b is not None and b < a - 0.1:
+        drops.append(f"1 m lidar coverage fell from {a:.0%} to {b:.0%}")
+    return drops
+
+
 def build(args) -> None:
     t0 = time.time()
     cfg, _ = load_config(args)
@@ -213,6 +240,15 @@ def build(args) -> None:
 
     final = out_root / slug
     prev = out_root / f"{slug}.prev"
+    drops = compare_with_previous(final / "build-info.json", info)
+    if drops:
+        for d in drops:
+            log(f"WARNING: {d}")
+        if not args.force:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise SystemExit(f"kept the previous package in {final}: this build lost data "
+                             "(often a data source answering badly). Rerun with --force to replace it.")
+        log("--force: replacing the previous package anyway")
     if final.exists():
         shutil.rmtree(prev, ignore_errors=True)
         final.rename(prev)
@@ -241,6 +277,8 @@ def main(argv=None) -> None:
     b.add_argument("--terrain", action=argparse.BooleanOptionalAction, default=None)
     b.add_argument("--imagery", action=argparse.BooleanOptionalAction, default=None)
     b.add_argument("--boundary-only", action="store_true", help="only boundary.geojson, empty runs and lifts")
+    b.add_argument("--force", action="store_true",
+                   help="replace the previous package even if runs, lifts, area or lidar coverage fell sharply")
     b.add_argument("--refresh-osm", action="store_true", help="download the Geofabrik extract even if cached")
     b.add_argument("--cache", default=str(DEFAULT_CACHE))
     b.add_argument("--out", default=str(DEFAULT_OUT))
