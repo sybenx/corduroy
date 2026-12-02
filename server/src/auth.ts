@@ -7,7 +7,12 @@ import { dirname } from 'node:path';
 
 /** Server secret, made once and kept in the data volume. */
 export function loadSecret(path: string): Buffer {
-  if (existsSync(path)) return Buffer.from(readFileSync(path, 'utf8').trim(), 'hex');
+  if (existsSync(path)) {
+    const text = readFileSync(path, 'utf8').trim();
+    // Never run on a damaged key: every token and signed link depends on it.
+    if (!/^[0-9a-f]{64}$/i.test(text)) throw new Error(`${path} is not a 32-byte hex key; restore it from a backup, or delete it to start over (every device must join again)`);
+    return Buffer.from(text, 'hex');
+  }
   mkdirSync(dirname(path), { recursive: true });
   const s = randomBytes(32);
   writeFileSync(path, s.toString('hex') + '\n', { mode: 0o600 });
