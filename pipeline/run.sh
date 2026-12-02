@@ -16,10 +16,10 @@ cache="${CORDUROY_CACHE:-$HOME/corduroy-data/pipeline-cache}"
 out="${CORDUROY_OUT:-$HOME/corduroy-data/packages}"
 mkdir -p "$cache" "$out"
 
-if [[ "${1:-}" == "--rebuild-image" ]] || ! docker image inspect "$image" >/dev/null 2>&1; then
-  [[ "${1:-}" == "--rebuild-image" ]] && shift
-  docker build -t "$image" "$here"
-fi
+# Build every time so code changes always reach the image; with nothing
+# changed, the cached layers make this take about a second.
+[[ "${1:-}" == "--rebuild-image" ]] && shift  # old flag, no longer needed
+docker build -q -t "$image" "$here" >/dev/null
 
 abspath() { (cd "$(dirname "$1")" && echo "$(pwd)/$(basename "$1")"); }
 

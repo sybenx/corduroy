@@ -53,9 +53,9 @@ overzooms past the last level.
 
 ## Running it
 
-**Docker (normal way).** `run.sh` builds the image `corduroy-pipeline:dev` the
-first time (`--rebuild-image` forces it after code changes), then runs it with
-the cache and output folders mounted. Any file you name on the command line,
+**Docker (normal way).** `run.sh` builds the image `corduroy-pipeline:dev` on
+every run (about a second when nothing changed, so code edits always count),
+then runs it with the cache and output folders mounted. Any file you name on the command line,
 and a config's boundary file, is mounted read-only at its own path, so files
 anywhere on disk work. On a Mac without Docker Desktop, `colima start` gives a
 headless Docker; `colima stop` when done.
