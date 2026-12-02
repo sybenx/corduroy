@@ -9,6 +9,12 @@ Spec: https://claude.ai/artifact/Aj7jiHqYgzbStArxygj3xy ("Family ski tracker: bu
 - Keep the conventions in its `info.description`: UTC ms times, local dates in the resort's zone, SI units, client-generated UUIDs for batches, events, messages and media, trips assigned by the server.
 - Timings and thresholds come from `GET /api/tracker/config` (`Tunables`). Never compile them into the apps: the iPhone build expires after 7 days and can only be reinstalled over a cable.
 
+## Hosting
+
+- The server runs on one of Aaron's Umbrel boxes as a Docker stack, behind a reverse proxy, most likely a Cloudflare tunnel.
+- Design for that proxy: every request under 100 MB (media goes up in 8 MiB chunks), and the live stream sends a keepalive every 20 s so it outlives the proxy's idle timeout.
+- Adding the tunnel route or DNS name is his call: ask him for that specific yes before touching Cloudflare.
+
 ## Rules from the spec
 
 - Nothing is hardcoded to Vail. A resort is a name and a boundary.
