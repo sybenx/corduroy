@@ -51,6 +51,21 @@ class Prefs(context: Context) {
 
     val joined: Boolean get() = token != null
 
+    /** Last fault told to the map while the tracker could not run; cleared when it runs again. */
+    var reportedFault: String?
+        get() = p.getString("reportedFault", null)
+        set(v) = p.edit().putString("reportedFault", v).apply()
+
+    /** The FCM token the server already has. */
+    var pushToken: String?
+        get() = p.getString("pushToken", null)
+        set(v) = p.edit().putString("pushToken", v).apply()
+
+    /** Heartbeat of a running tracker, for the watchdog. */
+    var lastAliveAt: Long
+        get() = p.getLong("lastAliveAt", 0)
+        set(v) = p.edit().putLong("lastAliveAt", v).apply()
+
     /** The server answered 401: this phone has to join again (its unsent track is kept). */
     var needsJoin: Boolean
         get() = p.getBoolean("needsJoin", false)
