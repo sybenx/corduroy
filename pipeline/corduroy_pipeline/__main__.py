@@ -187,6 +187,8 @@ def build(args) -> None:
         p = stage / name
         if p.exists():
             files[key] = {"url": name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+            # Tile archives also say how to draw them (contract 0.2.2).
+            files[key].update(info["steps"].get(key, {}).get("manifest", {}))
     # Build time plus a digest of the files: new on every rebuild, and two
     # packages with the same suffix have the same contents.
     version = f"{stamp}-{short_hash(sorted(f['sha256'] for f in files.values()))[:8]}"

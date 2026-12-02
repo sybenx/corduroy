@@ -210,6 +210,7 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     }
     log(f"imagery: tiling z{zmin}-z{zmax} (512 px, ~{ground_res(zmax, TILE_PX, lat):.2f} m/px at max zoom)")
     per_zoom = build_pmtiles(out, work, meta, range(zmin, zmax + 1), bbox_to_merc(extent), render)
+    info["manifest"] = {"tile_size": TILE_PX, "minzoom": zmin, "maxzoom": zmax}
     info.update({"min_zoom": zmin, "max_zoom": zmax, "tile_px": TILE_PX, "webp_quality": quality,
                  "ground_res_m_at_max_zoom": round(ground_res(zmax, TILE_PX, lat), 2),
                  "per_zoom": per_zoom})
