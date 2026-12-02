@@ -30,10 +30,16 @@ You need a Mac with Xcode, the iPhone, a cable, and your Apple ID. No paid devel
      tap your Apple ID under Developer App, then **Trust**, and press Run again.
 8. Corduroy opens on the iPhone. Unplug it whenever you like.
 
-**Every week:** a free build stops opening after 7 days. Before the trip, and any time it stops
-opening, plug the phone in and press Run again. The app keeps everything (who you are, any points
-not uploaded yet); nothing to set up again. Plan the install for the day you leave so it lasts the
-whole trip.
+**Every week:** a free build stops opening after 7 days. The main screen says when ("This install
+works until Sat, Dec 5, 3:12 PM"), turns that into a warning two days before, and a notification
+comes a day before. Plug the phone in and press Run again; the app keeps everything (who you are,
+any points not uploaded yet), nothing to set up again. Plan the install for the day you leave so it
+lasts the whole trip.
+
+Check the date on the main screen after Run. If it did not move, Xcode reused last week's profile:
+quit Xcode, delete the files in `~/Library/Developer/Xcode/UserData/Provisioning Profiles` (older
+Xcode: `~/Library/MobileDevice/Provisioning Profiles`), open Xcode and press Run again. Xcode makes
+a fresh 7-day profile.
 
 Notes:
 - Xcode saves your team into `Corduroy.xcodeproj/project.pbxproj`. That change is only for your
@@ -66,6 +72,7 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 - **Upload over cell data**: off by default, so the full track uploads on Wi-Fi. The live spot on
   the map always uses cell data.
 - **MAPS** opens the group map in the browser (add it to the Home Screen from there).
+- When this install stops working, and a warning two days before.
 - The gear button: who you are, the server, **Send the tracking log**, and the recent log.
 
 ## How tracking works
@@ -78,19 +85,26 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 | Stopped | off | START only |
 
 Tracking stops for exactly four reasons: clearly outside the resort plus buffer for
-`outside_stop_s` (only fixes better than `outside_min_accuracy_m` count; one bad fix does nothing),
+`outside_stop_s` (only fixes better than `outside_min_accuracy_m` count; one bad fix does nothing;
+the timer runs on its own, so it stops on time even when no more fixes come, also while Paused),
 the day is over (lifts close plus `day_over_after_min`, in the resort's timezone), STOP, or battery
-under `battery_stop_pct`. Every stop except STOP shows a notification. Stillness never stops
+at or below `battery_stop_pct`. Every stop except STOP shows a notification. Stillness never stops
 tracking. Nothing from outside the resort plus buffer is stored or sent.
 
-- **Live ping** every `live_interval_s` while Riding and on every state change.
+- **Live ping** every `live_interval_s` while Riding, on every state change, and after every GPS
+  check while Paused, so a long lunch shows as a break on the map, not as a lost phone.
+- **Can't record** (Location off, Precise Location off, iOS holding back background location, the
+  app swiped away): the map is told at once with the contract's `fault`, on every ping while it
+  lasts, and the next ping without it clears it.
 - **Every fix** goes into a local database with barometric pressure, and goes up in gzip NDJSON
   batches (at most `batch_max_points`) on Wi-Fi, or on cell when allowed. Points are deleted only
   after the server answers 200.
-- **Battery** under `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the GPS off
-  in between, and `low_power` on pings. While charging, neither battery rule applies.
+- **Battery** at or below `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the
+  GPS off in between, and `low_power` on pings. While charging, neither battery rule applies.
 - START refuses with a reason: no trip, trip not started, lifts closed for today, battery too low,
-  can't find you, or "You're 12 miles from Test Peak".
+  can't find you, "You're 12 miles from Test Peak", or the trip's setup can't be read.
+- A batch the server can't read at all (422) is set aside with its points kept, so the batches
+  after it still go up; it gets another try on the next launch.
 
 The rules live in `Corduroy/Core/TrackerMachine.swift`, a plain Swift type with no iOS parts, fed
 fixes, motion, battery and ticks with an explicit clock. `CorduroyTests` checks every transition.
@@ -128,10 +142,11 @@ What the rider is told in each odd case:
 
 | Case | What happens |
 | --- | --- |
-| Swiped away in the app switcher | Tracking stops. A notification right away: "Corduroy was closed. Tracking stopped. Open Corduroy to keep recording your day." Opening the app picks up without START. iOS documents relaunching a swiped-away app for location events, but iOS 26 is reported not to, so the app doesn't promise it. |
+| Swiped away in the app switcher | Tracking stops. A notification right away: "Corduroy was closed. Tracking stopped. Open Corduroy to keep recording your day." The map is told within 2 s (`app_closed`). Opening the app picks up without START. iOS documents relaunching a swiped-away app for location events, but iOS 26 is reported not to, so the app doesn't promise it. |
+| iOS suspends the app anyway | The log says `asleep for N min (iOS suspended the app)` when it wakes. Past 10 minutes the safety-net notification has gone off, so it is replaced with "Tracking again". |
 | Location changed to While Using | Tracking keeps going while the app is alive; notification and on-screen note to set Always. |
 | Location turned off | Notification: tracking can't record. Paused until it is back. |
-| Precise Location turned off | Notification and note: runs won't show up. START asks for precise location for the session. |
+| Precise Location turned off | Notification and note: runs won't show up. START asks for precise location for the session. A relaunch by iOS with it off posts the notification too. |
 | Low Power Mode | Tracking runs as normal, but iOS can't relaunch the app; the screen says so. |
 | Background App Refresh off | Same: the screen asks to turn it on. |
 | Airplane mode, no signal | GPS keeps working; fixes are saved and go up later; live pings resume with signal. |
@@ -180,7 +195,11 @@ changes, pings, uploads, permission changes, relaunches). Useful lines:
 - `gps keepAlive -> high` (a GPS check starts), `GPS check: ±5 m fix, no movement; next in 40 s`
 - `restart-on-move on` (relaunch backstop armed), `left the pause spot region`
 - `launch by iOS for a location event` and `picking up the paused session after launch`
-- `app closed while tracking (swiped away, or ended by iOS)`
+- `app closed while tracking (swiped away, or ended by iOS)`, then `closing: sent ping and events`
+- `asleep for 12 min (iOS suspended the app)`: iOS stopped the app's clock for that long
+- `can't record: approximate_location`, then `can record again`
+- `batch 1a2b3c4d set aside: the server could not read it (422)`
+- `install works until 2026-12-05T22:12:00Z` (also in the header of the shared log)
 
 ## Building and testing
 
@@ -201,8 +220,9 @@ tunables and a made-up resort in the North Pacific), installs a Debug build, gra
 tracking, sends the app to the background, and plays `Tools/routes/test-peak-day.gpx`: ride, stand
 still, ride again, leave the resort. Midway it kills the app and opens it again. It then checks the
 state events (riding, paused, riding, stopped for boundary), that riding resumed within 30 s of
-moving again, the pings, the uploaded batches and that nothing from outside the resort reached the
-server, and cleans up after itself.
+moving again, the pings (riding pings with a fix, paused pings at most one check apart, no `fault`),
+the uploaded batches and that nothing from outside the resort reached the server, and cleans up
+after itself.
 
 ```bash
 python3 Tools/sim_route_test.py \
@@ -214,8 +234,9 @@ The same GPX works in Xcode (Debug > Simulate Location) against the mock server:
 
 Debug builds accept launch arguments for this test (`-CorduroyTestServer`, `-CorduroyTestJoin
 "code|name|#color"`, `-CorduroyTestSkipSetup YES`, `-CorduroyTestStart YES`, and
-`-CorduroyTestQuiet YES` to skip the questions after START, for screenshots). Release builds, which
-is what Run installs on a phone, leave them out.
+`-CorduroyTestQuiet YES` to skip the questions after START, for screenshots, and
+`-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours). Release builds, which is
+what Run installs on a phone, leave them out.
 
 Layout: `Corduroy/Core` (rules, boundary math, store, codecs; plain Foundation, shared with
 `Package.swift`), `Corduroy/App` (CoreLocation, motion, uploads, notifications), `Corduroy/Views`

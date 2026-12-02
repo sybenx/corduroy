@@ -272,6 +272,20 @@ def resume_delay(events, moved_again_at):
     return min(e["t"] for e in later) / 1000 - moved_again_at
 
 
+def paused_ping_gaps(pings):
+    """Gaps in seconds between consecutive pings inside each paused stretch, and the paused count."""
+    gaps, run, count = [], [], 0
+    for p in sorted(pings, key=lambda p: p["t"]):
+        if p["state"] == "paused":
+            count += 1
+            if run:
+                gaps.append(round((p["t"] - run[-1]) / 1000))
+            run.append(p["t"])
+        else:
+            run = []
+    return gaps, count
+
+
 def report(mock_log, app_log, restart, moved_again_at=None):
     entries = read_jsonl(mock_log)
     pings = [e["ping"] for e in entries if e.get("path") == "/api/live"]
@@ -282,7 +296,7 @@ def report(mock_log, app_log, restart, moved_again_at=None):
 
     seen, states = set(), []
     for ev in sorted(events, key=lambda e: e["t"]):
-        if ev["id"] in seen:
+        if ev["id"] in seen or ev.get("type") != "state":
             continue
         seen.add(ev["id"])
         states.append(ev["state"] + (f"({ev['reason']})" if "reason" in ev else ""))
@@ -316,11 +330,19 @@ def report(mock_log, app_log, restart, moved_again_at=None):
     # The mock server caps paused checks at 20 s apart, so moving again shows within 30 s.
     delay = resume_delay(events, moved_again_at)
     checks.append(("back to riding within 30 s of moving again", delay is not None and delay <= 30))
+    # A paused ping after every paused check: while paused, pings are at most one check gap plus
+    # one GPS window apart (20 + 10 s on the mock server, plus slack for the simulator).
+    paused_gaps = paused_ping_gaps(pings)
+    checks.append(("paused pings at most 35 s apart", bool(paused_gaps[1]) and all(g <= 35 for g in paused_gaps[0])))
+    checks.append(("no fault while permissions are fine",
+                   all(p.get("fault") in (None, "app_closed") for p in pings) and bool(pings)
+                   and pings[-1].get("fault") is None))
     print("\n==== route test summary ====")
     print(f"state events: {' -> '.join(states)}")
     if delay is not None:
         print(f"moving again -> riding after {delay:.1f} s")
     print(f"live pings: {len(pings)} ({len(riding_pings)} riding), riding ping gaps s: {gaps[:30]}")
+    print(f"paused pings: {paused_gaps[1]}, gaps s: {paused_gaps[0]}")
     print(f"batches: {len(batches)}, points stored: {accepted}")
     if violations:
         print("violations:")

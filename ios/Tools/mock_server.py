@@ -37,15 +37,19 @@ CODE = "TEST"
 PALETTE = ["#e53935", "#1e88e5", "#43a047", "#fdd835", "#8e24aa", "#fb8c00", "#00acc1", "#6d4c41"]
 M_PER_DEG_LAT = 6371008.8 * math.pi / 180
 
+# Contract 0.3.2 Tunables, with the slow timings shortened so a route plays in minutes.
 TUNABLES = {
     "fix_interval_ms": 1000, "pause_after_still_s": 20, "outside_stop_s": 30,
     "outside_min_accuracy_m": 50, "day_over_after_min": 90, "live_interval_s": 10,
-    "stale_after_s": 180, "battery_low_pct": 20, "battery_low_fix_interval_ms": 30000,
-    "battery_stop_pct": 10, "jump_min_airtime_ms": 250, "batch_max_points": 50,
-    "max_chunk_bytes": 8388608,
-    # Proposed in ios/CONTRACT-REQUESTS.md
-    "paused_check_min_s": 5, "paused_check_max_s": 20, "gps_window_s": 10, "watchdog_s": 600,
+    "stale_after_s": 180, "paused_stale_after_s": 900, "battery_low_pct": 20,
+    "battery_low_fix_interval_ms": 30000, "battery_stop_pct": 10, "jump_min_airtime_ms": 250,
+    "batch_max_points": 50, "max_chunk_bytes": 8388608,
+    "move_radius_m": 30, "move_speed_mps": 1.5, "good_fix_accuracy_m": 20, "record_max_accuracy_m": 100,
+    "paused_check_min_s": 5, "paused_check_max_s": 20, "gps_window_s": 10, "start_fix_timeout_s": 20,
+    "watchdog_s": 600,
 }
+FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
+          "restart_blocked", "app_closed")
 
 lock = threading.Lock()
 riders = {}       # rider_id -> rider
@@ -241,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
                 problems.append("stopped ping without reason")
             if not isinstance(ping.get("batt"), int):
                 problems.append("batt missing or not an integer")
+            if "fault" in ping and ping["fault"] not in FAULTS:
+                problems.append(f"bad fault {ping['fault']}")
             if "fix" in ping:
                 problems += check_point(ping["fix"], "ping fix")
             entry = {"method": "POST", "path": u.path, "status": 204, "ping": ping}
@@ -260,12 +266,23 @@ class Handler(BaseHTTPRequestHandler):
                 if e.get("id") in events_seen:
                     dup += 1
                     continue
+                if e.get("type") == "jump":
+                    air = e.get("airtime_ms")
+                    if not isinstance(air, int) or air < TUNABLES["jump_min_airtime_ms"] or "state" in e:
+                        rej += 1
+                        problems.append(f"bad jump {e}")
+                        continue
+                    events_seen.add(e["id"])
+                    acc += 1
+                    continue
                 if e.get("type") != "state" or e.get("state") not in ("riding", "paused", "stopped"):
                     rej += 1
                     problems.append(f"bad event {e}")
                     continue
                 if (e.get("state") == "stopped") != ("reason" in e):
                     problems.append(f"reason rule broken: {e}")
+                if "fault" in e and e["fault"] not in FAULTS:
+                    problems.append(f"bad fault {e}")
                 events_seen.add(e["id"])
                 acc += 1
             entry = {"method": "POST", "path": u.path, "status": 200, "events": evs,
