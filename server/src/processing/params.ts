@@ -99,6 +99,16 @@ export const P = {
   STALL_MAX_S: 900,
   /** Cells slower than this ratio of the ride speed (or 0.6 m/s) count as stopped. */
   STALL_SPEED_RATIO: 0.3,
+  /** Consecutive cells that fit neither riding nor stopped (GPS noise) the walk steps over. */
+  WALK_MAX_BLIPS: 2,
+  /** A lift-like cell on an up ride may not descend faster than this (m/s, by altitude quality). */
+  LIFT_VZ_WRONG: { baro: 0.3, gps: 0.8 } as Record<string, number>,
+  /**
+   * Up rides: steadiness allowance grows by this times accuracy over the
+   * distance covered in 30 s (a carpet at 0.8 m/s covers 24 m; 5 m of GPS
+   * error is a fifth of that).
+   */
+  CV_NOISE_K: 1.5,
   /** Feature-matched lift: mean lateral distance and share of cells near the line. */
   MATCH_LIFT_MEAN: 35,
   MATCH_LIFT_NEAR: 50,
@@ -160,6 +170,9 @@ export const P = {
   JOIN_MAX_DROP: { baro: 10, gps: 25 } as Record<string, number>,
   /** Heading change allowed when joining two unmatched pieces. */
   JOIN_MAX_TURN_DEG: 25,
+  /** The second piece may start at most this far (or this share of the line) behind where the first ended. */
+  JOIN_MAX_BACK: 60,
+  JOIN_MAX_BACK_SHARE: 0.3,
 
   // ---------------------------------------------------------------- runs and idle
   /** Moving bursts this short with this little displacement inside a stop are shuffling. */
@@ -167,8 +180,8 @@ export const P = {
   SHUFFLE_MAX_DISP: 30,
   /** Stops this short inside movement are ignored. */
   BLIP_MAX_S: 15,
-  /** A stop next to a lift shorter than this belongs to the run. */
-  IDLE_EDGE_MIN_S: 45,
+  /** A stop next to a lift shorter than this belongs to the run (a longer wait in line is idle). */
+  IDLE_EDGE_MIN_S: 20,
   /** A stop inside a descent shorter than this stays inside the run. */
   IDLE_SPLIT_S: 240,
   /** A run must descend at least this... */
@@ -192,12 +205,17 @@ export const P = {
   HOLE_MOVE_MIN_DISP: 150,
   HOLE_MOVE_MIN_DROP: 30,
   HOLE_MOVE_MAX_S: 900,
-  /** Vehicles: sustained speed a skier cannot hold without descending. */
+  /**
+   * Vehicles: power per kilogram (W/kg) needed over a VEH_WINDOW_S window for
+   * climb, speed change, snow friction (VEH_MU) and drag (VEH_DRAG times v^2,
+   * per meter). Recreational skiers skating or gliding stay near 2; 4 held for
+   * 90 s is a car, a bus or a snowmobile. A vehicle going downhill cannot be
+   * told from a skier this way and stays a run.
+   */
   VEH_WINDOW_S: 90,
-  VEH_FLAT_SPEED: 9,
-  VEH_FLAT_MAX_GRADE: 0.025,
-  VEH_UP_SPEED: 3,
-  VEH_UP_MIN_GRADE: 0.03,
+  VEH_POWER: 4,
+  VEH_MU: 0.04,
+  VEH_DRAG: 0.0024,
   /** Without altitude, only this speed sustained is a vehicle for sure. */
   VEH_NOALT_SPEED: 25,
 

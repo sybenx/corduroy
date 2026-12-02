@@ -17,7 +17,7 @@
 import type { Fix } from './clean.js';
 import type { Features, LiftLine } from './features.js';
 import { median, newProj, quantile, type LineProj, type Polyline } from './geo.js';
-import { HOLE, zigzag, zNear, zQuality, type Grid } from './grid.js';
+import { HOLE, INTERP, zigzag, zNear, zQuality, type Grid } from './grid.js';
 import { byQ, P, QNAME, type AltQ } from './params.js';
 
 export interface Ref {
@@ -153,11 +153,12 @@ function matchLine(g: Grid, F: Features | null, a: number, b: number): { line: L
   }
   const medAcc = Math.min(median(accs), P.LIFT_LAT_ACC_CAP);
   const pj = newProj();
+  const ds: number[] = [];
   let best: { line: LiftLine; sigma: 1 | -1; mean: number } | null = null;
   for (const L of F.lifts) {
     const l = L.line;
     if (l.maxX < minX - 150 || l.minX > maxX + 150 || l.maxY < minY - 150 || l.minY > maxY + 150) continue;
-    let sum = 0;
+    ds.length = 0;
     let near = 0;
     let c = 0;
     let s0 = NaN;
@@ -166,7 +167,7 @@ function matchLine(g: Grid, F: Features | null, a: number, b: number): { line: L
     for (let k = a; k <= b; k++) {
       if (g.kind[k] === HOLE) continue;
       l.project(g.x[k], g.y[k], pj);
-      sum += pj.d;
+      ds.push(pj.d);
       if (pj.d <= P.MATCH_LIFT_NEAR + medAcc) near++;
       cosSum += Math.abs(hx * pj.tx + hy * pj.ty);
       if (Number.isNaN(s0)) s0 = pj.s;
@@ -174,7 +175,8 @@ function matchLine(g: Grid, F: Features | null, a: number, b: number): { line: L
       c++;
     }
     if (!c) continue;
-    const mean = sum / c;
+    // Median, so a stretch pulled off by one bad live ping does not decide it.
+    const mean = median(ds);
     if (mean > P.MATCH_LIFT_MEAN + medAcc / 2) continue;
     if (near / c < P.MATCH_LIFT_NEAR_SHARE) continue;
     if (cosSum / c < P.MATCH_LIFT_COS) continue;
@@ -231,15 +233,19 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
   const liftLike = (k: number): boolean => {
     if (g.kind[k] === HOLE || Number.isNaN(S(k))) return false;
     if (D(k) > latTol(k)) return false;
+    // Never walk an up ride into a descent (or a ride down into a climb).
+    const vz = g.vz[k];
+    if (c.dirHint && Number.isFinite(vz) && c.dirHint * vz < -byQ(P.LIFT_VZ_WRONG, g.zq[k] as AltQ)) return false;
     const v = along(k, 1);
     return v >= P.LIFT_LIKE_LO * vRef && v <= P.LIFT_LIKE_HI * vRef + 1;
   };
   // Stopped or crawling on the line (stall, mid-station, slowing down): crossable, never a boundary.
+  // GPS in a cabin wanders: a crawl can read a little backward.
   const stillOnLine = (k: number): boolean => {
     if (g.kind[k] === HOLE || Number.isNaN(S(k)) || D(k) > latTol(k)) return false;
     if (g.v10[k] <= Math.max(0.6, P.STALL_SPEED_RATIO * vRef)) return true;
     const v = along(k, 1);
-    return v >= -0.6 && v < P.LIFT_LIKE_LO * vRef;
+    return v >= -Math.max(1, 0.25 * vRef) && v < P.LIFT_LIKE_LO * vRef;
   };
 
   // Seed: the lift-like cell nearest the middle of the candidate.
@@ -260,6 +266,7 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
   const walk = (dirStep: 1 | -1): number => {
     let last = seed;
     let stall = 0;
+    let blips = 0;
     let k = seed + dirStep;
     while (k >= lo && k <= hi) {
       if (g.kind[k] === HOLE) {
@@ -280,7 +287,16 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
       if (liftLike(k)) {
         last = k;
         stall = 0;
+        blips = 0;
       } else if (stillOnLine(k) && (stall + 1) * step <= P.STALL_MAX_S) {
+        stall++;
+        blips = 0;
+      } else if (g.kind[k] === INTERP && (stall + 1) * step <= P.STALL_MAX_S) {
+        // Between sparse fixes: unknown, judged by the fixes either side.
+        stall++;
+      } else if (blips < P.WALK_MAX_BLIPS && g.kind[k] !== HOLE) {
+        // A noisy cell or two inside a ride; only lift-like cells ever move the boundary.
+        blips++;
         stall++;
       } else break;
       k += dirStep;
@@ -309,8 +325,11 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
   let moving = 0;
   for (let k = kb; k <= ku; k++) {
     if (g.kind[k] === HOLE || Number.isNaN(S(k))) continue;
-    lat.push(D(k));
-    accs.push(g.acc[k]);
+    // Straightness from real fixes only: interpolation would smear one bad live ping over 90 s.
+    if (g.kind[k] !== INTERP) {
+      lat.push(D(k));
+      accs.push(g.acc[k]);
+    }
     const v10 = along(k, 1);
     if (!(v10 >= P.STALL_SPEED_RATIO * vRef)) continue;
     moving++;
@@ -346,7 +365,7 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
     vMed,
     cv,
     dopCv,
-    latP90: lat.length ? quantile(lat, 0.9) : Infinity,
+    latP90: latP90(lat),
     climb: z1 - z0,
     q,
     progress: S(ku) - S(kb),
@@ -355,6 +374,15 @@ function refine(ctx: Ctx, c: Cand): { kb: number; ku: number; m: RideMetrics; vR
     open: kb <= 1 || ku >= g.n - 2,
   };
   return { kb, ku, m, vRef };
+}
+
+/** 90th percentile of lateral distances; with few fixes, one outlier fix is let go first. */
+function latP90(lat: number[]): number {
+  if (!lat.length) return Infinity;
+  if (lat.length >= 30 || lat.length < 4) return quantile(lat, 0.9);
+  const s = [...lat].sort((a, b) => a - b);
+  s.pop();
+  return quantile(s, 0.9);
 }
 
 /** Decides whether a measured candidate is a ride, and in which direction. */
@@ -371,6 +399,8 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
   }
   const lifts = ctx.F?.lifts.length ?? 0;
   const latAllow = (base: number) => base + 0.5 * Math.min(m.medAcc, P.LIFT_LAT_ACC_CAP);
+  // Steadiness is measured over 30 s; at carpet speed GPS noise alone spreads it.
+  const cvNoise = (P.CV_NOISE_K * Math.min(m.medAcc, P.LIFT_LAT_ACC_CAP)) / (30 * Math.max(0.2, m.vMed));
   const fail = (cond: boolean, why: string) => {
     if (cond) reasons.push(why);
   };
@@ -378,7 +408,7 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
     const R = P.UP_MATCHED;
     const [vlo, vhi] = speedRange(c.line.kind);
     fail(m.vMed < vlo || m.vMed > vhi, `speed ${m.vMed.toFixed(2)} outside ${vlo.toFixed(2)}-${vhi.toFixed(2)} for ${c.line.kind}`);
-    fail(m.cv > R.cv, `unsteady cv ${m.cv.toFixed(2)}`);
+    fail(m.cv > R.cv + cvNoise, `unsteady cv ${m.cv.toFixed(2)}`);
     fail(m.latP90 > latAllow(R.latP90), `off line p90 ${m.latP90.toFixed(0)} m`);
     fail(m.movingS < R.minMoving && !m.open, `moving only ${m.movingS} s`);
     const minProg = Math.min(R.minProgress, R.minProgressShare * c.line.line.length);
@@ -393,7 +423,7 @@ function judge(ctx: Ctx, c: Cand, m: RideMetrics, reasons: string[]): 1 | -1 | 0
     const minClimb = byQ(lifts ? R.minClimbWithLifts : R.minClimb, m.q);
     fail(m.climb < (m.open ? minClimb / 2 : minClimb), `climb ${m.climb.toFixed(0)} m < ${minClimb} (${QNAME[m.q]})`);
     fail(m.vMed < R.vMin || m.vMed > R.vMax, `speed ${m.vMed.toFixed(2)}`);
-    fail(m.cv > (lifts ? R.cvWithLifts : R.cv), `unsteady cv ${m.cv.toFixed(2)}`);
+    fail(m.cv > (lifts ? R.cvWithLifts : R.cv) + cvNoise, `unsteady cv ${m.cv.toFixed(2)}`);
     fail(m.latP90 > latAllow(Math.max(R.latP90, R.latShare * m.chord)), `not straight p90 ${m.latP90.toFixed(0)} m`);
     fail(m.movingS < R.minMoving && !m.open, `moving only ${m.movingS} s`);
     const rate = m.movingS > 0 ? m.climb / m.movingS : 0;
@@ -688,6 +718,23 @@ function canJoin(g: Grid, a: Ride, b: Ride): boolean {
   const ay = g.y[a.ku];
   const bx = g.x[b.kb];
   const by = g.y[b.kb];
+  // A stalled ride resumes where it stopped; a new lap starts back at the bottom.
+  const pj = newProj();
+  const sa = refProject(a.ref, ax, ay, pj).s;
+  const da = pj.d;
+  const sb = refProject(a.ref, bx, by, pj).s;
+  const db = pj.d;
+  const len = a.ref.line ? a.ref.line.length : Math.hypot(g.x[a.ku] - g.x[a.kb], g.y[a.ku] - g.y[a.kb]);
+  const prog = a.sigma * (sb - sa);
+  if (prog < -Math.min(P.JOIN_MAX_BACK, P.JOIN_MAX_BACK_SHARE * len)) return false;
+  // Same line, and the rider kept going along it at riding pace: the ride ran
+  // on through a stretch of bad fixes (one wild live ping smears over 90 s).
+  if (a.line && b.line && a.line.idx === b.line.idx) {
+    const ride = Math.max(a.m.vMed, b.m.vMed) * gapS;
+    const tol = P.LIFT_LAT_TOL + P.LIFT_LAT_ACC_CAP;
+    if (da <= tol && db <= tol && prog >= 0.5 * ride - 60 && prog <= 1.3 * ride + 60) return true;
+  }
+  // Otherwise a stop: the rider stayed put (a stall, a mid-station crawl).
   if (Math.hypot(bx - ax, by - ay) > 150) return false;
   const q = zQuality(g, a.ku, b.kb);
   const z0 = zNear(g, a.ku, 6);

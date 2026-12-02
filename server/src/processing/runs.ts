@@ -129,6 +129,9 @@ function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused
     i = e;
     while (i >= s && !skiLike(i)) i--;
     if ((e - i) * step >= P.TRIM_MIN_S) e = i;
+    // "Moving" looks 20 s wide; the 10 s speed says more exactly when the rider set off and stopped.
+    while (s < e && g.kind[a + s] !== HOLE && g.v10[a + s] < P.V_MOVE) s++;
+    while (e > s && g.kind[a + e] !== HOLE && g.v10[a + e] < P.V_MOVE) e--;
     if (qualifies(g, a + s, a + e, st, a, prevRide)) for (let j = s; j <= e; j++) isRun[j] = 1;
   }
 
@@ -180,8 +183,12 @@ function qualifies(g: Grid, k0: number, k1: number, st: Uint8Array, a: number, p
 }
 
 /**
- * Car or bus: speed a skier cannot hold on flat or uphill ground. Windows of
- * VEH_WINDOW_S that are entirely moving are checked for speed against grade.
+ * Car or bus: movement a person on skis cannot power. Over each window of
+ * VEH_WINDOW_S that is moving throughout, the work per kilogram needed for
+ * the climb, the change of speed, snow friction and air drag, divided by
+ * the time, must stay within what a skier skating or gliding can give.
+ * A car on a flat road at 15 m/s needs ~14 W/kg; a skier gliding a cat
+ * track at 8 m/s about 2.
  */
 function markVehicles(g: Grid, a: number, st: Uint8Array): void {
   const w = Math.max(2, Math.round(P.VEH_WINDOW_S / g.stepS));
@@ -197,17 +204,23 @@ function markVehicles(g: Grid, a: number, st: Uint8Array): void {
     }
     if (!ok) continue;
     let dist = 0;
-    for (let i = s + 1; i <= s + w; i++) dist += Math.hypot(g.x[a + i] - g.x[a + i - 1], g.y[a + i] - g.y[a + i - 1]);
+    let drag = 0;
+    for (let i = s + 1; i <= s + w; i++) {
+      const d = Math.hypot(g.x[a + i] - g.x[a + i - 1], g.y[a + i] - g.y[a + i - 1]);
+      const v = d / ((g.tc[a + i] - g.tc[a + i - 1]) / 1000);
+      dist += d;
+      drag += P.VEH_DRAG * v * v * d;
+    }
     const dt = (g.tc[a + s + w] - g.tc[a + s]) / 1000;
-    const speed = dist / dt;
     const z0 = g.z[a + s];
     const z1 = g.z[a + s + w];
     let vehicle = false;
-    if (Number.isFinite(z0) && Number.isFinite(z1) && dist > 0) {
-      const grade = (z1 - z0) / dist;
-      if (speed >= P.VEH_FLAT_SPEED && grade >= -P.VEH_FLAT_MAX_GRADE) vehicle = true;
-      if (speed >= P.VEH_UP_SPEED && grade >= P.VEH_UP_MIN_GRADE) vehicle = true;
-    } else if (speed >= P.VEH_NOALT_SPEED) vehicle = true;
+    if (Number.isFinite(z0) && Number.isFinite(z1)) {
+      const v0 = g.vh[a + s];
+      const v1 = g.vh[a + s + w];
+      const work = 9.81 * (z1 - z0) + 0.5 * (v1 * v1 - v0 * v0) + P.VEH_MU * 9.81 * dist + drag;
+      vehicle = work / dt >= P.VEH_POWER;
+    } else vehicle = dist / dt >= P.VEH_NOALT_SPEED;
     if (vehicle) for (let i = s; i <= s + w; i++) st[i] = V;
   }
 }

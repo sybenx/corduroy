@@ -69,28 +69,33 @@ export function topSpeed(fixes: Fix[], i0: number, i1: number): number {
   const n = i1 - i0 + 1;
   if (n < 2) return 0;
   const v = new Float64Array(n).fill(NaN);
-  const posSpeed = (i: number): number => {
-    // Position speed over ~2-4 s around i.
+  // Position speeds over ~2-4 s around i: along the fixes (a skier's turns
+  // count; a straight line between the ends cuts them short by up to a
+  // third) and straight (a leftover small hop cannot inflate it).
+  const posSpeed = (i: number): [number, number] => {
     let a = i;
     let b = i;
     while (a > i0 && fixes[i].t - fixes[a - 1].t <= 2500) a--;
     while (b < i1 && fixes[b + 1].t - fixes[i].t <= 2500) b++;
-    if (b === a) return NaN;
+    if (b === a) return [NaN, NaN];
     const dt = (fixes[b].t - fixes[a].t) / 1000;
-    if (dt < 1.5) return NaN;
-    return Math.hypot(fixes[b].x - fixes[a].x, fixes[b].y - fixes[a].y) / dt;
+    if (dt < 1.5) return [NaN, NaN];
+    let path = 0;
+    for (let j = a + 1; j <= b; j++) path += Math.hypot(fixes[j].x - fixes[j - 1].x, fixes[j].y - fixes[j - 1].y);
+    return [path / dt, Math.hypot(fixes[b].x - fixes[a].x, fixes[b].y - fixes[a].y) / dt];
   };
   for (let i = i0; i <= i1; i++) {
     const f = fixes[i];
     if (f.accEff > P.TOP_ACC_MAX) continue;
-    const vp = posSpeed(i);
+    const [vPath, vChord] = posSpeed(i);
     let s = NaN;
     if (Number.isFinite(f.spd)) {
-      if (Number.isFinite(vp)) {
-        if (Math.abs(f.spd - vp) <= Math.max(P.TOP_AGREE_ABS, P.TOP_AGREE_RATIO * vp)) s = f.spd;
-        else s = Math.min(f.spd, vp);
+      if (Number.isFinite(vPath)) {
+        // Doppler glitches are far off; agreement with the path speed is enough.
+        if (Math.abs(f.spd - vPath) <= Math.max(P.TOP_AGREE_ABS, P.TOP_AGREE_RATIO * vPath)) s = f.spd;
+        else s = Math.min(f.spd, vChord);
       } else s = NaN; // a lone reported speed with nothing to check it against
-    } else s = vp;
+    } else s = vChord;
     if (Number.isFinite(s) && s <= P.V_TOP_CAP) v[i - i0] = s;
   }
   // Acceleration limit against the nearest valid neighbours.
