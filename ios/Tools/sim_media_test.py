@@ -4,8 +4,9 @@
     python3 Tools/sim_media_test.py --out /tmp/media
 
 What it does:
-  1. Makes test media with Tools/make_test_media.swift: a photo taken now with a camera position
-     inside the made-up resort, a photo taken two hours ago, and a 2-second video.
+  1. Makes test media with Tools/make_test_media.swift: a photo taken two hours ago; then a photo
+     taken now with an iPhone camera inside the made-up resort, one with no camera details (like a
+     save from a chat), one taken 5 km outside the resort, and a 2-second video.
   2. Reuses a booted simulator, or boots one headless and shuts it down at the end (also on
      failure). Never shuts down a simulator it did not boot.
   3. Starts Tools/mock_server.py with small upload pieces (256 KB) and a short wait on each, so a
@@ -15,10 +16,11 @@ What it does:
      `simctl privacy grant photos`). Allows Location (Always), adds the two-hours-ago photo, starts
      tracking with the debug test hooks, then adds the new photo and the video.
   5. Kills the app while a full-size file is half sent, opens it again, and waits for everything.
-  6. Checks: the old photo never went up; the new photo carries its camera position; the video
-     carries its length; every preview before its original; every piece within the limit; the
-     interrupted file went on from where it stopped, not from the start; all files complete with
-     matching checksums; no contract violations. Removes the app again.
+  6. Checks: the old photo, the chat save and the parking-lot photo never went up; the new photo
+     carries its camera position; the video carries its length; every preview before its original;
+     every piece within the limit; the interrupted file went on from
+     where it stopped, not from the start; all files complete with matching checksums; no contract
+     violations. Removes the app again.
 """
 import argparse
 import json
@@ -161,7 +163,8 @@ def main():
             raise RuntimeError("no riding ping within 90 s (START did not work)")
         print("riding; taking a photo and a video")
         print(sh("xcrun", "swift", os.path.join(HERE, "make_test_media.swift"), media_dir, "now", timeout=600).strip())
-        simctl("addmedia", udid, os.path.join(media_dir, "photo-inside.jpg"), os.path.join(media_dir, "clip.mov"))
+        simctl("addmedia", udid, *[os.path.join(media_dir, n) for n in
+                                   ("photo-inside.jpg", "photo-saved.jpg", "photo-parking.jpg", "clip.mov")])
 
         def original_patches():
             return [e for e in entries() if e.get("method") == "PATCH" and e.get("variant") == "original" and e.get("status") == 200]
@@ -210,10 +213,14 @@ def main():
             simctl("shutdown", udid, check=False)
             print(f"simulator {udid} shut down")
 
-    return report(read_jsonl(mock_log), notes)
+    app_text = ""
+    if os.path.exists(os.path.join(args.out, "app-log.txt")):
+        with open(os.path.join(args.out, "app-log.txt"), encoding="utf-8") as f:
+            app_text = f.read()
+    return report(read_jsonl(mock_log), notes, app_text)
 
 
-def report(entries, notes):
+def report(entries, notes, app_text=""):
     regs = [e for e in entries if e.get("path") == "/api/media" and e.get("status") == 200]
     items = {e["media"]: e for e in regs if e.get("first")}
     patches = [e for e in entries if e.get("method") == "PATCH"]
@@ -233,7 +240,10 @@ def report(entries, notes):
             resumed = after[0].get("offset", 0)
 
     checks = [
-        ("two items went up (the photo taken before START did not)", len(items) == 2),
+        ("two items went up (not the one from before START, the chat save or the parking lot)", len(items) == 2),
+        ("the chat save was left out as not taken with this phone's camera",
+         "not shared: not taken with this phone's camera" in app_text),
+        ("the parking-lot photo was left out as outside the resort", "not shared: taken outside the resort" in app_text),
         ("nothing older than START", all(newest - m["taken_at"] < early_cut for m in items.values())),
         ("the photo carries its camera position",
          len(photos) == 1 and abs((photos[0].get("lat") or 0) - 30.0005) < 1e-4 and abs((photos[0].get("lon") or 0) + 140.0005) < 1e-4),

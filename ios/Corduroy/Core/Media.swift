@@ -98,6 +98,8 @@ struct MediaJob: Codable, Equatable {
     var checksumRestarts = 0
     /// The piece with iOS's background uploader ("original:8388608"); the app waits for its answer.
     var backgroundPiece: String?
+    /// When the item entered this phone's photo library (iOS 26 and later).
+    var addedAt: Int64?
     var added: Int64
     var lastError: String?
 
@@ -112,7 +114,7 @@ struct MediaJob: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, asset, kind, takenAt, lat, lon, durationMs, width, height, fileName, preview, original
         case registered, originalDeclared, previewSent, originalSent, previewDone, originalDone, dropped
-        case checksumRestarts, backgroundPiece, added, lastError
+        case checksumRestarts, backgroundPiece, addedAt, added, lastError
     }
 
     /// Tolerant: a job saved by an older build still loads (a job that fails to load would never go up,
@@ -141,6 +143,7 @@ struct MediaJob: Codable, Equatable {
         dropped = try c.decodeIfPresent(String.self, forKey: .dropped)
         checksumRestarts = try c.decodeIfPresent(Int.self, forKey: .checksumRestarts) ?? 0
         backgroundPiece = try c.decodeIfPresent(String.self, forKey: .backgroundPiece)
+        addedAt = try c.decodeIfPresent(Int64.self, forKey: .addedAt)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
     }
 
@@ -211,6 +214,56 @@ enum MediaPlan {
     /// Whether a photo taken at `t` falls inside a tracking window (`end` nil: still tracking).
     static func inWindows(_ t: Int64, _ windows: [(start: Int64, end: Int64?)], now: Int64) -> Bool {
         windows.contains { t >= $0.start && t <= ($0.end ?? now) }
+    }
+}
+
+/// Which photos and videos are the rider's to share (contract 0.3.4): taken with this phone's
+/// camera, not saved from other apps or synced from other people. (Items from before START, after
+/// the stop or from outside the resort are left out elsewhere.)
+enum MediaOrigin {
+    struct Capture: Equatable {
+        /// Camera details from the file (EXIF/TIFF Make and Model, or the video's make and model).
+        var make: String?
+        var model: String?
+        var takenAt: Int64
+        var durationMs: Int?
+        /// When it entered this phone's photo library (iOS 26 and later), else nil.
+        var addedAt: Int64?
+    }
+
+    enum Verdict: String, Equatable {
+        case ownCamera
+        /// No camera details: saved from a chat or the web, or a screen grab.
+        case noCameraDetails
+        /// Not an iPhone camera: a file imported from another camera.
+        case otherCamera
+        /// It reached the library long after it was taken: synced or saved later.
+        case addedLater
+        /// Another iPhone model than this phone's camera: shared by someone else.
+        case otherPhone
+    }
+
+    /// Reached the library this long after it ended: not this phone's camera, which saves at once.
+    static let addedLateMs: Int64 = 10 * 60_000
+    /// Reached the library within this of being taken: this phone's own camera, so its model is learned.
+    static let capturedNowMs: Int64 = 10_000
+
+    static func judge(_ c: Capture, knownModels: Set<String>) -> Verdict {
+        guard let make = c.make?.trimmingCharacters(in: .whitespacesAndNewlines), !make.isEmpty,
+              let model = c.model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
+            return .noCameraDetails
+        }
+        guard make.lowercased().hasPrefix("apple") else { return .otherCamera }
+        if let added = c.addedAt, added - (c.takenAt + Int64(c.durationMs ?? 0)) > addedLateMs { return .addedLater }
+        if !knownModels.isEmpty, !knownModels.contains(model) { return .otherPhone }
+        return .ownCamera
+    }
+
+    /// This phone's camera model, learned from an item that reached the library as it was taken.
+    static func learnedModel(_ c: Capture) -> String? {
+        guard judge(c, knownModels: []) == .ownCamera, let added = c.addedAt,
+              added - (c.takenAt + Int64(c.durationMs ?? 0)) <= capturedNowMs else { return nil }
+        return c.model?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

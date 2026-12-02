@@ -2,9 +2,12 @@
 //     xcrun swift Tools/make_test_media.swift <out folder> early   (before START)
 //     xcrun swift Tools/make_test_media.swift <out folder> now     (after START)
 //
-//   early: photo-early.jpg   taken two hours ago, so it must never be uploaded
-//   now:   photo-inside.jpg  taken now, camera position inside the made-up resort (30.0005 N, 140.0005 W)
-//          clip.mov          a 2-second video taken now, no position
+//   early: photo-early.jpg    taken two hours ago, so it must never be uploaded
+//   now:   photo-inside.jpg   taken now with "this phone" (an iPhone camera), position inside the
+//                             made-up resort (30.0005 N, 140.0005 W)
+//          photo-saved.jpg    taken now, no camera details (like a save from a chat): never uploaded
+//          photo-parking.jpg  taken now with the camera, but 5 km outside the resort: never uploaded
+//          clip.mov           a 2-second video taken now with the camera, no position
 //
 // Pixels are noise so the files are big enough to need several upload chunks.
 import AVFoundation
@@ -32,7 +35,10 @@ func noiseImage(width w: Int, height h: Int, seed: UInt32) -> CGImage {
     return ctx.makeImage()!
 }
 
-func writeJPEG(_ name: String, takenAt date: Date, lat: Double?, lon: Double?, seed: UInt32) {
+let cameraMake = "Apple"
+let cameraModel = "iPhone 17"
+
+func writeJPEG(_ name: String, takenAt date: Date, lat: Double?, lon: Double?, seed: UInt32, camera: Bool = true) {
     let url = out.appendingPathComponent(name)
     try? FileManager.default.removeItem(at: url)
     let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
@@ -50,7 +56,10 @@ func writeJPEG(_ name: String, takenAt date: Date, lat: Double?, lon: Double?, s
             kCGImagePropertyExifOffsetTimeOriginal: offset,
             kCGImagePropertyExifOffsetTimeDigitized: offset,
         ] as [CFString: Any],
-        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFDateTime: f.string(from: date)] as [CFString: Any],
+        kCGImagePropertyTIFFDictionary: (camera
+            ? [kCGImagePropertyTIFFDateTime: f.string(from: date), kCGImagePropertyTIFFMake: cameraMake,
+               kCGImagePropertyTIFFModel: cameraModel]
+            : [kCGImagePropertyTIFFDateTime: f.string(from: date)]) as [CFString: Any],
     ]
     if let lat, let lon {
         props[kCGImagePropertyGPSDictionary] = [
@@ -80,7 +89,13 @@ func writeMovie(_ name: String, seconds: Int) throws {
     created.keySpace = .quickTimeMetadata
     created.key = AVMetadataKey.quickTimeMetadataKeyCreationDate as NSString
     created.value = ISO8601DateFormatter().string(from: Date()) as NSString
-    writer.metadata = [created]
+    let make = AVMutableMetadataItem()
+    make.identifier = .quickTimeMetadataMake
+    make.value = cameraMake as NSString
+    let model = AVMutableMetadataItem()
+    model.identifier = .quickTimeMetadataModel
+    model.value = cameraModel as NSString
+    writer.metadata = [created, make, model]
     guard writer.startWriting() else { throw writer.error ?? NSError(domain: "movie", code: 1) }
     writer.startSession(atSourceTime: .zero)
     var x: UInt32 = 7
@@ -119,8 +134,10 @@ if mode == "early" {
     made = ["photo-early.jpg"]
 } else {
     writeJPEG("photo-inside.jpg", takenAt: Date(), lat: 30.0005, lon: -140.0005, seed: 11)
+    writeJPEG("photo-saved.jpg", takenAt: Date(), lat: 30.0005, lon: -140.0005, seed: 31, camera: false)
+    writeJPEG("photo-parking.jpg", takenAt: Date(), lat: 30.05, lon: -140.0, seed: 41)
     try writeMovie("clip.mov", seconds: 2)
-    made = ["photo-inside.jpg", "clip.mov"]
+    made = ["photo-inside.jpg", "photo-saved.jpg", "photo-parking.jpg", "clip.mov"]
 }
 for name in made {
     let size = (try? FileManager.default.attributesOfItem(atPath: out.appendingPathComponent(name).path)[.size] as? Int) ?? 0

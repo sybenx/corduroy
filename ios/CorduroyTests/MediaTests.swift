@@ -122,6 +122,7 @@ final class MediaJobCodingTests: XCTestCase {
         XCTAssertEqual(j.originalSent, 0)
         var full = j
         full.backgroundPiece = "original:262144"
+        full.addedAt = 7
         full.original = VariantSpec(bytes: 9, mime: "video/quicktime", sha256: String(repeating: "c", count: 64))
         XCTAssertEqual(try JSONDecoder().decode(MediaJob.self, from: JSONEncoder().encode(full)), full)
     }
@@ -219,5 +220,44 @@ final class MediaStoreTests: XCTestCase {
         XCTAssertEqual(store.mediaWindows(since: 300).map(\.start), [500])
         store.pruneMediaWindows(before: 300)
         XCTAssertEqual(store.mediaWindows(since: 0).map(\.start), [500])
+    }
+}
+
+final class MediaOriginTests: XCTestCase {
+    private func capture(make: String? = "Apple", model: String? = "iPhone 17", taken: Int64 = 1_000_000,
+                         duration: Int? = nil, added: Int64? = nil) -> MediaOrigin.Capture {
+        MediaOrigin.Capture(make: make, model: model, takenAt: taken, durationMs: duration, addedAt: added)
+    }
+
+    func testThisPhonesCamera() {
+        XCTAssertEqual(MediaOrigin.judge(capture(), knownModels: []), .ownCamera)
+        XCTAssertEqual(MediaOrigin.judge(capture(added: 1_002_000), knownModels: ["iPhone 17"]), .ownCamera)
+    }
+
+    func testSavedFromChatsOrTheWebHasNoCameraDetails() {
+        XCTAssertEqual(MediaOrigin.judge(capture(make: nil, model: nil), knownModels: []), .noCameraDetails)
+        XCTAssertEqual(MediaOrigin.judge(capture(model: "  "), knownModels: []), .noCameraDetails)
+        XCTAssertEqual(MediaOrigin.judge(capture(make: "Canon", model: "EOS R6"), knownModels: []), .otherCamera)
+    }
+
+    func testSyncedOrSavedLater() {
+        // A shared-library item from someone else arrives long after it was taken.
+        XCTAssertEqual(MediaOrigin.judge(capture(added: 1_000_000 + 11 * 60_000), knownModels: []), .addedLater)
+        // A 15-minute video reaches the library when recording stops: that is not late.
+        XCTAssertEqual(MediaOrigin.judge(capture(duration: 15 * 60_000, added: 1_000_000 + 15 * 60_000 + 3_000), knownModels: []),
+                       .ownCamera)
+    }
+
+    func testAnotherPhonesCameraOnceThisOneIsKnown() {
+        XCTAssertEqual(MediaOrigin.judge(capture(model: "iPhone 15"), knownModels: ["iPhone 17"]), .otherPhone)
+        XCTAssertEqual(MediaOrigin.judge(capture(model: "iPhone 15"), knownModels: []), .ownCamera,
+                       "nothing learned yet: camera details are enough")
+    }
+
+    func testLearnsThisPhonesModelOnlyFromFreshCaptures() {
+        XCTAssertEqual(MediaOrigin.learnedModel(capture(added: 1_001_500)), "iPhone 17")
+        XCTAssertNil(MediaOrigin.learnedModel(capture(added: 1_000_000 + 60_000)), "a minute later could be a sync")
+        XCTAssertNil(MediaOrigin.learnedModel(capture(added: nil)), "older systems don't say when it arrived")
+        XCTAssertNil(MediaOrigin.learnedModel(capture(make: nil, added: 1_000_500)))
     }
 }

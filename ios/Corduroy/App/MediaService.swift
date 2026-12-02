@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreLocation
 import Foundation
 import Photos
@@ -7,8 +8,9 @@ import UniformTypeIdentifiers
 /// Photos and videos taken while tracking show up on the group map by themselves: a small preview
 /// right away on any network, the full-size original on Wi-Fi (or on cell data with the toggle on).
 ///
-/// Only items taken between START and the stop count (tracking windows in the track database).
-/// Uploads use the contract's chunked, resumable upload, so a restart picks up where it stopped.
+/// Only items taken with this phone's camera between START and the stop, and not outside the
+/// resort, count (contract 0.3.4). Uploads use the contract's chunked, resumable upload, so a
+/// restart picks up where it stopped.
 @MainActor
 final class MediaService: NSObject, ObservableObject {
     @Published private(set) var access: PHAuthorizationStatus
@@ -34,6 +36,9 @@ final class MediaService: NSObject, ObservableObject {
     private var nextTry = Date.distantPast
     private var failures = 0
     private var chunkCap = Int.max
+    /// This phone's camera model(s), learned from photos that reached the library as they were taken.
+    private var knownModels: Set<String>
+    static let cameraModelsKey = "corduroy.cameraModels"
 
     /// Tracking windows are kept this long, so photos from the last few days still find their way.
     static let windowKeepMs: Int64 = 7 * 86_400_000
@@ -49,6 +54,7 @@ final class MediaService: NSObject, ObservableObject {
         originalsDir = paths.mediaOriginals
         piecesDir = paths.mediaPieces
         access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        knownModels = Set(UserDefaults.standard.stringArray(forKey: MediaService.cameraModelsKey) ?? [])
         super.init()
     }
 
@@ -200,6 +206,9 @@ final class MediaService: NSObject, ObservableObject {
         if a.pixelHeight > 0 { j.height = a.pixelHeight }
         if a.mediaType == .video, a.duration > 0 { j.durationMs = Int((a.duration * 1000).rounded()) }
         j.fileName = originalResource(a)?.originalFilename
+        if #available(iOS 26, *), let added = a.addedDate {
+            j.addedAt = Int64((added.timeIntervalSince1970 * 1000).rounded())
+        }
         return j
     }
 
@@ -274,14 +283,37 @@ final class MediaService: NSObject, ObservableObject {
         pump(reason: "cell setting", force: true)
     }
 
+    /// First the checks (contract 0.3.4: this phone's camera, inside the resort), then the small JPEG.
     private func makePreview(_ job: MediaJob) async -> StepResult {
         var j = job
         guard let a = asset(j.asset) else { return drop(j, "gone", "the photo was deleted before it went up") }
-        guard let image = await requestImage(a), let data = image.jpegData(compressionQuality: 0.8) else {
-            j.lastError = "preview not ready (maybe still in iCloud)"
-            save(j)
-            return .skip
+        if let lat = j.lat, let lon = j.lon, let b = boundary(), !b.contains(lat: lat, lon: lon) {
+            return drop(j, "outside", "taken outside the resort")
         }
+        let allowDownload = network.allowsBulk(cell: model.cellUpload)
+        var capture = MediaOrigin.Capture(make: nil, model: nil, takenAt: j.takenAt, durationMs: j.durationMs, addedAt: j.addedAt)
+        let data: Data?
+        if j.kind == .photo {
+            guard let original = await photoData(a, allowDownload: allowDownload) else {
+                return notReady(j, "photo not readable yet (maybe still in iCloud)")
+            }
+            (capture.make, capture.model) = PreviewMaker.cameraDetails(imageData: original)
+            if let refusal = refusal(capture) { return refusal(j) }
+            data = PreviewMaker.jpeg(fromImageData: original, maxSide: Int(MediaService.previewSide))
+        } else {
+            guard let video = await videoAsset(a, allowDownload: allowDownload) else {
+                return notReady(j, "video not readable yet (maybe still in iCloud)")
+            }
+            (capture.make, capture.model) = await MediaService.cameraDetails(video)
+            if let refusal = refusal(capture) { return refusal(j) }
+            data = await requestImage(a)?.jpegData(compressionQuality: 0.8)
+        }
+        if let learned = MediaOrigin.learnedModel(capture), !knownModels.contains(learned) {
+            knownModels.insert(learned)
+            UserDefaults.standard.set(Array(knownModels).sorted(), forKey: MediaService.cameraModelsKey)
+            log.add("media", "this phone's camera: \(learned)")
+        }
+        guard let data else { return notReady(j, "preview could not be made") }
         let url = previewsDir.appendingPathComponent("\(j.id).jpg")
         do {
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -293,6 +325,81 @@ final class MediaService: NSObject, ObservableObject {
         j.lastError = nil
         save(j)
         return .progress
+    }
+
+    /// Why an item is not the rider's to share, as a drop, or nil when it is.
+    private func refusal(_ c: MediaOrigin.Capture) -> ((MediaJob) -> StepResult)? {
+        let why: String
+        switch MediaOrigin.judge(c, knownModels: knownModels) {
+        case .ownCamera: return nil
+        case .noCameraDetails: why = "not taken with this phone's camera (saved from another app)"
+        case .otherCamera: why = "taken with another camera"
+        case .addedLater: why = "reached this phone long after it was taken (synced or saved)"
+        case .otherPhone: why = "taken with someone else's phone"
+        }
+        let code = MediaOrigin.judge(c, knownModels: knownModels).rawValue
+        return { [weak self] j in self?.drop(j, code, why) ?? .skip }
+    }
+
+    private func notReady(_ job: MediaJob, _ why: String) -> StepResult {
+        var j = job
+        if j.lastError != why { log.add("media", "\(label(j)): \(why)") }
+        j.lastError = why
+        save(j)
+        return .skip
+    }
+
+    /// The trip's boundary plus buffer, from the cached config.
+    private func boundary() -> Boundary? {
+        guard let c = model.config, let geo = c.boundary, let trip = c.trip else { return nil }
+        return Boundary(geoJSON: geo, bufferM: trip.resort.bufferM)
+    }
+
+    /// The photo file as taken (for its camera details and the preview). Downloads from iCloud only
+    /// when allowed.
+    private func photoData(_ a: PHAsset, allowDownload: Bool) async -> Data? {
+        let opts = PHImageRequestOptions()
+        opts.version = .original
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = allowDownload
+        let once = Once()
+        return await withCheckedContinuation { (c: CheckedContinuation<Data?, Never>) in
+            PHImageManager.default().requestImageDataAndOrientation(for: a, options: opts) { data, _, _, _ in
+                if once.fire() { c.resume(returning: data) }
+            }
+        }
+    }
+
+    /// The video as taken, as a file the app may read in place.
+    private func videoAsset(_ a: PHAsset, allowDownload: Bool) async -> AVURLAsset? {
+        let opts = PHVideoRequestOptions()
+        opts.version = .original
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = allowDownload
+        let once = Once()
+        let box = AssetBox()
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            PHImageManager.default().requestAVAsset(forVideo: a, options: opts) { asset, _, _ in
+                guard once.fire() else { return }
+                box.asset = asset as? AVURLAsset
+                c.resume()
+            }
+        }
+        return box.asset
+    }
+
+    /// The video's own camera details (make and model in its metadata).
+    static func cameraDetails(_ video: AVAsset) async -> (make: String?, model: String?) {
+        let items = (try? await video.load(.metadata)) ?? []
+        func value(_ ids: [AVMetadataIdentifier]) async -> String? {
+            for id in ids {
+                if let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: id).first,
+                   let v = try? await item.load(.stringValue), !v.isEmpty { return v }
+            }
+            return nil
+        }
+        return (await value([.quickTimeMetadataMake, .commonIdentifierMake]),
+                await value([.quickTimeMetadataModel, .commonIdentifierModel]))
     }
 
     private func requestImage(_ a: PHAsset) async -> UIImage? {
@@ -761,4 +868,9 @@ final class Once: @unchecked Sendable {
         fired = true
         return true
     }
+}
+
+/// Carries a result that is not Sendable out of a PhotoKit callback.
+final class AssetBox: @unchecked Sendable {
+    var asset: AVURLAsset?
 }
