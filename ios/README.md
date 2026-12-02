@@ -115,31 +115,41 @@ fixes, motion, battery and ticks with an explicit clock. `CorduroyTests` checks 
 
 ### Jumps
 
-While Riding (not Paused, not in battery saver) the accelerometer runs at 50 Hz. In the air the
-phone feels almost no force, so a jump is the stretch where the size of the acceleration (averaged
-over 60 ms) stays under 0.35 g, from takeoff until it is back over 0.6 g for 60 ms; a knock against
-the leg mid-air does not split it. At least `jump_min_airtime_ms` from the server, at most 4 s.
-Each jump goes up as a `jump` event (`t` is takeoff, `airtime_ms`) with the state events. Samples
-never leave the phone. The 0.35 g, 0.6 g and 4 s are starting values for the test day
-(`Corduroy/Core/JumpDetector.swift`; see `CONTRACT-REQUESTS.md`).
+While Riding the accelerometer runs at 50 Hz, also in battery saver (the contract keeps jumps on).
+In the air the phone feels almost no force, so a jump is the stretch where the size of the
+acceleration (averaged over 60 ms) stays under `jump_freefall_g`, from takeoff until it is back over
+`jump_contact_g` for 60 ms; a knock against the leg mid-air does not split it. It lasts at least
+`jump_min_airtime_ms` and at most `jump_max_airtime_ms` (contract 0.3.3; defaults 0.35 g, 0.6 g,
+250 ms and 4 s), and it only counts while moving at least `move_speed_mps` by the latest fix (so a
+phone dropped in the lift line is not a jump). Each jump goes up as a `jump` event (`t` is takeoff,
+`airtime_ms`) with the state events. Samples never leave the phone.
 
 ### Photos and videos
 
-Photos and videos taken between START and the stop show up on the group map by themselves.
-Screenshots, screen recordings and anything taken before START or after the stop are left out.
+Photos and videos taken with this phone's camera between START and the stop show up on the group
+map by themselves (contract 0.3.4). Left out: anything taken before START or after the stop,
+screenshots and screen recordings, saves from chats or the web (no camera details in the file),
+items that reach the phone long after they were taken (synced or shared by someone else, iOS 26 and
+later), photos from another iPhone model once this phone's camera is known, and anything whose own
+position is outside the resort plus buffer (the parking lot while tracking winds down). An item
+without a position goes up without one.
 
 - A small preview (a 1280 px JPEG, a still frame for a video) goes up first, on any network, so it
   is on the map within a minute. The full-size file follows on Wi-Fi, or on cell data when
-  **Upload over cell data** is on. Every preview goes before any full-size file.
+  **Upload over cell data** is on, one item at a time from start to finish. Every preview goes
+  before any full-size file.
 - Uploads go in pieces of at most `max_chunk_bytes` and pick up where they stopped after no signal,
   a closed app or a phone restart (the contract's resumable upload).
 - The camera's own position goes along when the photo has one; otherwise the server places it on
   the track by time.
-- While tracking, the app is running anyway, so it copies each full-size file out of the photo
-  library and announces it right away. When tracking is off and the app goes to the background,
-  the remaining pieces are handed to iOS, which sends them with the app closed (on Wi-Fi unless
-  cell data is allowed) and wakes the app to hand over the next piece. Anything not yet copied out
-  waits until Corduroy runs again.
+- Full-size files never fill the phone: a photo is copied out of the library only when it may be
+  sent, only with at least 1 GB left free, and only one copy at a time (deleted once it is up);
+  a video is read where it lies, so it needs no copy. A full size that can't be read for a day
+  is given up (logged); its preview stays.
+- When tracking is off and the app goes to the background, the next piece is handed to iOS, which
+  sends it with the app closed (on Wi-Fi unless cell data is allowed) and wakes the app to hand
+  over the one after. That is one 8 MiB piece per wake, and iOS spaces the wakes out, so full-size
+  files mostly finish while Corduroy is open on Wi-Fi; the closed-app path is a slow backstop.
 - Needs Photos set to **Full Access**. With "only the photos you pick", new photos stay invisible
   to the app; the main screen says so.
 
@@ -236,7 +246,8 @@ changes, pings, uploads, permission changes, relaunches). Useful lines:
 - `install works until 2026-12-05T22:12:00Z` (also in the header of the shared log)
 - `jump detection on`, `jump: 0.62 s in the air`
 - `media: 2 new photos and videos to share`, `photo from 14:32 (1a2b3c4d) is on the map`,
-  `full size uploaded`, `handed 2 uploads to iOS to finish`
+  `full size uploaded`, `handed 2 uploads to iOS to finish`, `not shared: taken outside the resort`,
+  `not shared: not taken with this phone's camera`, `this phone's camera: iPhone 17`
 
 ## Building and testing
 
@@ -275,11 +286,12 @@ python3 Tools/sim_route_test.py \
 
 **Photos and videos in the simulator.** `Tools/sim_media_test.py` builds a Debug app and answers the
 Photos question with the UI test, makes test media with `Tools/make_test_media.swift` (a photo from
-two hours ago, then a photo with a camera position inside the resort and a short video), starts
-tracking, adds them to the simulator's photo library, kills the app halfway through a full-size
-upload and opens it again. The mock server takes 256 KB pieces with a short wait on each. It checks
-that the old photo never went up, the positions and lengths, previews before originals, piece sizes,
-that the cut upload went on from where it stopped, and that every file arrived whole (checksums).
+two hours ago; then a camera photo inside the resort, a chat-style save, a parking-lot photo 5 km
+out, and a short video), starts tracking, adds them to the simulator's photo library, kills the app
+halfway through a full-size upload and opens it again. The mock server takes 256 KB pieces with a
+short wait on each. It checks that only the camera photo and the video went up, the positions and
+lengths, previews before originals, one full-size file at a time, piece sizes, that the cut upload
+went on from where it stopped, and that every file arrived whole (checksums).
 
 ```bash
 python3 Tools/sim_media_test.py --out /tmp/corduroy-media
