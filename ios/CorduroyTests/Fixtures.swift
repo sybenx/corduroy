@@ -1,0 +1,165 @@
+import Foundation
+import XCTest
+#if SWIFT_PACKAGE
+@testable import CorduroyCore
+#else
+@testable import Corduroy
+#endif
+
+/// A made-up resort in the middle of the North Pacific: a 2 km square with a 500 m buffer.
+enum TestResort {
+    static let centerLat = 30.0
+    static let centerLon = -140.0
+    static let halfSizeM = 1000.0
+    static let bufferM = 500.0
+    static let mPerDegLat = Geo.earthRadiusM * .pi / 180
+    static var mPerDegLon: Double { mPerDegLat * cos(centerLat * .pi / 180) }
+
+    static func coord(north: Double, east: Double) -> (lat: Double, lon: Double) {
+        (centerLat + north / mPerDegLat, centerLon + east / mPerDegLon)
+    }
+
+    static var boundary: GeoJsonPolygon {
+        let ring = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map { n, e -> [Double] in
+            let c = coord(north: n * halfSizeM, east: e * halfSizeM)
+            return [c.lon, c.lat]
+        }
+        return GeoJsonPolygon(type: "Polygon", polygons: [[ring]])
+    }
+
+    static func tunables(fixIntervalMs: Int = 1000, pauseAfterStillS: Int = 120, outsideStopS: Int = 300,
+                         outsideMinAccuracyM: Double = 50, dayOverAfterMin: Int = 90, liveIntervalS: Int = 45,
+                         staleAfterS: Int = 180, batteryLowPct: Int = 20, batteryLowFixIntervalMs: Int = 30000,
+                         batteryStopPct: Int = 10) -> Tunables {
+        Tunables(fixIntervalMs: fixIntervalMs, pauseAfterStillS: pauseAfterStillS, outsideStopS: outsideStopS,
+                 outsideMinAccuracyM: outsideMinAccuracyM, dayOverAfterMin: dayOverAfterMin,
+                 liveIntervalS: liveIntervalS, staleAfterS: staleAfterS, batteryLowPct: batteryLowPct,
+                 batteryLowFixIntervalMs: batteryLowFixIntervalMs, batteryStopPct: batteryStopPct,
+                 jumpMinAirtimeMs: 250, batchMaxPoints: 3600, maxChunkBytes: 8_388_608)
+    }
+
+    static func trip(start: String = "2026-12-07", end: String = "2026-12-12", liftsClose: String = "16:00",
+                     timezone: String = "America/Denver") -> Trip {
+        Trip(id: "11111111-1111-4111-8111-111111111111", groupId: "22222222-2222-4222-8222-222222222222",
+             resort: ResortSummary(id: "33333333-3333-4333-8333-333333333333", name: "Test Peak",
+                                   timezone: timezone, liftsClose: liftsClose, bufferM: bufferM,
+                                   packageVersion: "test-1"),
+             startDate: start, endDate: end, status: "current")
+    }
+
+    static func config(tunables: Tunables = tunables(), trip: Trip? = trip()) -> TrackerConfig {
+        TrackerConfig(riderId: "44444444-4444-4444-8444-444444444444", serverTime: 0, trip: trip,
+                      boundary: trip == nil ? nil : boundary, tunables: tunables)
+    }
+}
+
+/// UTC ms for a wall-clock time in a zone.
+func ms(_ y: Int, _ mo: Int, _ d: Int, _ h: Int, _ mi: Int, _ s: Int = 0, tz: String = "America/Denver") -> Int64 {
+    var c = Calendar(identifier: .gregorian)
+    c.timeZone = TimeZone(identifier: tz)!
+    let date = c.date(from: DateComponents(year: y, month: mo, day: d, hour: h, minute: mi, second: s))!
+    return Int64((date.timeIntervalSince1970 * 1000).rounded())
+}
+
+/// Drives a TrackerMachine with a fake clock and collects what it asks for.
+final class Harness {
+    var m: TrackerMachine
+    var now: Int64
+    var out: [TrackerOutput] = []
+    private var ids = 0
+
+    /// Default clock: 2026-12-08 09:00 at the resort (trip runs Dec 7-12, lifts close 16:00).
+    init(config: TrackerConfig? = TestResort.config(), now: Int64 = ms(2026, 12, 8, 9, 0),
+         state: MachineState = MachineState()) {
+        self.now = now
+        m = TrackerMachine(state: state, config: config)
+        m.makeID = { [unowned self] in
+            self.ids += 1
+            return String(format: "00000000-0000-4000-8000-%012d", self.ids)
+        }
+    }
+
+    func advance(_ seconds: Double) { now += Int64((seconds * 1000).rounded()) }
+
+    func fix(north: Double = 0, east: Double = 0, acc: Double? = 5, spd: Double? = nil, spdAcc: Double? = nil,
+             ageS: Double = 0) -> Fix {
+        let c = TestResort.coord(north: north, east: east)
+        return Fix(t: now - Int64(ageS * 1000), lat: c.lat, lon: c.lon, alt: 2500, p: 750,
+                   spd: spd, acc: acc, spdAcc: spdAcc)
+    }
+
+    @discardableResult
+    func start(north: Double = 0, east: Double = 0, acc: Double = 5) -> StartRefusal? {
+        let r = m.start(fix: fix(north: north, east: east, acc: acc), now: now)
+        collect()
+        return r
+    }
+
+    func feed(_ f: Fix) {
+        m.fix(f, now: now)
+        collect()
+    }
+
+    func feedHere(north: Double = 0, east: Double = 0, acc: Double? = 5, spd: Double? = nil, spdAcc: Double? = nil) {
+        feed(fix(north: north, east: east, acc: acc, spd: spd, spdAcc: spdAcc))
+    }
+
+    func tick() {
+        m.tick(now: now)
+        collect()
+    }
+
+    func cue(_ c: TrackerMachine.Cue) {
+        m.cue(c, now: now)
+        collect()
+    }
+
+    func battery(_ level: Int?, charging: Bool = false) {
+        m.battery(BatteryReading(level: level, charging: charging), now: now)
+        collect()
+    }
+
+    func stop() {
+        m.stop(now: now)
+        collect()
+    }
+
+    func collect() { out += m.drain() }
+
+    func clear() { out.removeAll() }
+
+    /// Runs `seconds` of 1 Hz life: each second advances the clock, ticks, and (when `place` returns a
+    /// position and the GPS would be delivering) feeds a fix there.
+    func run(seconds: Int, onlyWhenGPSHigh: Bool = false, acc: Double = 5,
+             place: (Int) -> (north: Double, east: Double)? = { _ in (0, 0) }) {
+        for i in 1...max(1, seconds) {
+            advance(1)
+            tick()
+            if !m.isTracking { return }
+            if onlyWhenGPSHigh && m.gpsMode != .high { continue }
+            if let p = place(i) { feedHere(north: p.north, east: p.east, acc: acc) }
+            if !m.isTracking { return }
+        }
+    }
+
+    var records: [Fix] { out.compactMap { if case .record(let f) = $0 { return f } else { return nil } } }
+    var pings: [LivePing] { out.compactMap { if case .ping(let p) = $0 { return p } else { return nil } } }
+    var events: [EventIn] { out.compactMap { if case .event(let e) = $0 { return e } else { return nil } } }
+    var notifies: [StopReason] { out.compactMap { if case .notifyStop(let r, _) = $0 { return r } else { return nil } } }
+    var transitions: [(TrackerState, TrackerState, TransitionNote)] {
+        out.compactMap { if case .transition(let a, let b, let n) = $0 { return (a, b, n) } else { return nil } }
+    }
+
+    /// START at the center, then still fixes at 1 Hz until it pauses (exactly `pause_after_still_s` later).
+    func startAndPause() {
+        XCTAssertNil(start())
+        for _ in 0..<600 {
+            advance(1)
+            tick()
+            if m.state == .paused { break }
+            feedHere()
+            if m.state == .paused { break }
+        }
+        XCTAssertEqual(m.state, .paused)
+    }
+}

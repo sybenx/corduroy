@@ -1,0 +1,327 @@
+import Foundation
+
+// Shapes from schema/openapi.yaml (contract 0.2.1). Keys are snake_case on the wire.
+// Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
+
+/// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
+enum TrackerState: String, Codable, Equatable {
+    case off, riding, paused, stopped
+}
+
+/// Contract `StopReason`.
+enum StopReason: String, Codable, Equatable {
+    case boundary
+    case dayOver = "day_over"
+    case user
+    case lowBattery = "low_battery"
+}
+
+/// One GPS fix. `spdAcc` is kept on the phone for the movement rule and never uploaded.
+struct Fix: Codable, Equatable {
+    var t: Int64
+    var lat: Double
+    var lon: Double
+    var alt: Double?
+    var p: Double?
+    var spd: Double?
+    var acc: Double?
+    var spdAcc: Double?
+
+    init(t: Int64, lat: Double, lon: Double, alt: Double? = nil, p: Double? = nil,
+         spd: Double? = nil, acc: Double? = nil, spdAcc: Double? = nil) {
+        self.t = t; self.lat = lat; self.lon = lon; self.alt = alt
+        self.p = p; self.spd = spd; self.acc = acc; self.spdAcc = spdAcc
+    }
+
+    /// The contract `Point` view of this fix: invalid values are left out, never sent as placeholders.
+    var point: Point {
+        Point(t: t, lat: lat, lon: lon,
+              alt: alt.flatMap { $0.isFinite ? $0 : nil },
+              p: p.flatMap { $0 > 0 && $0.isFinite ? $0 : nil },
+              spd: spd.flatMap { $0 >= 0 && $0.isFinite ? $0 : nil },
+              acc: acc.flatMap { $0 >= 0 && $0.isFinite ? $0 : nil })
+    }
+}
+
+/// Contract `Point`.
+struct Point: Codable, Equatable {
+    var t: Int64
+    var lat: Double
+    var lon: Double
+    var alt: Double?
+    var p: Double?
+    var spd: Double?
+    var acc: Double?
+}
+
+/// Contract `Tunables`. The 13 contract fields are required. The optional fields are proposed in
+/// ios/CONTRACT-REQUESTS.md: the app reads them when the server sends them and falls back to the
+/// documented defaults in `TunableDefaults` otherwise, so the server can retune them without a reinstall.
+struct Tunables: Codable, Equatable {
+    var fixIntervalMs: Int
+    var pauseAfterStillS: Int
+    var outsideStopS: Int
+    var outsideMinAccuracyM: Double
+    var dayOverAfterMin: Int
+    var liveIntervalS: Int
+    var staleAfterS: Int
+    var batteryLowPct: Int
+    var batteryLowFixIntervalMs: Int
+    var batteryStopPct: Int
+    var jumpMinAirtimeMs: Int
+    var batchMaxPoints: Int
+    var maxChunkBytes: Int
+
+    // Proposed (not in contract 0.2.1 yet).
+    var moveRadiusM: Double?
+    var moveSpeedMps: Double?
+    var goodFixAccuracyM: Double?
+    var recordMaxAccuracyM: Double?
+    var pausedCheckMinS: Int?
+    var pausedCheckMaxS: Int?
+    var gpsWindowS: Int?
+    var startFixTimeoutS: Int?
+    var watchdogS: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case fixIntervalMs = "fix_interval_ms"
+        case pauseAfterStillS = "pause_after_still_s"
+        case outsideStopS = "outside_stop_s"
+        case outsideMinAccuracyM = "outside_min_accuracy_m"
+        case dayOverAfterMin = "day_over_after_min"
+        case liveIntervalS = "live_interval_s"
+        case staleAfterS = "stale_after_s"
+        case batteryLowPct = "battery_low_pct"
+        case batteryLowFixIntervalMs = "battery_low_fix_interval_ms"
+        case batteryStopPct = "battery_stop_pct"
+        case jumpMinAirtimeMs = "jump_min_airtime_ms"
+        case batchMaxPoints = "batch_max_points"
+        case maxChunkBytes = "max_chunk_bytes"
+        case moveRadiusM = "move_radius_m"
+        case moveSpeedMps = "move_speed_mps"
+        case goodFixAccuracyM = "good_fix_accuracy_m"
+        case recordMaxAccuracyM = "record_max_accuracy_m"
+        case pausedCheckMinS = "paused_check_min_s"
+        case pausedCheckMaxS = "paused_check_max_s"
+        case gpsWindowS = "gps_window_s"
+        case startFixTimeoutS = "start_fix_timeout_s"
+        case watchdogS = "watchdog_s"
+    }
+}
+
+/// Defaults for the proposed tunables. Used only while the server does not send them.
+enum TunableDefaults {
+    static let moveRadiusM = 30.0
+    static let moveSpeedMps = 1.5
+    static let goodFixAccuracyM = 20.0
+    static let recordMaxAccuracyM = 100.0
+    static let pausedCheckMinS = 30
+    static let pausedCheckMaxS = 300
+    static let gpsWindowS = 20
+    static let startFixTimeoutS = 20
+    static let watchdogS = 600
+}
+
+extension Tunables {
+    var moveRadius: Double { moveRadiusM ?? TunableDefaults.moveRadiusM }
+    var moveSpeed: Double { moveSpeedMps ?? TunableDefaults.moveSpeedMps }
+    var goodFixAccuracy: Double { goodFixAccuracyM ?? TunableDefaults.goodFixAccuracyM }
+    var recordMaxAccuracy: Double { recordMaxAccuracyM ?? TunableDefaults.recordMaxAccuracyM }
+    var pausedCheckMin: Int { max(1, pausedCheckMinS ?? TunableDefaults.pausedCheckMinS) }
+    var pausedCheckMax: Int { max(pausedCheckMin, pausedCheckMaxS ?? TunableDefaults.pausedCheckMaxS) }
+    var gpsWindow: Int { max(1, gpsWindowS ?? TunableDefaults.gpsWindowS) }
+    var startFixTimeout: Int { max(1, startFixTimeoutS ?? TunableDefaults.startFixTimeoutS) }
+    var watchdog: Int { max(60, watchdogS ?? TunableDefaults.watchdogS) }
+}
+
+struct ResortSummary: Codable, Equatable {
+    var id: String
+    var name: String
+    var timezone: String
+    var liftsClose: String
+    var bufferM: Double
+    var packageVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, timezone
+        case liftsClose = "lifts_close"
+        case bufferM = "buffer_m"
+        case packageVersion = "package_version"
+    }
+}
+
+struct Trip: Codable, Equatable {
+    var id: String
+    var groupId: String
+    var resort: ResortSummary
+    var startDate: String
+    var endDate: String
+    var status: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, resort, status
+        case groupId = "group_id"
+        case startDate = "start_date"
+        case endDate = "end_date"
+    }
+}
+
+/// GeoJSON Polygon or MultiPolygon, [lon, lat] order. Stored as a list of polygons, each a list of
+/// rings (first ring outer, the rest holes), each ring a list of [lon, lat].
+struct GeoJsonPolygon: Codable, Equatable {
+    var type: String
+    var polygons: [[[[Double]]]]
+
+    enum CodingKeys: String, CodingKey { case type, coordinates }
+
+    init(type: String, polygons: [[[[Double]]]]) {
+        self.type = type
+        self.polygons = polygons
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decode(String.self, forKey: .type)
+        switch type {
+        case "Polygon":
+            polygons = [try c.decode([[[Double]]].self, forKey: .coordinates)]
+        case "MultiPolygon":
+            polygons = try c.decode([[[[Double]]]].self, forKey: .coordinates)
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: c,
+                debugDescription: "Unsupported boundary type \(type)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(type, forKey: .type)
+        if type == "Polygon", let first = polygons.first {
+            try c.encode(first, forKey: .coordinates)
+        } else {
+            try c.encode(polygons, forKey: .coordinates)
+        }
+    }
+}
+
+struct TrackerConfig: Codable, Equatable {
+    var riderId: String
+    var serverTime: Int64
+    var trip: Trip?
+    var boundary: GeoJsonPolygon?
+    var tunables: Tunables
+
+    enum CodingKeys: String, CodingKey {
+        case riderId = "rider_id"
+        case serverTime = "server_time"
+        case trip, boundary, tunables
+    }
+}
+
+struct Rider: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var color: String
+    var avatarUrl: String?
+    var mediaPublic: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, color
+        case avatarUrl = "avatar_url"
+        case mediaPublic = "media_public"
+    }
+}
+
+struct Group: Codable, Equatable {
+    var id: String
+    var name: String
+    var riders: [Rider]
+}
+
+struct PaletteColor: Codable, Equatable {
+    var color: String
+    var takenBy: String?
+
+    enum CodingKeys: String, CodingKey {
+        case color
+        case takenBy = "taken_by"
+    }
+}
+
+struct JoinScreen: Codable, Equatable {
+    var group: Group
+    var palette: [PaletteColor]
+}
+
+struct JoinRequest: Codable, Equatable {
+    var code: String
+    var platform: String = "ios"
+    var deviceId: String
+    var deviceName: String?
+    var name: String?
+    var color: String?
+    var riderId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case code, platform, name, color
+        case deviceId = "device_id"
+        case deviceName = "device_name"
+        case riderId = "rider_id"
+    }
+}
+
+struct JoinResponse: Codable, Equatable {
+    var token: String
+    var rider: Rider
+    var deviceId: String
+    var group: Group
+
+    enum CodingKeys: String, CodingKey {
+        case token, rider, group
+        case deviceId = "device_id"
+    }
+}
+
+/// Contract `LivePing`. `fix` is required while riding; `reason` only when stopped.
+struct LivePing: Codable, Equatable {
+    var t: Int64
+    var batt: Int
+    var state: TrackerState
+    var reason: StopReason?
+    var lowPower: Bool?
+    var fix: Point?
+
+    enum CodingKeys: String, CodingKey {
+        case t, batt, state, reason, fix
+        case lowPower = "low_power"
+    }
+}
+
+/// Contract `EventIn` (state events only in phase 1; jumps come in phase 2).
+struct EventIn: Codable, Equatable {
+    var id: String
+    var t: Int64
+    var type: String
+    var airtimeMs: Int?
+    var state: TrackerState?
+    var reason: StopReason?
+    var lowPower: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, t, type, state, reason
+        case airtimeMs = "airtime_ms"
+        case lowPower = "low_power"
+    }
+}
+
+struct BatchResult: Codable, Equatable {
+    var accepted: Int
+    var duplicates: Int
+    var dropped: Int
+    var rejected: Int
+}
+
+struct APIErrorBody: Codable, Equatable {
+    var error: String
+    var message: String?
+}
