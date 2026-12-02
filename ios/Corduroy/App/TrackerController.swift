@@ -374,6 +374,7 @@ final class TrackerController: NSObject, ObservableObject {
             if from == .off || from == .stopped {
                 beginSessions()
                 notifier.clearClosedNotices()
+                lastTickAt = nil  // no "asleep" from the time it was off
             }
         case .stopped:
             endSessions()
@@ -387,10 +388,18 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func tick() {
-        lastTickAt = nowMs()
+        let now = nowMs()
+        if machine.isTracking, let gap = WakePlanner.sleptFor(lastTick: lastTickAt, now: now) {
+            // Ticks come at least once a minute while tracking; a long gap means iOS suspended us.
+            log.add("app", "asleep for \(gap / 60_000) min (iOS suspended the app)")
+            if gap >= Int64(machine.tunables?.watchdog ?? TunableDefaults.watchdogS) * 1000 {
+                notifier.resumedAfterRestart()  // the safety-net notice went off meanwhile: replace it
+            }
+        }
+        lastTickAt = now
         wakeTimer = nil
         refreshBattery()
-        machine.tick(now: nowMs())
+        machine.tick(now: now)
         process("tick")
         if machine.isTracking {
             uploader.maybePeriodicFlush()
