@@ -8,6 +8,7 @@
 //   MOCK_SCENARIO=boundary-only         # package with no runs or lifts
 //   MOCK_SCENARIO=3d                    # adds made-up terrain and imagery
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
+//   MOCK_STEP_MS=1000                   # track density (default one fix every 3 s)
 //   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
 import { createServer, request as httpRequest } from 'node:http';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
@@ -232,7 +233,7 @@ function lastSeen(riderId, now = Date.now()) {
   };
 }
 
-function trackFor(riderId, from, to, step = 3000) {
+function trackFor(riderId, from, to, step = Number(process.env.MOCK_STEP_MS || 3000)) {
   const tr = { rider_id: riderId, t: [], lat: [], lon: [], alt: [], spd: [], src: [] };
   const end = Math.min(to, STOP_AT[riderId] ?? to);
   for (let t = Math.ceil(from / step) * step; t <= end; t += step) {
@@ -460,7 +461,12 @@ const err = (res, code, error, message) => json(res, code, { error, message });
 const AVATAR = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9ec5ff"/><stop offset="1" stop-color="#e8f1ff"/></linearGradient></defs><rect width="96" height="96" fill="url(#g)"/><path d="M0 78 L30 40 L46 58 L62 34 L96 76 L96 96 L0 96Z" fill="#fff"/><path d="M30 40 L38 50 L34 50 L30 46 L26 52Z M62 34 L70 46 L64 44 L60 48 L56 42Z" fill="#c9d6e8"/><circle cx="72" cy="22" r="9" fill="#ffd36e"/></svg>`;
 
 const clients = new Set();
+// Test controls (POST /dev/control): freeze open streams (a dead line that
+// still looks open), fail page loads with a status, or slow every API call.
+const frozen = new WeakSet();
+const CONTROL = { navigateStatus: 0, slowMs: 0 };
 function send(res, type, data) {
+  if (frozen.has(res)) return;
   res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 }
 
@@ -479,6 +485,14 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
   if (PROXY && (p.startsWith('/api/') || p.startsWith('/packages/'))) return proxy(req, res);
+  if (p === '/dev/control' && req.method === 'POST') {
+    const b = (await readBody(req)) || {};
+    if (b.freeze) for (const c of clients) frozen.add(c);
+    if ('navigate_status' in b) CONTROL.navigateStatus = Number(b.navigate_status) || 0;
+    if ('slow_ms' in b) CONTROL.slowMs = Number(b.slow_ms) || 0;
+    res.writeHead(204); return res.end();
+  }
+  if (CONTROL.slowMs && p.startsWith('/api/') && p !== '/api/stream') await new Promise((r) => setTimeout(r, CONTROL.slowMs));
   try {
     if (p === '/api/health') return json(res, 200, { ok: true, version: '0.2.3' });
     if (p === '/api/group') return json(res, 200, group);
@@ -567,6 +581,14 @@ const server = createServer(async (req, res) => {
       DEVICES.set(body.device_id, out);
       return json(res, 200, out);
     }
+    if (p === '/api/tracker/config') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      return json(res, 200, {
+        rider_id: who, server_time: Date.now(), trip: trip(), boundary: boundaryGeo.features[0].geometry,
+        tunables: { fix_interval_ms: 1000, pause_after_still_s: 120, outside_stop_s: 300, outside_min_accuracy_m: 50, day_over_after_min: 90, live_interval_s: 45, stale_after_s: 180, battery_low_pct: 20, battery_low_fix_interval_ms: 30000, battery_stop_pct: 10, jump_min_airtime_ms: 250, batch_max_points: 3600, max_chunk_bytes: 8388608 },
+      });
+    }
     if (p === '/api/push/vapid-key') return json(res, 200, { public_key: vapidRaw });
     if (p === '/api/device/push') {
       if (!riderFor(req)) return err(res, 401, 'unauthorized', 'no token');
@@ -624,6 +646,10 @@ async function serveStatic(p, res) {
   } catch {
     file = join(DIST, 'index.html'); // SPA fallback
   }
+  if (CONTROL.navigateStatus && file.endsWith('index.html')) {
+    res.writeHead(CONTROL.navigateStatus, { 'content-type': 'text/plain' });
+    return res.end('Bad gateway');
+  }
   try {
     const body = await readFile(file);
     res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream' });
@@ -646,7 +672,7 @@ setInterval(() => {
     for (const c of clients) send(c, 'ping', { ping });
   }
 }, PING_MS);
-setInterval(() => { for (const c of clients) c.write(': keepalive\n\n'); }, 20_000);
+setInterval(() => { for (const c of clients) if (!frozen.has(c)) c.write(': keepalive\n\n'); }, Number(process.env.MOCK_KEEPALIVE_MS || 20_000));
 // Late data now and then, so the map tops up the day.
 setInterval(() => {
   const r = RIDERS[Math.floor(Math.random() * 2)];

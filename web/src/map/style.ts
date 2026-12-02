@@ -51,8 +51,9 @@ export function baseStyle(glyphs: string): StyleSpecification {
       runs: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       lifts: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       stations: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
-      tracks: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
+      tracks: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.5 },
       'tracks-edge': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+      'tracks-tail': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': C.bg } },
@@ -147,6 +148,17 @@ export function baseStyle(glyphs: string): StyleSpecification {
         id: 'tracks-edge-casing', type: 'line', source: 'tracks-edge',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 4, 15, 8, 17, 11] },
+      },
+      // Live points since the last full redraw, folded in every few minutes.
+      {
+        id: 'tracks-tail-casing', type: 'line', source: 'tracks-tail',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 4, 15, 8, 17, 11] },
+      },
+      {
+        id: 'tracks-tail', type: 'line', source: 'tracks-tail',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.2, 15, 4.5, 17, 7] },
       },
       {
         id: 'tracks-edge', type: 'line', source: 'tracks-edge',

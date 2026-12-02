@@ -41,15 +41,16 @@ export function whenLoaded(): Promise<void> {
 type FC = GeoJSON.FeatureCollection;
 const emptyFC = (): FC => ({ type: 'FeatureCollection', features: [] });
 
+/** A package GeoJSON file. Network trouble throws (the caller retries); a missing file is empty. */
 async function fetchGeo(url: string): Promise<FC> {
-  try {
-    const res = await fetch(absUrl(url));
-    if (!res.ok) return emptyFC();
-    const g = await res.json();
-    if (g?.type === 'FeatureCollection') return g;
-    if (g?.type === 'Feature') return { type: 'FeatureCollection', features: [g] };
-    if (g?.type) return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: g }] };
-  } catch { /* fall through */ }
+  const res = await fetch(absUrl(url));
+  if (res.status === 404) return emptyFC();
+  if (!res.ok) throw new Error(`package file ${res.status}`);
+  let g: { type?: string } | null;
+  try { g = await res.json(); } catch { return emptyFC(); }
+  if (g?.type === 'FeatureCollection') return g as FC;
+  if (g?.type === 'Feature') return { type: 'FeatureCollection', features: [g as GeoJSON.Feature] };
+  if (g?.type) return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: g as GeoJSON.Geometry }] };
   return emptyFC();
 }
 

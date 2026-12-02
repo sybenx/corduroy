@@ -48,8 +48,9 @@ const DESKTOP = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }
 const ok = (cond, what) => { console.log(`${cond ? 'PASS' : 'FAIL'} ${what}`); if (!cond) process.exitCode = 1; };
 
 /** Open a page, run fn(page, shot), close the context. */
-async function session(name, ctxOpts, path, fn, { map = true } = {}) {
+async function session(name, ctxOpts, path, fn, { map = true, setup } = {}) {
   const ctx = await browser.newContext({ ...ctxOpts, locale: 'en-US', timezoneId: 'America/Denver' });
+  if (setup) await setup(ctx);
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -187,6 +188,7 @@ try {
 
   if (want('join')) {
     await session('phone', PHONE, '/', async (page, shot) => {
+      const pinsBefore = await page.locator('.mpin').count();
       await page.locator('.join-btn').click();
       await page.locator('.field input').fill('wrong');
       await page.locator('.dialog .btn.primary').click();
@@ -201,7 +203,22 @@ try {
       await page.locator('.dialog .btn.primary').click();
       await page.waitForSelector('.dialog-head h2:has-text("You\'re in")', { timeout: 8000 });
       ok((await page.evaluate(() => localStorage.getItem('corduroy.token')))?.startsWith('dev-token-'), 'joining stores the token');
+      const more = await page.waitForFunction((n) => document.querySelectorAll('.mpin').length > n, pinsBefore, { timeout: 10_000 }).then(() => true, () => false);
+      ok(more, 'joining brings in photos shared with the group, no reload');
       await shot('joined', 400);
+    });
+  }
+
+  if (want('join')) {
+    // Review fix 3: a token handed over after load (the Android app) also reloads the day.
+    await session('phone', PHONE, '/', async (page) => {
+      await dragTo(page, 0.97);
+      const before = await page.locator('.mpin').count();
+      const tBefore = await page.locator('.tl-time b').textContent();
+      await page.evaluate(() => window.Corduroy.setToken('dev-token'));
+      const more = await page.waitForFunction((n) => document.querySelectorAll('.mpin').length > n, before, { timeout: 10_000 }).then(() => true, () => false);
+      ok(more, 'Corduroy.setToken after load brings in the private photos');
+      ok(await page.locator('.tl-time b').textContent() === tBefore, 'the replay time stays where it was');
     });
   }
 
@@ -210,17 +227,101 @@ try {
     await session('desktop', DESKTOP, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
   }
 
-  if (want('offline')) {
+  if (want('retry')) {
+    // Review fix 1: every first-load request fails once; the map still fills in.
+    const failOnce = (ctx, glob, test = () => true) => {
+      let n = 0;
+      return ctx.route(glob, (route) => (test(route.request().url()) && n++ === 0 ? route.abort('connectionreset') : route.continue()));
+    };
+    await session('phone', PHONE, '/', async (page) => {
+      const ready = await page.waitForFunction(() => {
+        const m = window.corduroyMap;
+        return document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge'
+          && m?.querySourceFeatures('runs').length > 0 && m?.querySourceFeatures('tracks').length > 0;
+      }, null, { timeout: 30_000, polling: 500 }).then(() => true, () => false);
+      ok(ready, 'first-load failures (trips, package, boundary, day, stream) retry until the map is full');
+      const topUp = await page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}\?since=/.test(r.url()), { timeout: 20_000 }).catch(() => null);
+      ok(!!topUp, 'top-ups run after a failed first day load');
+    }, {
+      map: false,
+      setup: async (ctx) => {
+        await failOnce(ctx, '**/api/trips');
+        await failOnce(ctx, '**/api/stream*');
+        await failOnce(ctx, '**/api/resorts/*/package');
+        await failOnce(ctx, '**/boundary.geojson*');
+        await failOnce(ctx, '**/api/trips/*/days/*', (u) => !u.includes('since='));
+      },
+    });
+  }
+
+  if (want('stream')) {
+    // Review fix 5: a dead stream that still looks open is noticed, token or not.
+    const control = (b) => fetch(BASE + '/dev/control', { method: 'POST', body: JSON.stringify(b) });
+    const isStream = (r) => r.url().includes('/api/stream');
+    await session('phone', PHONE, '/?silence_ms=5000', async (page) => {
+      await page.waitForSelector('.pill.live', { timeout: 15_000 });
+      const reopened = page.waitForRequest(isStream, { timeout: 15_000 }).then(() => true, () => false);
+      await control({ freeze: true });
+      ok(await reopened, 'a silent stream is reopened (viewer without a token)');
+      ok(await page.waitForSelector('.pill.live', { timeout: 15_000 }).then(() => true, () => false), 'and the map is Live again');
+      const setVis = (v) => page.evaluate((v) => {
+        Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, v);
+      await setVis('hidden');
+      await page.waitForTimeout(21_000);
+      const back = page.waitForRequest(isStream, { timeout: 2500 }).then(() => true, () => false);
+      await setVis('visible');
+      ok(await back, 'back after 20 s in the background: reconnects at once');
+    });
+  }
+
+  if (want('sw')) {
+    // Review fix 6: the saved copy wins over a hanging or failing network.
+    const control = (b) => fetch(BASE + '/dev/control', { method: 'POST', body: JSON.stringify(b) });
+    const mapUp = (page, ms) => page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge'
+      && window.corduroyMap?.querySourceFeatures('runs').length > 0, null, { timeout: ms, polling: 250 }).then(() => true, () => false);
     await session('phone', PHONE, '/', async (page, shot, ctx) => {
-      // First open saves the map; then the connection goes away.
-      const cached = await page.waitForFunction(async () => (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')), null, { timeout: 20_000, polling: 500 }).then(() => true, () => false);
-      ok(cached, 'resort package saved on first open');
-      await page.waitForTimeout(5000);
+      await page.waitForSelector('.toast:has-text("Map saved")', { timeout: 40_000 });
+      try {
+        await control({ navigate_status: 502 });
+        await page.reload({ waitUntil: 'load' }).catch(() => {});
+        ok(await mapUp(page, 15_000), 'a 502 on page load shows the saved map, not the error');
+        await control({ navigate_status: 0, slow_ms: 12_000 });
+        const t0 = Date.now();
+        await page.reload({ waitUntil: 'load' }).catch(() => {});
+        const up = await mapUp(page, 9_000);
+        ok(up, `with every request hanging, the saved copy shows within seconds (${Math.round((Date.now() - t0) / 1000)} s)`);
+        await control({ slow_ms: 0 });
+        await ctx.setOffline(true);
+        await page.goto(BASE + '/api/trips/x/days/2026-01-01/media.zip').catch(() => {});
+        const html = await page.content().catch(() => '');
+        ok(!html.includes('id="map"'), 'with no signal a Save link to a file does not get the map page');
+      } finally {
+        await ctx.setOffline(false);
+        await control({ navigate_status: 0, slow_ms: 0 });
+      }
+    });
+  }
+
+  if (want('offline')) {
+    // Review fix 2: after one visit, "Map saved" means a reload with no signal works.
+    await session('phone', PHONE, '/', async (page, shot, ctx) => {
+      const saved = await page.waitForSelector('.toast:has-text("Map saved")', { timeout: 40_000 }).then(() => true, () => false);
+      ok(saved, '"Map saved" shows after the first visit');
       await ctx.setOffline(true);
       await page.reload({ waitUntil: 'load' }).catch(() => {});
-      await page.waitForTimeout(4000);
-      const lines = await page.evaluate(() => window.corduroyMap?.querySourceFeatures?.('runs').length ?? 0);
-      ok(lines > 0, `map draws with no signal (${lines} run pieces)`);
+      const ready = await page.waitForFunction(() => {
+        const m = window.corduroyMap;
+        return document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && !document.querySelector('.notice')
+          && m?.querySourceFeatures('runs').length > 0 && m?.querySourceFeatures('tracks').length > 0;
+      }, null, { timeout: 20_000, polling: 500 }).then(() => true, () => false);
+      ok(ready, 'with no signal the reloaded map has the trip, runs and today\'s tracks');
+      await page.locator('.ctl[title="Chat"]').click();
+      const msgs = await page.waitForSelector('.chat .msg', { timeout: 5000 }).then(() => true, () => false);
+      ok(msgs, 'with no signal chat shows the last messages');
+      await page.locator('.chat-head .icon-btn').click();
+      ok(await page.locator('.pill.warn', { hasText: 'Offline' }).count() === 1, 'top bar says Offline');
       await shot('offline', 500);
       await ctx.setOffline(false);
     });

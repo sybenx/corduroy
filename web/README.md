@@ -70,22 +70,41 @@ localhost):
 
 - **App shell** (page, scripts, styles, label font, icons): cached on install,
   plus whatever the first visit loaded before the worker took over.
-- **Resort package**: after the map loads the package, the page posts the
-  manifest to the worker, which fetches every file whole (boundary, runs,
-  lifts, terrain and imagery PMTiles) into `corduroy-pkg-<resort>-<version>`.
-  Range requests from the PMTiles reader are answered by slicing the cached
-  file. A new `package_version` means a new cache; the old one is dropped. The
-  first time it finishes, the map says "Map saved. It works without signal
-  now."
-- **Trips, days, chat, group**: network first, last copy when offline. Photo
-  previews and avatars: last copy at once, refreshed behind.
+- **Resort package**: after the map loads the package, the page fetches every
+  file whole (boundary, runs, lifts, terrain and imagery PMTiles) into
+  `corduroy-pkg-<resort>-<version>` and asks for persistent storage. The
+  worker answers the PMTiles reader's Range requests by slicing the cached
+  file. A new `package_version` means a new cache; the old one is dropped.
+- **"Map saved"**: shown only once a reload with no signal would work: the
+  package is saved, the worker controls the page, and the trip list, chat,
+  group and shown day have been fetched again through it. The last trip list
+  is also kept in localStorage, used when the trip list can't load.
+- **Trips, days, chat, group, package manifest, page loads**: network first,
+  but after 3 s, or on a 5xx (the tunnel's 502/530), the saved copy is served
+  and the network finishes behind. Only the app's own pages fall back to the
+  saved page. Photo previews and avatars: last copy at once, refreshed behind.
 - **Live stream**: never cached. With no signal the top bar says Offline.
 
-## Push payload the worker expects
+## Staying live
 
-The contract does not describe the push body yet (see `CONTRACT-REQUESTS.md`).
-The worker reads JSON `{ "title", "body", "tag"?, "url"? }`, falls back to the
-plain text as the body, and opens the map with chat open on tap.
+- First-load requests (trip list, package and its files, the day) are retried
+  with backoff and when the device comes back online; a top-up with no cursor
+  loads the day whole.
+- The live stream is always read with `fetch` (the header only with a token),
+  so a connection silent for 50 s (keepalives come every 20 s) is reopened for
+  every viewer. Coming back after 20 s in the background reconnects at once.
+- A new token (web join, `Corduroy.setToken`) reloads the shown day whole,
+  keeping the replay time, so photos shared with the group appear at once.
+- Drawing: the settled day is one source rebuilt per day load or top-up;
+  live points go to a small tail source folded in every few minutes; replay
+  changes filters at most four times a second. A top-up track with
+  `full: true` replaces the rider's track.
+
+## Chat alert payload
+
+The worker reads the contract's `PushNote` (`title`, `body`, `tag`, `url`,
+`message_id`) from the push body, falls back to plain text as the body, and
+on tap focuses an open map (opening chat) or opens `url`.
 
 ## Develop without the server
 
@@ -108,6 +127,11 @@ for Maya. Options:
 | `MOCK_SCENARIO=3d` | Adds made-up terrain and imagery PMTiles, built in memory at start (a few seconds). |
 | `MOCK_PROXY=http://xumbrel:7490` | Serve `dist/` but pass `/api` and `/packages` to a real server. |
 | `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
+| `MOCK_STEP_MS=200` | Denser tracks (default one fix every 3 s), for performance checks. |
+
+`POST /dev/control` with JSON `{ "freeze": true }` (open streams go silent
+without closing), `{ "navigate_status": 502 }` (page loads fail) or
+`{ "slow_ms": 12000 }` (API calls hang) drives the headless checks.
 
 Point the dev server at a real server instead: `CORDUROY_API=https://host npm run dev`.
 
@@ -119,13 +143,16 @@ npm run shots -- replay chat                # only some groups
 ```
 
 Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
-`offline`, `3d`, `boundary`. Starts the mock, drives headless Chromium
+`retry`, `stream`, `sw`, `offline`, `3d`, `boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
 width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
 others: the token handover, the day top-up after `day_updated`, LIVE and the
 riding-now banner, that the slider stays put until dragged, the day picker,
 sending chat, chat hidden after the replay time, photo pins and save links,
-video playback, the join flow, offline map drawing, and reconnecting. It
+video playback, the join flow (and a token handed over after load bringing
+in private photos), first-load failures retrying, a silent stream reopening,
+the saved copy winning over a 502 or a hanging network, a reload with no
+signal after "Map saved", and reconnecting. It
 closes the browser and the mock on exit, also on failure.
 
 `node dev/probe.mjs <scenario> <width> <height> [rider | js:<code>]` opens one

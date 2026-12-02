@@ -61,7 +61,7 @@ function Slider({ lo, hi, live }: { lo: number; hi: number; live: boolean }) {
       aria-valuenow={T}
       aria-valuetext={live ? 'Now' : fmt.clock(T)}
       onKeyDown={onKey}
-      onPointerDown={(e) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); setDrag(true); fromX(e.clientX); }}
+      onPointerDown={(e) => { try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* synthetic or lost pointer */ } setDrag(true); fromX(e.clientX); }}
       onPointerMove={(e) => { if (drag) fromX(e.clientX); }}
       onPointerUp={() => setDrag(false)}
       onPointerCancel={() => setDrag(false)}

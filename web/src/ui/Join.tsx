@@ -8,14 +8,18 @@ import { enablePush, isHomeScreenApp, isIphone, pushSupported } from '../push';
 import { Avatar, useEscape, useStore } from './common';
 import { IconBell, IconClose } from './icons';
 
+// Made once and kept; remembered in memory too, so a storage failure never
+// turns a retry into a second device (and a second rider).
+let device: string | null = null;
 function deviceId(): string {
+  if (device) return device;
   try {
-    let d = localStorage.getItem('corduroy.device');
-    if (!d) { d = uuid(); localStorage.setItem('corduroy.device', d); }
-    return d;
+    device = localStorage.getItem('corduroy.device');
+    if (!device) { device = uuid(); localStorage.setItem('corduroy.device', device); }
   } catch {
-    return uuid();
+    device = device ?? uuid();
   }
+  return device;
 }
 
 function errorText(e: unknown): string {

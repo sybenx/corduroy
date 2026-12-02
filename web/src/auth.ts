@@ -47,7 +47,8 @@ export function initToken() {
     const params = new URLSearchParams(hash);
     const t = params.get('token');
     if (t !== null) {
-      setToken(t);
+      // An empty `#token=` is ignored, not taken as "forget the token".
+      if (t.trim()) setToken(t);
       params.delete('token');
       const rest = params.toString();
       history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : ''));

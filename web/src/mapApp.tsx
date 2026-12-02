@@ -1,7 +1,7 @@
 // The live map: everything except the landing page, loaded as one chunk.
 import { render } from 'preact';
 import { createMap } from './map/map';
-import { drawTracks, updateTrackTime } from './map/tracks';
+import { drawTail, drawTracks, updateTrackTime } from './map/tracks';
 import { drawRiders } from './map/riders';
 import { drawMedia } from './map/media';
 import { state, subscribe } from './store';
@@ -12,11 +12,17 @@ export function startMap() {
   const map = createMap(document.getElementById('map')!);
 
   let lastRev = -1;
+  let lastTail = -1;
   subscribe(() => {
     if (state.tracksRev !== lastRev) {
       lastRev = state.tracksRev;
+      lastTail = state.tailRev;
       drawTracks();
-    } else updateTrackTime();
+    } else if (state.tailRev !== lastTail) {
+      lastTail = state.tailRev;
+      drawTail();
+    }
+    updateTrackTime();
     drawRiders();
     drawMedia();
     measure();
