@@ -181,13 +181,19 @@ class _Features(osmium.SimpleHandler):
         (self.runs if kind == "run" else self.lifts).append(f)
 
     def route_features(self) -> list[dict]:
+        """Route relations, minus member ways already drawn as pistes of their
+        own (those get the route's name instead), so no trail is drawn twice."""
+        emitted = {int(f["properties"]["osm_id"].split("/")[1]) for f in self.runs
+                   if f["properties"]["osm_id"].startswith("way/")}
         out = []
         for rid, rel in self.routes.relations.items():
-            lines = [self.member_lines[w] for w in rel["ways"] if w in self.member_lines]
-            if not lines:
-                self.skipped["route without geometry"] += 1
-                continue
             if rel["tags"].get("piste:abandoned") == "yes":
+                continue
+            lines = [self.member_lines[w] for w in rel["ways"]
+                     if w in self.member_lines and w not in emitted]
+            if not lines:
+                if not any(w in emitted for w in rel["ways"]):
+                    self.skipped["route without geometry"] += 1
                 continue
             out.append({"type": "Feature",
                         "properties": _props("run", _osm_id("relation", rid), rel["tags"]),
