@@ -42,7 +42,7 @@ import org.json.JSONObject
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun MapScreen(onClose: () -> Unit) {
+fun MapScreen(path: String = "/", onClose: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     val base = remember { prefs.server.trimEnd('/') }
@@ -79,7 +79,9 @@ fun MapScreen(onClose: () -> Unit) {
                         }
                     }
                     setDownloadListener { url, _, disposition, mime, _ -> download(ctx, url, disposition, mime) }
-                    loadUrl(if (token != null) "$base/#token=${Uri.encode(token)}" else "$base/")
+                    val start = base + "/" + path.trimStart('/')
+                    // The page's own fragment wins; setToken after load covers that case.
+                    loadUrl(if (token != null && '#' !in start) "$start#token=${Uri.encode(token)}" else start)
                     web = this
                 }
             },

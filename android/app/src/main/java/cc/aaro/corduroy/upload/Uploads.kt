@@ -49,6 +49,24 @@ object Uploads {
         WorkManager.getInstance(context).enqueueUniqueWork("events", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
 
+    /** Photo and video previews on any network, then originals by the wifi/cell rule. */
+    fun kickMedia(context: Context) {
+        val req = OneTimeWorkRequestBuilder<cc.aaro.corduroy.media.MediaPreviewWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("media-previews", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    fun kickMediaOriginals(context: Context, replace: Boolean = false) {
+        val req = OneTimeWorkRequestBuilder<cc.aaro.corduroy.media.MediaOriginalWorker>()
+            .setConstraints(pointsConstraints(context))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork("media-originals", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
+    }
+
     /** Backstop in case a one-off upload was lost: every hour, same network rule. */
     fun schedulePeriodic(context: Context, update: Boolean = false) {
         val req = PeriodicWorkRequestBuilder<PointsWorker>(1, TimeUnit.HOURS)
@@ -109,6 +127,12 @@ class PointsWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         prefs.lastUploadProblem = "Server answered ${r.code}"
         if (r.code == 401) prefs.needsJoin = true
+        if (r.code == 413 || r.code == 422) {
+            // Refused for good: keep the rows on the phone, but out of the way of later batches.
+            dao.quarantine(id)
+            DebugLog.log("Batch ${id.take(8)} of ${rows.size} points refused for good (HTTP ${r.code}); set aside")
+            return true
+        }
         DebugLog.log("Upload of ${rows.size} points refused: HTTP ${r.code} ${r.errorCode() ?: ""}")
         return false
     }

@@ -1,6 +1,11 @@
 package cc.aaro.corduroy.core
 
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * What the machine asks the phone to do. The Android service implements it;
@@ -10,10 +15,10 @@ interface TrackerPorts {
     /** GPS on at [intervalMs], or off. */
     fun gps(on: Boolean, intervalMs: Long)
 
-    /** Arm or disarm the motion sensor that wakes a Paused tracker. */
+    /** Arm or disarm the motion sensor (one-shot: re-armed after each paused check). */
     fun motion(armed: Boolean)
 
-    /** Store one fix (always inside boundary plus buffer). */
+    /** Store one fix (always inside boundary plus buffer, never worse than record_max_accuracy_m). */
     fun record(fix: Fix)
 
     fun live(ping: LivePing)
@@ -24,7 +29,7 @@ interface TrackerPorts {
 
     fun save(s: Session)
 
-    /** Wake the machine with [tick] at this UTC ms even if the phone sleeps. Null cancels. */
+    /** Wake the machine with [TrackerMachine.tick] at this UTC ms even if the phone sleeps. Null cancels. */
     fun wakeAt(t: Long?)
 
     /** Tracking ended: release GPS, sensors and the foreground service. */
@@ -42,24 +47,38 @@ data class Session(
     val stopReason: StopReason? = null,
     val since: Long = 0,
     val startedAt: Long = 0,
-    /** Resort-local date this session started on, YYYY-MM-DD. */
-    val localDate: String = "",
+    /** Resort-local ski day this session belongs to, YYYY-MM-DD. */
+    val skiDate: String = "",
     val dayOverAt: Long = 0,
     val lowPower: Boolean = false,
-    /** Last time GPS showed real movement (or the grace start of Riding). */
+    /** Last time movement counted (or the start of Riding). */
     val lastMoveAt: Long = 0,
-    /** Where the rider was when movement was last seen. */
-    val anchor: Fix? = null,
+    /** Reference fix for movement; a moved fix replaces it. */
+    val ref: Fix? = null,
+    /** Good fixes in a row beyond the movement radius from [ref]. */
+    val beyond: Int = 0,
+    val lastGoodFixAt: Long = 0,
     /** First good fix outside boundary plus buffer, with no good inside fix since. */
     val outsideSince: Long? = null,
-    /** Latest fix inside boundary plus buffer. Never a fix from outside. */
+    /** A second good outside fix came at least the confirm time after [outsideSince]. */
+    val outsideConfirmed: Boolean = false,
+    /** Latest recordable fix inside boundary plus buffer. Never a fix from outside. */
     val lastFix: Fix? = null,
     val lastFixAt: Long = 0,
     val lastLiveAt: Long = 0,
     val lastBattery: Int? = null,
-    val probing: Boolean = false,
-    val probeStartedAt: Long = 0,
-    val nextProbeAt: Long = 0,
+    // Paused checks
+    val checking: Boolean = false,
+    val checkStartedAt: Long = 0,
+    val checkSawGood: Boolean = false,
+    val nextCheckAt: Long = 0,
+    val checkGapS: Long = 0,
+    val lastCheckEndAt: Long = 0,
+    /** The pause came from missing fixes (no good fix for the whole window): checks stay frequent. */
+    val pausedNoFix: Boolean = false,
+    /** Barometer reading at the last check (or the pause), hPa. */
+    val checkPressure: Double? = null,
+    val fault: TrackerFault? = null,
 )
 
 sealed class StartResult {
@@ -67,8 +86,12 @@ sealed class StartResult {
     data class Refused(val why: String) : StartResult()
 }
 
+/** The ski day a config describes for a moment in time. */
+data class DayPlan(val zone: ZoneId, val close: LocalTime, val skiDay: LocalDate, val dayOverAt: Long)
+
 /**
- * The tracker state machine: Off, Riding, Paused, Stopped.
+ * The tracker state machine: Off, Riding, Paused, Stopped, following the rules
+ * in the contract's `Tunables` description so Android and iPhone match.
  *
  * Single-threaded: call it from one thread only. Every input reads the clock
  * itself, so tests drive it with a fake clock and fake battery.
@@ -85,30 +108,66 @@ class TrackerMachine(
 
     private val t: Tunables get() = config?.tunables ?: Tunables()
 
+    /** Latest barometer reading (fed while GPS is on). Not persisted. */
+    private var pressureNow: Double? = null
+
+    // ------------------------------------------------------------------ rules
+
+    fun isGood(fix: Fix, tun: Tunables = t) = fix.acc != null && fix.acc <= tun.outsideMinAccuracyM
+
+    private fun recordable(fix: Fix) = fix.acc == null || fix.acc <= t.recordMaxAccuracyM
+
+    /** Meters past boundary plus buffer (0 or less means inside); null when there is no boundary. */
+    fun pastEdgeM(cfg: TrackerConfig, fix: Fix): Double? {
+        val area = cfg.area ?: return null
+        return area.distanceOutsideM(fix.lat, fix.lon) - (cfg.trip?.bufferM ?: 0.0)
+    }
+
+    fun dayPlan(cfg: TrackerConfig, now: Long): DayPlan? {
+        val trip = cfg.trip ?: return null
+        val zone = DayRules.zone(trip.timezone) ?: return null
+        val close = DayRules.close(trip.liftsClose) ?: return null
+        val after = cfg.tunables.dayOverAfterMin
+        val day = DayRules.skiDay(now, close, zone, after)
+        return DayPlan(zone, close, day, DayRules.dayOverAt(day, close, zone, after))
+    }
+
+    private fun speedMove(fix: Fix): Boolean {
+        val spd = fix.spd ?: return false
+        val sa = fix.spdAcc ?: return false
+        val acc = fix.acc ?: return false
+        return spd >= t.moveSpeedMps && sa <= spd / 2 && acc <= t.goodFixAccuracyM
+    }
+
+    private fun beyondRadius(ref: Fix, fix: Fix) =
+        distanceM(ref, fix) > max(t.moveRadiusM, (ref.acc ?: 0.0) + (fix.acc ?: 0.0))
+
+    private fun confirmMs() = min(Rules.OUTSIDE_CONFIRM_MS, t.outsideStopS * 1000 / 2)
+
     // ------------------------------------------------------------------ START
 
     /** Checks that need no location. Null when START may go ahead. */
     fun startBlocker(cfg: TrackerConfig?, now: Long = clock.now()): String? {
-        val trip = cfg?.trip
         if (cfg == null) return "Can't reach the server yet. Connect once to get today's plan."
-        if (trip == null || cfg.area == null) return "No trip is planned right now."
-        val today = DayRules.localDate(now, trip.timezone)
+        val trip = cfg.trip ?: return "No trip is planned right now."
+        if (cfg.area == null) return "Can't read the ${trip.resortName} area yet. Ask whoever set up the trip to check it."
+        val plan = dayPlan(cfg, now)
+            ?: return "Can't read when ${trip.resortName} closes. Ask whoever set up the trip to check it."
         val start = DayRules.parseDate(trip.startDate)
         val end = DayRules.parseDate(trip.endDate)
-        if (start != null && today.isBefore(start)) {
+        if (start != null && plan.skiDay.isBefore(start)) {
             return "Your ${trip.resortName} trip starts ${DayRules.dateText(start)}."
         }
-        if (end != null && today.isAfter(end)) return "Your ${trip.resortName} trip has ended."
-        val over = DayRules.dayOverAt(today, trip.liftsClose, trip.timezone, cfg.tunables.dayOverAfterMin)
-        if (now >= over) return "Lifts are closed for today. START works again tomorrow."
+        if (end != null && plan.skiDay.isAfter(end)) return "Your ${trip.resortName} trip has ended."
+        if (now >= plan.dayOverAt) return "Lifts are closed for today. START works again tomorrow."
         val b = battery.read()
-        if (b != null && !b.charging && b.percent < cfg.tunables.batteryStopPct) {
+        if (b != null && !b.charging && b.percent <= cfg.tunables.batteryStopPct) {
             return "Battery is at ${b.percent}%. Charge it a bit, then tap START."
         }
         return null
     }
 
-    /** START tapped. [fix] is a fresh position, or null when none could be found. */
+    /** START tapped. [fix] is a fresh position, or null when none came within start_fix_timeout_s. */
     fun start(cfg: TrackerConfig?, fix: Fix?): StartResult {
         val now = clock.now()
         if (session.state.active) return StartResult.Started
@@ -116,41 +175,39 @@ class TrackerMachine(
         cfg!!
         val trip = cfg.trip!!
         if (fix == null) return refuse("Couldn't find your location. Try again outside.")
-        val past = cfg.area!!.distanceOutsideM(fix.lat, fix.lon) - trip.bufferM
-        if (past > 0) {
+        val past = pastEdgeM(cfg, fix)!!
+        val good = isGood(fix, cfg.tunables)
+        // A rough fix refuses only when it is outside by more than its own accuracy.
+        if (if (good) past > 0 else past > (fix.acc ?: 0.0)) {
             return refuse("START works once you're at ${trip.resortName}. You're ${distanceText(past)} away.")
         }
         config = cfg
-        val today = DayRules.localDate(now, trip.timezone)
+        val plan = dayPlan(cfg, now)!!
         val b = battery.read()
+        val keepIt = past <= 0 && (fix.acc == null || fix.acc <= cfg.tunables.recordMaxAccuracyM)
         session = Session(
             state = TrackerState.RIDING,
             reason = "Started",
             since = now,
             startedAt = now,
-            localDate = today.toString(),
-            dayOverAt = DayRules.dayOverAt(today, trip.liftsClose, trip.timezone, t.dayOverAfterMin),
-            lowPower = b != null && !b.charging && b.percent < t.batteryLowPct,
+            skiDate = plan.skiDay.toString(),
+            dayOverAt = plan.dayOverAt,
+            lowPower = b != null && !b.charging && b.percent <= t.batteryLowPct,
             lastMoveAt = now,
-            anchor = fix,
-            lastFix = fix,
-            lastFixAt = now,
+            ref = if (good) fix else null,
+            lastGoodFixAt = if (good) now else 0,
+            lastFix = if (keepIt) fix else null,
+            lastFixAt = if (keepIt) now else 0,
             lastBattery = b?.percent,
         )
-        ports.log("START at ${trip.resortName}; day over at ${DayRules.clockText(session.dayOverAt, trip.timezone)}")
-        ports.record(fix)
+        ports.log("START at ${trip.resortName}; day over at ${DayRules.clockText(session.dayOverAt, plan.zone)}")
+        if (keepIt) ports.record(fix)
         ports.motion(false)
         ports.gps(true, interval())
         announce()
         sendLive(now, force = true)
         persist()
         return StartResult.Started
-    }
-
-    /** Meters past boundary plus buffer (0 or less means inside). */
-    fun pastEdgeM(cfg: TrackerConfig, fix: Fix): Double {
-        val area = cfg.area ?: return 0.0
-        return area.distanceOutsideM(fix.lat, fix.lon) - (cfg.trip?.bufferM ?: 0.0)
     }
 
     private fun refuse(why: String): StartResult {
@@ -168,54 +225,71 @@ class TrackerMachine(
     fun onFix(fix: Fix) {
         val s = session
         if (!s.state.active) return
-        if (s.state == TrackerState.PAUSED && !s.probing) return
+        if (s.state == TrackerState.PAUSED && !s.checking) return
         val cfg = config ?: return
         val now = clock.now()
-        val buffer = cfg.trip?.bufferM ?: 0.0
-        val past = (cfg.area?.distanceOutsideM(fix.lat, fix.lon) ?: 0.0) - buffer
-        val inside = past <= 0
-        val good = fix.acc != null && fix.acc <= t.outsideMinAccuracyM
+        fix.p?.let { pressureNow = it }
+        val past = pastEdgeM(cfg, fix)
+        val inside = past != null && past <= 0
+        val good = isGood(fix)
 
         var n = s
-        if (good) {
-            if (!inside && n.outsideSince == null) {
-                n = n.copy(outsideSince = now)
-                ports.log("Outside the area, ${distanceText(past)} past the edge (acc ${fix.acc?.toInt()} m)")
-            } else if (inside && n.outsideSince != null) {
-                n = n.copy(outsideSince = null)
+        if (good) n = n.copy(lastGoodFixAt = now)
+        if (good && past != null) {
+            if (!inside) {
+                val since = n.outsideSince
+                if (since == null) {
+                    n = n.copy(outsideSince = now, outsideConfirmed = false)
+                    ports.log("Outside the area, ${distanceText(past)} past the edge (acc ${fix.acc?.toInt()} m)")
+                } else if (!n.outsideConfirmed && now - since >= confirmMs()) {
+                    n = n.copy(outsideConfirmed = true)
+                    ports.log("Still outside after ${(now - since) / 1000} s")
+                }
+            } else if (n.outsideSince != null) {
+                n = n.copy(outsideSince = null, outsideConfirmed = false)
                 ports.log("Back inside the area")
             }
         }
+        session = n
+        if (inside && recordable(fix)) keep(fix, now)
+        if (checkStops(now)) return
 
         if (s.state == TrackerState.PAUSED) {
-            // A look while paused, in case the motion sensor missed a start.
-            session = n
-            if (!good) return
-            val anchor = n.anchor ?: n.lastFix
-            if (anchor == null || moved(anchor, fix)) {
-                if (inside) keep(fix, now)
-                enterRiding("Moving again")
-            } else {
-                endProbe(now, "Still in the same spot")
-            }
-            if (!checkStops(now)) persist()
+            checkFix(fix, good, now)
             return
         }
-
-        // Riding
-        session = n
-        if (inside) keep(fix, now)
-        trackMovement(fix, now)
-        if (checkStops(now)) return
+        trackMovement(fix, good, now)
         sendLive(now)
         persistThrottled(now)
     }
 
-    /** Motion sensor fired. Only matters while Paused. */
+    /** Barometer reading in hPa, fed while the barometer runs (with GPS). */
+    fun onPressure(hPa: Double) {
+        if (hPa > 0) pressureNow = hPa
+    }
+
+    /**
+     * A platform motion signal (significant-motion sensor). While Paused it
+     * triggers a GPS check and resets the check gap to the minimum; it never
+     * resumes Riding by itself.
+     */
     fun onMotion() {
-        if (session.state != TrackerState.PAUSED) return
-        ports.log("Motion sensor: moving")
-        enterRiding("Moving again")
+        val s = session
+        if (s.state != TrackerState.PAUSED) return
+        val now = clock.now()
+        if (s.checking) {
+            session = s.copy(checkGapS = t.pausedCheckMinS)
+            return
+        }
+        ports.log("Motion signal while paused: checking now")
+        val earliest = s.lastCheckEndAt + t.pausedCheckMinS * 1000
+        if (now >= earliest) {
+            session = s.copy(checkGapS = t.pausedCheckMinS)
+            startCheck(now)
+        } else {
+            session = s.copy(checkGapS = t.pausedCheckMinS, nextCheckAt = min(s.nextCheckAt, earliest))
+            persist()
+        }
     }
 
     fun onBattery(b: Battery) {
@@ -224,7 +298,7 @@ class TrackerMachine(
         val now = clock.now()
         if (s.lastBattery != b.percent) session = s.copy(lastBattery = b.percent)
         if (checkStops(now)) return
-        val low = !b.charging && b.percent < t.batteryLowPct
+        val low = !b.charging && b.percent <= t.batteryLowPct
         if (low != session.lowPower) {
             session = session.copy(lowPower = low)
             ports.log(if (low) "Battery ${b.percent}%: saving power, fewer fixes" else "Battery ${b.percent}%: full rate again")
@@ -233,6 +307,26 @@ class TrackerMachine(
             sendLive(now, force = true)
             persist()
         }
+    }
+
+    /**
+     * The phone cannot record right now ([f]), or can again (null). Sends a
+     * live ping and a same-state event when a fault starts; pings carry it
+     * while it lasts, and the first ping without it clears it on the map.
+     */
+    fun setFault(f: TrackerFault?) {
+        val s = session
+        if (!s.state.active || s.fault == f) return
+        val now = clock.now()
+        session = s.copy(fault = f)
+        if (f != null) {
+            ports.log("Can't record: ${f.wire}")
+            announce(fault = f)
+        } else {
+            ports.log("Recording again (${s.fault?.wire} cleared)")
+        }
+        sendLive(now, force = true)
+        persist()
     }
 
     /** Called often while Riding, and by the wake-up alarm while the phone sleeps. */
@@ -251,13 +345,10 @@ class TrackerMachine(
                 }
             }
             TrackerState.PAUSED -> {
-                if (s.probing && now - s.probeStartedAt >= t.probeWindowS * 1000) {
-                    endProbe(now, "No clear fix")
-                } else if (!s.probing && now >= s.nextProbeAt) {
-                    session = s.copy(probing = true, probeStartedAt = now)
-                    ports.log("Paused check: GPS on for a quick look")
-                    ports.gps(true, t.fixIntervalMs)
-                    persist()
+                if (s.checking && now - s.checkStartedAt >= t.gpsWindowS * 1000) {
+                    endCheck(now)
+                } else if (!s.checking && now >= s.nextCheckAt) {
+                    startCheck(now)
                 } else {
                     schedule()
                 }
@@ -266,25 +357,42 @@ class TrackerMachine(
         }
     }
 
-    /** A newer config arrived (tunables retuned, boundary changed). */
+    /**
+     * A newer config arrived. While tracking, one without a usable trip,
+     * boundary or closing time is ignored (the day keeps the one it started
+     * with) and only its tunables are taken.
+     */
     fun updateConfig(cfg: TrackerConfig) {
         val old = config
-        config = cfg
         val s = session
-        if (!s.state.active) return
-        val trip = cfg.trip ?: return
-        val date = DayRules.parseDate(s.localDate) ?: DayRules.localDate(clock.now(), trip.timezone)
-        val over = DayRules.dayOverAt(date, trip.liftsClose, trip.timezone, t.dayOverAfterMin)
-        if (over != s.dayOverAt) {
-            session = s.copy(dayOverAt = over)
-            ports.log("Day over moved to ${DayRules.clockText(over, trip.timezone)}")
+        val now = clock.now()
+        if (s.state.active && (cfg.area == null || dayPlan(cfg, now) == null)) {
+            ports.log("New settings have no usable trip or area; keeping today's")
+            config = (old ?: cfg).copy(tunables = cfg.tunables, serverTime = cfg.serverTime)
+        } else {
+            config = cfg
         }
-        if (old?.tunables != cfg.tunables) {
+        if (!s.state.active) return
+        val c = config!!
+        val trip = c.trip
+        val zone = trip?.let { DayRules.zone(it.timezone) }
+        val close = trip?.let { DayRules.close(it.liftsClose) }
+        val day = DayRules.parseDate(s.skiDate)
+        if (zone != null && close != null && day != null) {
+            val over = DayRules.dayOverAt(day, close, zone, t.dayOverAfterMin)
+            if (over != s.dayOverAt) {
+                session = s.copy(dayOverAt = over)
+                ports.log("Day over moved to ${DayRules.clockText(over, zone)}")
+            }
+        }
+        if (old?.tunables != c.tunables) {
             ports.log("New settings from the server")
-            if (session.state == TrackerState.RIDING) ports.gps(true, interval())
+            if (session.state == TrackerState.RIDING || session.checking) {
+                ports.gps(true, if (session.checking) t.fixIntervalMs else interval())
+            }
         }
         persist()
-        if (!checkStops(clock.now())) schedule()
+        checkStops(now)
     }
 
     /** Pick up a saved session after the process or the phone restarted. */
@@ -298,17 +406,108 @@ class TrackerMachine(
         when (saved.state) {
             TrackerState.RIDING -> {
                 // Give GPS a full window to see movement before pausing.
-                session = saved.copy(lastMoveAt = now, reason = "Back after a restart")
+                session = saved.copy(lastMoveAt = now, beyond = 0, reason = "Back after a restart")
                 ports.motion(false)
                 ports.gps(true, interval())
             }
             TrackerState.PAUSED -> {
-                session = saved.copy(probing = false, nextProbeAt = max(saved.nextProbeAt, now))
+                // Look right away: the rider may have moved while the phone was down.
+                session = saved.copy(checking = false, beyond = 0, nextCheckAt = now)
                 ports.gps(false, 0)
                 ports.motion(true)
             }
             else -> Unit
         }
+        persist()
+    }
+
+    // ------------------------------------------------------------------ movement and checks
+
+    private fun trackMovement(fix: Fix, good: Boolean, now: Long) {
+        if (!good) return
+        val s = session
+        val ref = s.ref
+        when {
+            ref == null -> session = s.copy(ref = fix, beyond = 0)
+            speedMove(fix) -> moved(fix, now)
+            beyondRadius(ref, fix) -> {
+                val k = s.beyond + 1
+                if (k >= Rules.MOVE_CONFIRM_FIXES) moved(fix, now) else session = s.copy(beyond = k)
+            }
+            s.beyond != 0 -> session = s.copy(beyond = 0)
+        }
+    }
+
+    private fun moved(fix: Fix, now: Long) {
+        session = session.copy(ref = fix, beyond = 0, lastMoveAt = now)
+    }
+
+    private fun startCheck(now: Long) {
+        session = session.copy(checking = true, checkStartedAt = now, checkSawGood = false, beyond = 0)
+        ports.log("Paused check: GPS on for up to ${t.gpsWindowS} s")
+        ports.gps(true, t.fixIntervalMs)
+        persist()
+    }
+
+    /** A fix during a paused check. Movement against the pause spot resumes Riding. */
+    private fun checkFix(fix: Fix, good: Boolean, now: Long) {
+        if (!good) {
+            persistThrottled(now)
+            return
+        }
+        session = session.copy(checkSawGood = true)
+        val s = session
+        val sharp = fix.acc != null && fix.acc <= t.goodFixAccuracyM
+        val spot = s.ref ?: s.lastFix
+        if (spot == null) {
+            session = s.copy(ref = fix)
+            if (sharp) endCheck(now)
+            return
+        }
+        val far = beyondRadius(spot, fix)
+        val k = if (far) s.beyond + 1 else 0
+        if (speedMove(fix) || (sharp && far) || k >= Rules.MOVE_CONFIRM_FIXES) {
+            session = s.copy(ref = fix, beyond = 0)
+            enterRiding("Moving again")
+            return
+        }
+        session = s.copy(beyond = k)
+        if (sharp) endCheck(now) else persistThrottled(now)
+    }
+
+    /**
+     * A check ended (a sharp fix showed the rider still there, or gps_window_s
+     * ran out). The next gap doubles while the rider stays put, up to
+     * paused_check_max_s; it stays at the minimum while the pause is not yet
+     * confirmed by a fix (a gondola cabin), unless a steady barometer says the
+     * phone is not climbing or descending (a lodge).
+     */
+    private fun endCheck(now: Long) {
+        val s = session
+        val pNow = pressureNow
+        val pPrev = s.checkPressure
+        val climbing = pNow != null && pPrev != null && abs(pNow - pPrev) >= Rules.PRESSURE_MOTION_HPA
+        val doubled = min(max(s.checkGapS, t.pausedCheckMinS) * 2, t.pausedCheckMaxS)
+        val (gap, why) = when {
+            s.checkSawGood -> doubled to "still in the same spot"
+            climbing -> t.pausedCheckMinS to "no fix, but the barometer moved"
+            s.pausedNoFix && (pNow == null || pPrev == null) -> t.pausedCheckMinS to "no fix yet"
+            else -> doubled to "no fix, barometer steady"
+        }
+        session = s.copy(
+            checking = false,
+            checkSawGood = false,
+            beyond = 0,
+            checkGapS = gap,
+            nextCheckAt = now + gap * 1000,
+            lastCheckEndAt = now,
+            pausedNoFix = s.pausedNoFix && !s.checkSawGood,
+            checkPressure = pNow ?: pPrev,
+        )
+        ports.log("Paused check done: $why; next in $gap s")
+        ports.gps(false, 0)
+        ports.motion(true)
+        sendLive(now, force = true) // so the map knows the phone is alive
         persist()
     }
 
@@ -321,7 +520,10 @@ class TrackerMachine(
             reason = reason,
             since = now,
             lastMoveAt = now,
-            probing = false,
+            checking = false,
+            checkSawGood = false,
+            beyond = 0,
+            pausedNoFix = false,
         )
         ports.log("Riding: $reason")
         ports.motion(false)
@@ -332,16 +534,28 @@ class TrackerMachine(
     }
 
     private fun enterPaused(now: Long) {
-        val mins = t.pauseAfterStillS / 60.0
-        val still = if (mins >= 1 && t.pauseAfterStillS % 60 == 0L) "${mins.toInt()} min" else "${t.pauseAfterStillS} s"
-        session = session.copy(
+        val s = session
+        val noFix = now - s.lastGoodFixAt >= t.pauseAfterStillS * 1000
+        val span = if (t.pauseAfterStillS % 60 == 0L) "${t.pauseAfterStillS / 60} min" else "${t.pauseAfterStillS} s"
+        val reason = if (noFix) {
+            "Lost your location for $span. Picks up again when you move."
+        } else {
+            "No movement for $span. Picks up again when you move."
+        }
+        session = s.copy(
             state = TrackerState.PAUSED,
-            reason = "No movement for $still. Picks up again when you move.",
+            reason = reason,
             since = now,
-            probing = false,
-            nextProbeAt = now + t.pausedProbeS * 1000,
+            checking = false,
+            checkSawGood = false,
+            beyond = 0,
+            pausedNoFix = noFix,
+            checkGapS = t.pausedCheckMinS,
+            nextCheckAt = now + t.pausedCheckMinS * 1000,
+            lastCheckEndAt = 0,
+            checkPressure = pressureNow,
         )
-        ports.log("Paused: no movement for ${t.pauseAfterStillS} s")
+        ports.log(if (noFix) "Paused: no good fix for ${t.pauseAfterStillS} s" else "Paused: no movement for ${t.pauseAfterStillS} s")
         ports.gps(false, 0)
         ports.motion(true)
         announce()
@@ -349,17 +563,12 @@ class TrackerMachine(
         persist()
     }
 
-    private fun endProbe(now: Long, why: String) {
-        session = session.copy(probing = false, nextProbeAt = now + t.pausedProbeS * 1000)
-        ports.log("Paused check done: $why")
-        ports.gps(false, 0)
-        persist()
-    }
-
     private fun stop(reason: StopReason) {
         val now = clock.now()
-        val trip = config?.trip
-        val resort = trip?.resortName ?: "the resort"
+        val s = session
+        // A day-over noticed late is reported at the day-over moment.
+        val endedAt = if (reason == StopReason.DAY_OVER && s.dayOverAt in 1 until now) s.dayOverAt else now
+        val resort = config?.trip?.resortName ?: "the resort"
         val (screen, title, text) = when (reason) {
             StopReason.BOUNDARY -> Triple(
                 "You left $resort",
@@ -373,23 +582,25 @@ class TrackerMachine(
             )
             StopReason.USER -> Triple("You tapped STOP", "", "")
             StopReason.LOW_BATTERY -> Triple(
-                "Battery under ${t.batteryStopPct}%",
-                "Tracking ended: battery under ${t.batteryStopPct}%",
+                "Battery at ${t.batteryStopPct}% or less",
+                "Tracking ended: battery at ${t.batteryStopPct}% or less",
                 "Charge your phone, then tap START to keep going.",
             )
         }
-        session = session.copy(
+        session = s.copy(
             state = TrackerState.STOPPED,
             stopReason = reason,
             reason = screen,
-            since = now,
-            probing = false,
+            since = endedAt,
+            checking = false,
             outsideSince = null,
+            outsideConfirmed = false,
+            fault = null,
         )
         ports.log("Stopped: ${reason.wire}")
         ports.gps(false, 0)
         ports.motion(false)
-        announce()
+        announce(at = endedAt)
         sendLive(now, force = true)
         if (reason != StopReason.USER) ports.notifyStopped(reason, title, text)
         ports.save(session)
@@ -405,11 +616,11 @@ class TrackerMachine(
             stop(StopReason.DAY_OVER); return true
         }
         val out = s.outsideSince
-        if (out != null && now - out >= t.outsideStopS * 1000) {
+        if (out != null && s.outsideConfirmed && now - out >= t.outsideStopS * 1000) {
             stop(StopReason.BOUNDARY); return true
         }
         val b = battery.read()
-        if (b != null && !b.charging && b.percent < t.batteryStopPct) {
+        if (b != null && !b.charging && b.percent <= t.batteryStopPct) {
             stop(StopReason.LOW_BATTERY); return true
         }
         return false
@@ -424,32 +635,16 @@ class TrackerMachine(
         session = session.copy(lastFix = fix, lastFixAt = now)
     }
 
-    private fun moved(anchor: Fix, fix: Fix): Boolean {
-        val radius = max(t.stillRadiusM, (anchor.acc ?: 0.0) + (fix.acc ?: 0.0))
-        return distanceM(anchor, fix) > radius
-    }
-
-    private fun trackMovement(fix: Fix, now: Long) {
-        val s = session
-        val a = s.anchor
-        session = when {
-            a == null -> s.copy(anchor = fix)
-            moved(a, fix) -> s.copy(anchor = fix, lastMoveAt = now)
-            // Same spot but a sharper fix: tighten the anchor without counting movement.
-            (fix.acc ?: Double.MAX_VALUE) < (a.acc ?: Double.MAX_VALUE) -> s.copy(anchor = fix)
-            else -> s
-        }
-    }
-
-    private fun announce() {
+    private fun announce(at: Long = clock.now(), fault: TrackerFault? = null) {
         val s = session
         ports.event(
             StateEvent(
                 id = ports.newId(),
-                t = clock.now(),
+                t = at,
                 state = s.state,
                 reason = if (s.state == TrackerState.STOPPED) s.stopReason else null,
                 lowPower = s.lowPower,
+                fault = fault,
             ),
         )
     }
@@ -457,10 +652,14 @@ class TrackerMachine(
     private fun sendLive(now: Long, force: Boolean = false) {
         val s = session
         if (!force && (s.state != TrackerState.RIDING || now - s.lastLiveAt < t.liveIntervalS * 1000)) return
-        val fresh = s.lastFix?.takeIf { now - s.lastFixAt <= (t.pauseAfterStillS + t.liveIntervalS) * 1000 }
-        val fix = if (s.state == TrackerState.RIDING) s.lastFix else fresh
+        // Riding: the latest inside fix. Paused or stopped: only if younger than stale_after_s.
+        val fix = if (s.state == TrackerState.RIDING) s.lastFix else s.lastFix?.takeIf { now - s.lastFixAt <= t.staleAfterS * 1000 }
         if (s.state == TrackerState.RIDING && fix == null) return // contract: riding needs a fix
-        val batt = (battery.read()?.percent ?: s.lastBattery ?: 100).coerceIn(0, 100)
+        val batt = (battery.read()?.percent ?: s.lastBattery)?.coerceIn(0, 100)
+        if (batt == null) {
+            ports.log("Live update skipped: battery level unknown")
+            return
+        }
         ports.live(
             LivePing(
                 t = now,
@@ -469,6 +668,7 @@ class TrackerMachine(
                 reason = if (s.state == TrackerState.STOPPED) s.stopReason else null,
                 lowPower = s.lowPower,
                 fix = fix,
+                fault = if (s.state.active) s.fault else null,
             ),
         )
         session = s.copy(lastLiveAt = now)
@@ -486,24 +686,26 @@ class TrackerMachine(
         if (now - lastSaveAt >= 10_000) persist()
     }
 
-    /** Earliest time a rule could fire, so the phone wakes for it. */
+    /** Earliest time a rule could fire, so the phone wakes for it; never later than watchdog_s. */
     private fun schedule() {
         val s = session
         if (!s.state.active) {
             ports.wakeAt(null); return
         }
-        val times = mutableListOf<Long>()
+        val now = clock.now()
+        val times = mutableListOf(now + t.watchdogS * 1000)
         if (s.dayOverAt > 0) times += s.dayOverAt
-        s.outsideSince?.let { times += it + t.outsideStopS * 1000 }
+        val out = s.outsideSince
+        if (out != null && s.outsideConfirmed) times += out + t.outsideStopS * 1000
         when (s.state) {
             TrackerState.RIDING -> {
                 times += s.lastMoveAt + t.pauseAfterStillS * 1000
-                times += s.lastLiveAt + t.liveIntervalS * 1000
+                if (s.lastFix != null) times += s.lastLiveAt + t.liveIntervalS * 1000
             }
-            TrackerState.PAUSED -> times += if (s.probing) s.probeStartedAt + t.probeWindowS * 1000 else s.nextProbeAt
+            TrackerState.PAUSED -> times += if (s.checking) s.checkStartedAt + t.gpsWindowS * 1000 else s.nextCheckAt
             else -> Unit
         }
-        ports.wakeAt(times.minOrNull())
+        ports.wakeAt(times.min())
     }
 
     companion object {

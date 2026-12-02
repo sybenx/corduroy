@@ -1,9 +1,39 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+
+/**
+ * Chat push turns on when app/google-services.json is present at build time
+ * (it is git-ignored). Without it the build stays green and push stays off.
+ */
+val hasFcm = file("google-services.json").isFile
+if (hasFcm) apply(plugin = "com.google.gms.google-services")
+
+/**
+ * Release signing: CORDUROY_KEYSTORE_FILE (+ _PASSWORD, CORDUROY_KEY_ALIAS,
+ * CORDUROY_KEY_PASSWORD), else ~/.android/corduroy/signing.properties. Neither
+ * is in the repo. Without them the release build is unsigned.
+ */
+val corduroySigning: Map<String, String>? = run {
+    val env = System.getenv("CORDUROY_KEYSTORE_FILE")?.let { f ->
+        mapOf(
+            "storeFile" to f,
+            "storePassword" to System.getenv("CORDUROY_KEYSTORE_PASSWORD").orEmpty(),
+            "keyAlias" to (System.getenv("CORDUROY_KEY_ALIAS") ?: "corduroy"),
+            "keyPassword" to (System.getenv("CORDUROY_KEY_PASSWORD") ?: System.getenv("CORDUROY_KEYSTORE_PASSWORD").orEmpty()),
+        )
+    }
+    env ?: File(System.getProperty("user.home"), ".android/corduroy/signing.properties").takeIf { it.isFile }?.let { f ->
+        val p = Properties().apply { f.inputStream().use { load(it) } }
+        p.stringPropertyNames().associateWith { p.getProperty(it) }
+    }
+}?.takeIf { File(it["storeFile"].orEmpty()).isFile }
 
 android {
     namespace = "cc.aaro.corduroy"
@@ -13,8 +43,20 @@ android {
         applicationId = "cc.aaro.corduroy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        buildConfigField("boolean", "HAS_FCM", hasFcm.toString())
+    }
+
+    signingConfigs {
+        if (corduroySigning != null) {
+            create("release") {
+                storeFile = file(corduroySigning.getValue("storeFile"))
+                storePassword = corduroySigning["storePassword"]
+                keyAlias = corduroySigning["keyAlias"] ?: "corduroy"
+                keyPassword = corduroySigning["keyPassword"] ?: corduroySigning["storePassword"]
+            }
+        }
     }
 
     buildTypes {
@@ -25,6 +67,7 @@ android {
         release {
             buildConfigField("String", "DEFAULT_SERVER", "\"https://ski.aaro.cc\"")
             isMinifyEnabled = false
+            if (corduroySigning != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -73,6 +116,10 @@ dependencies {
     ksp("androidx.room:room-compiler:2.7.2")
 
     implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    // Compiled in always; it only starts when google-services.json configured Firebase (see hasFcm).
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
