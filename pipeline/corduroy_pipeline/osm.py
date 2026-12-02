@@ -7,6 +7,7 @@ locally with osmium. No Overpass, no live API.
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -31,6 +32,17 @@ def region_pbf(region: str, cache: Path, max_age_h: float = 20, refresh: bool = 
     dest = cache / "osm" / (region.replace("/", "_") + "-latest.osm.pbf")
     return download(f"{GEOFABRIK}/{region}-latest.osm.pbf", dest,
                     max_age_s=0 if refresh else max_age_h * 3600)
+
+
+def extract_timestamp(pbf: Path) -> str | None:
+    """When the extract's data was cut (its replication timestamp), e.g.
+    2026-12-01T21:21:52Z. None if the file does not say."""
+    try:
+        out = subprocess.run(["osmium", "fileinfo", "-g", "header.option.osmosis_replication_timestamp",
+                              str(pbf)], check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return out or None
 
 
 def _osm_id(kind: str, oid: int) -> str:

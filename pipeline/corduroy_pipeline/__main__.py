@@ -148,7 +148,7 @@ def build(args) -> None:
         names = q.get("names") or ([q["name"]] if q.get("name") else [])
         boundary, parts = osm.winter_sports_boundary(pbf, work, names, q.get("ids", []))
         bsrc = {"source": "osm", "parts": parts, "extract": pbf.name,
-                "extract_date": datetime.fromtimestamp(pbf.stat().st_mtime, timezone.utc).isoformat()}
+                "extract_date": osm.extract_timestamp(pbf)}
     else:
         raise SystemExit("boundary needs 'file' or 'osm_winter_sports_area'")
     bbox = [round(v, 6) for v in geo.bbox(boundary)]
@@ -175,6 +175,8 @@ def build(args) -> None:
             for f in fc["features"]:
                 f["geometry"]["coordinates"] = round_coords(f["geometry"]["coordinates"])
         stats["margin_m"] = margin
+        stats["extract"] = pbf.name
+        stats["extract_date"] = osm.extract_timestamp(pbf)
         info["steps"]["osm"] = stats
         if ATTR_OSM not in attribution:
             attribution.append(ATTR_OSM)
