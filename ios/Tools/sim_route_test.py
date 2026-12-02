@@ -196,6 +196,7 @@ def main():
                 time.sleep(min(0.5, t_route - now))
 
         # The first leg (holding at the lodge while START ran) already happened.
+        held = False
         for a, b in zip(pts, pts[1:]):
             ta, tb = a[2] - t0, b[2] - t0
             if tb <= 20:  # START phase
@@ -206,7 +207,10 @@ def main():
             if d < 1:
                 print(f"[{now:5.0f}s] hold at {a[0]:.6f},{a[1]:.6f} for {dt:.0f} s")
                 simctl("location", udid, "set", f"{a[0]},{a[1]}")
+                held = True
             else:
+                if held and "moved_again_at" not in results:
+                    results["moved_again_at"] = time.time()
                 speed = d / dt
                 print(f"[{now:5.0f}s] move {d:.0f} m at {speed:.1f} m/s to {b[0]:.6f},{b[1]:.6f}")
                 simctl("location", udid, "start", f"--speed={speed:.2f}", "--interval=1",
@@ -243,7 +247,8 @@ def main():
             simctl("shutdown", udid, check=False)
             print(f"simulator {udid} shut down")
 
-    return report(mock_log, os.path.join(args.out, "app-log.txt"), restart=args.restart_at > 0)
+    return report(mock_log, os.path.join(args.out, "app-log.txt"), restart=args.restart_at > 0,
+                  moved_again_at=results.get("moved_again_at"))
 
 
 def outside_pings_ok(pings):
@@ -254,7 +259,20 @@ def outside_pings_ok(pings):
     return all(mock_server.inside(f["lat"], f["lon"]) for f in fixes) and bool(fixes)
 
 
-def report(mock_log, app_log, restart):
+def resume_delay(events, moved_again_at):
+    """Seconds from moving again after standing still to the riding event that followed."""
+    if moved_again_at is None:
+        return None
+    paused = [e for e in events if e.get("state") == "paused"]
+    if not paused:
+        return None
+    later = [e for e in events if e.get("state") == "riding" and e["t"] > paused[0]["t"]]
+    if not later:
+        return None
+    return min(e["t"] for e in later) / 1000 - moved_again_at
+
+
+def report(mock_log, app_log, restart, moved_again_at=None):
     entries = read_jsonl(mock_log)
     pings = [e["ping"] for e in entries if e.get("path") == "/api/live"]
     events = [ev for e in entries if e.get("path") == "/api/events" for ev in e.get("events", [])]
@@ -295,8 +313,13 @@ def report(mock_log, app_log, restart):
         ("tracking picked up by itself after the app was killed",
          (not restart) or "picking up the" in app_text),
     ]
+    # The mock server caps paused checks at 20 s apart, so moving again shows within 30 s.
+    delay = resume_delay(events, moved_again_at)
+    checks.append(("back to riding within 30 s of moving again", delay is not None and delay <= 30))
     print("\n==== route test summary ====")
     print(f"state events: {' -> '.join(states)}")
+    if delay is not None:
+        print(f"moving again -> riding after {delay:.1f} s")
     print(f"live pings: {len(pings)} ({len(riding_pings)} riding), riding ping gaps s: {gaps[:30]}")
     print(f"batches: {len(batches)}, points stored: {accepted}")
     if violations:
