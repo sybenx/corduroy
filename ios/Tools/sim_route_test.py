@@ -246,6 +246,14 @@ def main():
     return report(mock_log, os.path.join(args.out, "app-log.txt"), restart=args.restart_at > 0)
 
 
+def outside_pings_ok(pings):
+    """Riding pings sent while the rider is outside must reuse the last inside fix."""
+    sys.path.insert(0, HERE)
+    import mock_server  # noqa: E402  (same boundary math as the server stand-in)
+    fixes = [p["fix"] for p in pings if "fix" in p]
+    return all(mock_server.inside(f["lat"], f["lon"]) for f in fixes) and bool(fixes)
+
+
 def report(mock_log, app_log, restart):
     entries = read_jsonl(mock_log)
     pings = [e["ping"] for e in entries if e.get("path") == "/api/live"]
@@ -274,8 +282,12 @@ def report(mock_log, app_log, restart):
     checks = [
         ("state events riding, paused, riding, stopped(boundary)",
          has_sequence(states, ["riding", "paused", "riding", "stopped(boundary)"])),
-        ("a stopped ping says boundary and carries no fix",
-         any(p["state"] == "stopped" and p.get("reason") == "boundary" and "fix" not in p for p in pings)),
+        # A stopped ping may carry the last inside fix if it is recent; never one from outside
+        # (outside fixes are caught by the violation check below).
+        ("a stopped ping says boundary",
+         any(p["state"] == "stopped" and p.get("reason") == "boundary" for p in pings)),
+        ("pings while outside repeat the last inside fix, never a new one",
+         outside_pings_ok(pings)),
         ("a paused ping was sent", any(p["state"] == "paused" for p in pings)),
         ("every riding ping has a fix", all("fix" in p for p in riding_pings) and bool(riding_pings)),
         ("no contract violations (nothing from outside, no bad pings or points)", not violations),

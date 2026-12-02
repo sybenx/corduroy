@@ -143,7 +143,7 @@ struct MainView: View {
     private func uploadText(now: Date) -> String {
         let waiting = uploader.pendingPoints
         var s = Texts.ago(uploader.lastUploadAt, now: now)
-        if uploader.lastUploadAt != nil { s = s.prefix(1).uppercased() + s.dropFirst() }
+        s = s.prefix(1).uppercased() + s.dropFirst()
         if waiting > 0 {
             let where_ = model.cellUpload ? "" : " for Wi-Fi"
             s += ". \(waiting.formatted()) points waiting\(where_)."
