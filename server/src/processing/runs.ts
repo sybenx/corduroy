@@ -1,0 +1,213 @@
+// Between lift rides: runs and idle time. Each stretch between two rides is
+// cut into moving and still parts. Moving parts separated by short stops
+// form one candidate run; it is a run when it descends enough (relative to
+// the lift before it, so bunny-hill laps count and a lift-to-lift glide does
+// not). Long stops, lift lines, walks and vehicle rides are idle.
+import { HOLE, hysteresisSum, zNear, zQuality, type Grid } from './grid.js';
+import { median } from './geo.js';
+import type { Ride } from './lifts.js';
+import { byQ, P, type AltQ } from './params.js';
+
+export type SegType = 'run' | 'lift' | 'idle';
+
+export interface CellSeg {
+  type: SegType;
+  a: number;
+  b: number;
+  ride?: Ride;
+}
+
+const S = 0; // still
+const M = 1; // moving
+const V = 2; // vehicle (moving, but not on skis)
+
+export function segmentDay(g: Grid, rides: Ride[], paused: Array<[number, number]>): CellSeg[] {
+  const out: CellSeg[] = [];
+  let k = 0;
+  let prev: Ride | null = null;
+  for (const r of rides) {
+    if (r.kb > k) out.push(...labelBlock(g, k, r.kb - 1, prev, paused));
+    out.push({ type: 'lift', a: r.kb, b: r.ku, ride: r });
+    k = r.ku + 1;
+    prev = r;
+  }
+  if (k <= g.n - 1) out.push(...labelBlock(g, k, g.n - 1, prev, paused));
+  // Merge neighbouring idle stretches.
+  const merged: CellSeg[] = [];
+  for (const s of out) {
+    const last = merged[merged.length - 1];
+    if (last && last.type === 'idle' && s.type === 'idle') last.b = s.b;
+    else merged.push({ ...s });
+  }
+  return merged;
+}
+
+function inPaused(t0: number, t1: number, paused: Array<[number, number]>): boolean {
+  for (const [a, b] of paused) if (a <= t1 && b >= t0 && Math.min(b, t1) - Math.max(a, t0) >= 0.5 * (t1 - t0)) return true;
+  return false;
+}
+
+/** Runs of equal values: [start, end] inclusive. */
+function runsOf(st: Uint8Array): Array<[number, number, number]> {
+  const out: Array<[number, number, number]> = [];
+  let s = 0;
+  for (let i = 1; i <= st.length; i++) {
+    if (i === st.length || st[i] !== st[s]) {
+      out.push([s, i - 1, st[s]]);
+      s = i;
+    }
+  }
+  return out;
+}
+
+function labelBlock(g: Grid, a: number, b: number, prevRide: Ride | null, paused: Array<[number, number]>): CellSeg[] {
+  const n = b - a + 1;
+  const step = g.stepS;
+  const st = new Uint8Array(n);
+  for (let i = 0; i < n; i++) st[i] = g.kind[a + i] !== HOLE && g.moving[a + i] ? M : S;
+
+  // Silences: still unless the rider clearly moved across one.
+  for (let i = 0; i < n; ) {
+    if (g.kind[a + i] !== HOLE) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < n && g.kind[a + j + 1] === HOLE) j++;
+    const kp = a + i - 1;
+    const kn = a + j + 1;
+    if (kp >= 0 && kn < g.n) {
+      const dtS = (g.tc[kn] - g.tc[kp]) / 1000;
+      const disp = Math.hypot(g.x[kn] - g.x[kp], g.y[kn] - g.y[kp]);
+      const drop = zNear(g, kp, 2) - zNear(g, kn, 2);
+      const moved = disp >= P.HOLE_MOVE_MIN_DISP || drop >= P.HOLE_MOVE_MIN_DROP;
+      if (moved && dtS <= P.HOLE_MOVE_MAX_S && !inPaused(g.tc[kp], g.tc[kn], paused)) for (let m = i; m <= j; m++) st[m] = M;
+    }
+    i = j + 1;
+  }
+
+  // Shuffling in a lift line: short moving bursts that go nowhere.
+  for (const [s, e, v] of runsOf(st)) {
+    if (v !== M) continue;
+    if ((e - s + 1) * step > P.SHUFFLE_MAX_S) continue;
+    const before = s === 0 || st[s - 1] === S;
+    const after = e === n - 1 || st[e + 1] === S;
+    if (!before || !after) continue;
+    const k0 = a + Math.max(0, s - 1);
+    const k1 = a + Math.min(n - 1, e + 1);
+    if (Math.hypot(g.x[k1] - g.x[k0], g.y[k1] - g.y[k0]) <= P.SHUFFLE_MAX_DISP) for (let i = s; i <= e; i++) st[i] = S;
+  }
+  // Brief slowdowns inside movement.
+  for (const [s, e, v] of runsOf(st)) {
+    if (v !== S || s === 0 || e === n - 1) continue;
+    if ((e - s + 1) * step <= P.BLIP_MAX_S && st[s - 1] === M && st[e + 1] === M) for (let i = s; i <= e; i++) st[i] = M;
+  }
+
+  markVehicles(g, a, st);
+
+  // Candidate runs: moving stretches joined across stops shorter than IDLE_SPLIT_S.
+  const pieces = runsOf(st);
+  const groups: Array<[number, number]> = [];
+  for (const [s, e, v] of pieces) {
+    if (v !== M) continue;
+    const last = groups[groups.length - 1];
+    if (last && (s - last[1] - 1) * step < P.IDLE_SPLIT_S && !hasVehicleBetween(st, last[1], s)) last[1] = e;
+    else groups.push([s, e]);
+  }
+
+  const isRun = new Uint8Array(n);
+  for (const [s0, e0] of groups) {
+    let s = s0;
+    let e = e0;
+    // Walking at either end is not skiing: skiing is fast, or slow but going downhill.
+    const skiLike = (i: number) =>
+      st[i] === M && (g.vh[a + i] >= P.V_SKI || (g.vh[a + i] >= P.V_MOVE && g.vz[a + i] <= -byQ(P.VZ_SKI, g.zq[a + i] as AltQ)));
+    let i = s;
+    while (i <= e && !skiLike(i)) i++;
+    if (i > e) continue;
+    if ((i - s) * step >= P.TRIM_MIN_S) s = i;
+    i = e;
+    while (i >= s && !skiLike(i)) i--;
+    if ((e - i) * step >= P.TRIM_MIN_S) e = i;
+    if (qualifies(g, a + s, a + e, st, a, prevRide)) for (let j = s; j <= e; j++) isRun[j] = 1;
+  }
+
+  // Assemble, folding short stops at the block's ends into the run beside them.
+  const segs: CellSeg[] = [];
+  for (const [s, e, v] of runsOf(isRun)) segs.push({ type: v ? 'run' : 'idle', a: a + s, b: a + e });
+  for (let i = 0; i < segs.length; i++) {
+    const sg = segs[i];
+    if (sg.type !== 'idle') continue;
+    const atEdge = i === 0 || i === segs.length - 1;
+    if (!atEdge || (sg.b - sg.a + 1) * step >= P.IDLE_EDGE_MIN_S) continue;
+    const nb = i === 0 ? segs[1] : segs[i - 1];
+    if (nb && nb.type === 'run') {
+      if (i === 0) nb.a = sg.a;
+      else nb.b = sg.b;
+      segs.splice(i, 1);
+      i--;
+    }
+  }
+  return segs;
+}
+
+function hasVehicleBetween(st: Uint8Array, from: number, to: number): boolean {
+  for (let i = from + 1; i < to; i++) if (st[i] === V) return true;
+  return false;
+}
+
+/** Is this moving stretch a run? */
+function qualifies(g: Grid, k0: number, k1: number, st: Uint8Array, a: number, prevRide: Ride | null): boolean {
+  let movingCells = 0;
+  const speeds: number[] = [];
+  let dist = 0;
+  for (let k = k0; k <= k1; k++) {
+    if (st[k - a] !== M) continue;
+    movingCells++;
+    speeds.push(g.vh[k]);
+    if (k > k0 && g.kind[k] !== HOLE && g.kind[k - 1] !== HOLE) dist += Math.hypot(g.x[k] - g.x[k - 1], g.y[k] - g.y[k - 1]);
+  }
+  const movingS = movingCells * g.stepS;
+  if (movingS < P.RUN_MIN_MOVING_S) return false;
+  const q = zQuality(g, k0, k1);
+  if (!q) return dist >= P.RUN_NOALT_MIN_DIST && median(speeds) >= P.RUN_NOALT_MIN_SPEED;
+  const drop = hysteresisSum(g, k0, k1, -1);
+  let minDrop: number = P.RUN_MIN_DROP;
+  if (prevRide && prevRide.dir > 0 && Number.isFinite(prevRide.m.climb)) {
+    minDrop = Math.min(P.RUN_MIN_DROP, Math.max(byQ(P.RUN_MIN_DROP_FLOOR, q), P.RUN_REL_DROP * prevRide.m.climb));
+  }
+  return drop >= minDrop;
+}
+
+/**
+ * Car or bus: speed a skier cannot hold on flat or uphill ground. Windows of
+ * VEH_WINDOW_S that are entirely moving are checked for speed against grade.
+ */
+function markVehicles(g: Grid, a: number, st: Uint8Array): void {
+  const w = Math.max(2, Math.round(P.VEH_WINDOW_S / g.stepS));
+  const n = st.length;
+  for (let s = 0; s + w < n; s++) {
+    let ok = true;
+    for (let i = s; i <= s + w; i++) {
+      if (st[i] === S || g.kind[a + i] === HOLE) {
+        ok = false;
+        s = i; // jump past the break
+        break;
+      }
+    }
+    if (!ok) continue;
+    let dist = 0;
+    for (let i = s + 1; i <= s + w; i++) dist += Math.hypot(g.x[a + i] - g.x[a + i - 1], g.y[a + i] - g.y[a + i - 1]);
+    const dt = (g.tc[a + s + w] - g.tc[a + s]) / 1000;
+    const speed = dist / dt;
+    const z0 = g.z[a + s];
+    const z1 = g.z[a + s + w];
+    let vehicle = false;
+    if (Number.isFinite(z0) && Number.isFinite(z1) && dist > 0) {
+      const grade = (z1 - z0) / dist;
+      if (speed >= P.VEH_FLAT_SPEED && grade >= -P.VEH_FLAT_MAX_GRADE) vehicle = true;
+      if (speed >= P.VEH_UP_SPEED && grade >= P.VEH_UP_MIN_GRADE) vehicle = true;
+    } else if (speed >= P.VEH_NOALT_SPEED) vehicle = true;
+    if (vehicle) for (let i = s; i <= s + w; i++) st[i] = V;
+  }
+}

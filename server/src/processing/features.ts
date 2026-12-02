@@ -1,0 +1,243 @@
+// Resort features from the map package: OSM aerialways (lift lines) and
+// downhill pistes (centerlines or areas), projected and indexed for matching.
+import { GridIndex, Polygon, Polyline, projX, projY, segDist2, type Projection } from './geo.js';
+import { HOLE, type Grid } from './grid.js';
+import type { ResortFeatures } from './index.js';
+import { P } from './params.js';
+
+export interface LiftLine {
+  idx: number;
+  osmId: string | null;
+  name: string | null;
+  /** OSM aerialway value: chair_lift, gondola, t-bar, magic_carpet, ... */
+  kind: string;
+  line: Polyline;
+}
+
+export interface Piste {
+  idx: number;
+  osmId: string | null;
+  name: string | null;
+  difficulty: string | null;
+  lines: Polyline[];
+  areas: Polygon[];
+}
+
+interface SegRef {
+  piste: number;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+}
+
+export interface Features {
+  lifts: LiftLine[];
+  pistes: Piste[];
+  segIndex: GridIndex<SegRef>;
+  areaIndex: GridIndex<{ piste: number; poly: Polygon }>;
+}
+
+type Props = Record<string, unknown>;
+
+function str(v: unknown): string | null {
+  if (typeof v === 'string') {
+    const s = v.trim();
+    return s ? s : null;
+  }
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  return null;
+}
+
+function osmIdOf(f: GeoJSON.Feature, pr: Props): string | null {
+  return str(pr.osm_id) ?? str(pr['@id']) ?? str(pr.id) ?? str(f.id);
+}
+
+/** Line parts and polygon rings of a geometry, in [lon, lat] arrays. */
+function parts(geom: GeoJSON.Geometry | null | undefined, lines: GeoJSON.Position[][], polys: GeoJSON.Position[][][]): void {
+  if (!geom) return;
+  switch (geom.type) {
+    case 'LineString':
+      lines.push(geom.coordinates);
+      break;
+    case 'MultiLineString':
+      lines.push(...geom.coordinates);
+      break;
+    case 'Polygon':
+      polys.push(geom.coordinates);
+      break;
+    case 'MultiPolygon':
+      polys.push(...geom.coordinates);
+      break;
+    case 'GeometryCollection':
+      for (const g of geom.geometries) parts(g, lines, polys);
+      break;
+    default:
+      break;
+  }
+}
+
+function toLine(pr: Projection, coords: GeoJSON.Position[]): Polyline | null {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const c of coords) {
+    if (!Array.isArray(c) || !Number.isFinite(c[0]) || !Number.isFinite(c[1])) continue;
+    xs.push(projX(pr, c[0]));
+    ys.push(projY(pr, c[1]));
+  }
+  if (xs.length < 2) return null;
+  const l = new Polyline(xs, ys);
+  return l.valid ? l : null;
+}
+
+function toPolygon(pr: Projection, rings: GeoJSON.Position[][]): Polygon | null {
+  const rs: Array<{ xs: number[]; ys: number[] }> = [];
+  for (const ring of rings) {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const c of ring ?? []) {
+      if (!Array.isArray(c) || !Number.isFinite(c[0]) || !Number.isFinite(c[1])) continue;
+      xs.push(projX(pr, c[0]));
+      ys.push(projY(pr, c[1]));
+    }
+    rs.push({ xs, ys });
+  }
+  const poly = new Polygon(rs);
+  return poly.valid ? poly : null;
+}
+
+function featuresOf(fc: GeoJSON.FeatureCollection | null | undefined): GeoJSON.Feature[] {
+  return fc && Array.isArray(fc.features) ? fc.features.filter((f) => f && typeof f === 'object') : [];
+}
+
+export function loadFeatures(rf: ResortFeatures | null, pr: Projection): Features | null {
+  if (!rf) return null;
+  const lifts: LiftLine[] = [];
+  for (const f of featuresOf(rf.lifts)) {
+    const props = (f.properties ?? {}) as Props;
+    const kind = str(props.aerialway) ?? 'unknown';
+    if ((P.NOT_RIDES as readonly string[]).includes(kind)) continue;
+    const lines: GeoJSON.Position[][] = [];
+    parts(f.geometry, lines, []);
+    for (const c of lines) {
+      const line = toLine(pr, c);
+      if (!line) continue;
+      lifts.push({ idx: lifts.length, osmId: osmIdOf(f, props), name: str(props.name) ?? str(props.ref), kind, line });
+    }
+  }
+
+  const pistes: Piste[] = [];
+  for (const f of featuresOf(rf.runs)) {
+    const props = (f.properties ?? {}) as Props;
+    const type = str(props['piste:type']);
+    if (type && (P.NOT_PISTES as readonly string[]).includes(type)) continue;
+    const lines: GeoJSON.Position[][] = [];
+    const polys: GeoJSON.Position[][][] = [];
+    parts(f.geometry, lines, polys);
+    const piste: Piste = {
+      idx: pistes.length,
+      osmId: osmIdOf(f, props),
+      name: str(props['piste:name']) ?? str(props.name),
+      difficulty: str(props['piste:difficulty']) ?? str(props.difficulty),
+      lines: lines.map((c) => toLine(pr, c)).filter((l): l is Polyline => !!l),
+      areas: polys.map((r) => toPolygon(pr, r)).filter((p): p is Polygon => !!p),
+    };
+    if (piste.lines.length || piste.areas.length) pistes.push(piste);
+  }
+
+  const segIndex = new GridIndex<SegRef>(250);
+  const areaIndex = new GridIndex<{ piste: number; poly: Polygon }>(250);
+  for (const p of pistes) {
+    for (const l of p.lines) {
+      for (let i = 0; i + 1 < l.xs.length; i++) {
+        const ax = l.xs[i];
+        const ay = l.ys[i];
+        const bx = l.xs[i + 1];
+        const by = l.ys[i + 1];
+        segIndex.insert(Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by), { piste: p.idx, ax, ay, bx, by });
+      }
+    }
+    for (const poly of p.areas) areaIndex.insert(poly.minX, poly.minY, poly.maxX, poly.maxY, { piste: p.idx, poly });
+  }
+  return { lifts, pistes, segIndex, areaIndex };
+}
+
+export interface RunMatch {
+  piste: Piste | null;
+  /** Share of the run's distance on the chosen piste. */
+  share: number;
+}
+
+/**
+ * The piste a run was on: every moving cell votes, with the distance it
+ * covers, for the closest piste (centerlines beat areas they sit in; moving
+ * against a piste's drawn direction costs a little). Named pistes count
+ * fully, unnamed connectors half. Falls back to a loose match for open
+ * bowls drawn as a single line.
+ */
+export function matchRun(g: Grid, a: number, b: number, F: Features): RunMatch {
+  if (!F.pistes.length) return { piste: null, share: 0 };
+  const overlap = new Float64Array(F.pistes.length);
+  const loose = new Float64Array(F.pistes.length);
+  let total = 0;
+  const segs: SegRef[] = [];
+  const areas: Array<{ piste: number; poly: Polygon }> = [];
+  const best = new Float64Array(F.pistes.length);
+  const bestLoose = new Float64Array(F.pistes.length);
+  for (let k = a; k <= b; k++) {
+    if (g.kind[k] === HOLE || !g.moving[k]) continue;
+    const kn = Math.min(b, k + 1);
+    const w = kn > k && g.kind[kn] !== HOLE ? Math.hypot(g.x[kn] - g.x[k], g.y[kn] - g.y[k]) : g.vh[k] * g.stepS;
+    if (w <= 0) continue;
+    total += w;
+    const x = g.x[k];
+    const y = g.y[k];
+    const r = P.RUN_MATCH_R + Math.min(g.acc[k], P.RUN_MATCH_ACC_CAP);
+    const hv = g.vh[k] > 0.5 ? 1 / g.vh[k] : 0;
+    const hx = g.vx[k] * hv;
+    const hy = g.vy[k] * hv;
+    best.fill(Infinity);
+    bestLoose.fill(Infinity);
+    for (const s of F.segIndex.query(x, y, P.BOWL_R, segs)) {
+      const d = Math.sqrt(segDist2(x, y, s.ax, s.ay, s.bx, s.by));
+      if (d < bestLoose[s.piste]) bestLoose[s.piste] = d;
+      if (d > r) continue;
+      const sl = Math.hypot(s.bx - s.ax, s.by - s.ay);
+      const cos = sl > 0 && hv ? ((s.bx - s.ax) * hx + (s.by - s.ay) * hy) / sl : 1;
+      const eff = d + (P.DIR_PENALTY * (1 - cos)) / 2;
+      if (eff < best[s.piste]) best[s.piste] = eff;
+    }
+    for (const it of F.areaIndex.query(x, y, r, areas)) {
+      const inside = it.poly.contains(x, y);
+      const d = inside ? 0 : it.poly.edgeDist(x, y);
+      if (d > r) continue;
+      const eff = d + P.AREA_PENALTY;
+      if (eff < best[it.piste]) best[it.piste] = eff;
+      if (d < bestLoose[it.piste]) bestLoose[it.piste] = d;
+    }
+    let pick = -1;
+    for (let i = 0; i < best.length; i++) if (best[i] < Infinity && (pick < 0 || best[i] < best[pick])) pick = i;
+    if (pick >= 0) overlap[pick] += w;
+    let pickLoose = -1;
+    for (let i = 0; i < bestLoose.length; i++) {
+      if (bestLoose[i] <= P.BOWL_R && F.pistes[i].name && (pickLoose < 0 || bestLoose[i] < bestLoose[pickLoose])) pickLoose = i;
+    }
+    if (pickLoose >= 0) loose[pickLoose] += w;
+  }
+  if (total <= 0) return { piste: null, share: 0 };
+  let pick = -1;
+  let pickScore = 0;
+  for (let i = 0; i < overlap.length; i++) {
+    if (overlap[i] < P.MIN_NAME_SHARE * total) continue;
+    const score = overlap[i] * (F.pistes[i].name ? 1 : P.UNNAMED_WEIGHT);
+    if (score > pickScore) {
+      pick = i;
+      pickScore = score;
+    }
+  }
+  if (pick >= 0) return { piste: F.pistes[pick], share: overlap[pick] / total };
+  let lp = -1;
+  for (let i = 0; i < loose.length; i++) if (loose[i] > 0 && (lp < 0 || loose[i] > loose[lp])) lp = i;
+  if (lp >= 0 && loose[lp] >= P.BOWL_MIN_SHARE * total) return { piste: F.pistes[lp], share: loose[lp] / total };
+  return { piste: null, share: 0 };
+}
