@@ -1,57 +1,51 @@
-# Contract requests from the Android app
+# Contract notes from the Android app
 
-Contract 0.2.1 is unchanged. These are what the Android tracker would like
-added, why, and how it works around each one today.
+The Android tracker follows contract 0.3.2. The three tunables and the
+`fault` field requested here earlier are in the contract now. What is left:
+a few Android-side constants, and the places where Android reads the rules
+more strictly than the text, so the iPhone tracker can match or the
+contract can settle them.
 
-## 1. Three more tunables
+## Constants that could become tunables
 
-The tracker reads these from `Tunables` when the server sends them, and uses
-the defaults below until then. Nothing breaks if they never come.
+All live in `app/src/main/java/cc/aaro/corduroy/core/Model.kt` (`Rules`) or
+`JumpDetector.kt`.
 
-| Name | Default | What it tunes |
+| Constant | Value | What it does |
 | --- | --- | --- |
-| `still_radius_m` | 25 | Moving less than this (or the two fixes' accuracy added up, if larger) counts as still. Decides when Riding becomes Paused. |
-| `paused_probe_s` | 600 | While Paused, turn GPS on this often for a quick look, in case the motion sensor missed a start (a lift restarting after a long hold is smooth enough to miss). |
-| `probe_window_s` | 45 | Longest one such look keeps GPS on. It ends sooner as soon as one clear fix arrives. |
+| `MOVE_CONFIRM_FIXES` | 3 | Distance movement needs this many good fixes in a row beyond the movement radius (review fix: indoor GPS wander). A trustworthy speed counts at once. |
+| `OUTSIDE_CONFIRM_MS` | 60 s, at most half of `outside_stop_s` | The outside timer stops tracking only after a second good outside fix at least this long after the first (review fix: one outlier then silence). |
+| `PRESSURE_MOTION_HPA` | 0.4 hPa | A barometer change this big between paused checks counts as a motion signal (lifts and gondolas climb). |
+| Jump free fall | below 4 m/s², blips up to 60 ms, 100 ms to 3 s | What counts as airtime; the contract's `jump_min_airtime_ms` then filters. Jumps count only while moving at `move_speed_mps` or faster. |
 
-Why: the rule is that no timing or threshold is compiled in, and these three
-trade battery against missed track just like the existing ones. Suggested
-change: add them to `Tunables` as optional integers/numbers with these
-defaults (optional, so older servers and the iPhone tracker are unaffected).
+## Where Android is stricter than the text
 
-## 2. A way to say "this phone can't record right now"
+- **Movement:** besides the contract's rule, the reference fix never moves to
+  a sharper fix at the same spot, and distance needs `MOVE_CONFIRM_FIXES` in a
+  row. During a paused check one fix no worse than `good_fix_accuracy_m`
+  beyond the radius is enough.
+- **Outside:** the stop also needs the confirmation above. If the tracker
+  pauses first, the paused checks decide.
+- **Paused checks:** a check that finds no good fix at all keeps the gap at
+  `paused_check_min_s` when the pause itself came from missing fixes, unless
+  a steady barometer says the phone is not climbing or descending (then it
+  doubles as usual). A motion signal within `paused_check_min_s` of the last
+  check schedules the next one at that point instead of starting it at once.
+- **Config while tracking:** a new config without a trip, an area, or a
+  readable zone and closing time is ignored except for its tunables; the day
+  keeps the one it started with.
+- **fault:** pings keep carrying it while the fault lasts (otherwise the next
+  normal ping would clear it); the `state` event goes once.
+- **Low battery:** the fused location provider is asked for one fix every
+  `battery_low_fix_interval_ms`; Android manages the GPS duty cycle itself.
+- **Photos and videos:** an EXIF or video position outside the area plus
+  buffer is left out, so the server places the item from the track.
+- **`app_closed`:** not sent on Android. Swiping the app away does not stop
+  the tracker, and a force stop cannot be seen from inside the app.
 
-A day can be interrupted by things that are not one of the four
-`StopReason`s: location permission taken away, location switched off, or
-Android refusing to restart the tracker in the background. Today the app
-keeps its local state, shows the rider a notification and a banner, and
-resumes on its own once fixed; the server only sees the pings stop (the rider
-goes `stale`).
+## Web map inside the app (matches web/README.md)
 
-Suggested change: an optional `fault` on `LivePing` and on `state` events,
-one of `location_off`, `no_permission`, `restart_blocked`, sent once when it
-happens (the phone is usually still online). The map could then say "Aaron's
-phone can't record" instead of showing an old dot. Not needed for the trip.
-
-## 3. Web map inside the app (not an OpenAPI change; matches web/README.md)
-
-MAPS loads `<server>/#token=<rider token>` in a full-screen WebView with
-DOM storage on, then calls `window.Corduroy.setToken(token)` once each page
-has loaded. Save buttons go through Android's DownloadManager with the URL
-exactly as the page gives it. Links to other sites open in the browser.
-
-## How the Android tracker reads the rules (for the iPhone tracker to match)
-
-- Outside: a fix counts only when `acc <= outside_min_accuracy_m`. A good fix
-  outside boundary plus buffer starts the timer, a good fix inside clears it,
-  rough fixes do neither. Stop when the timer reaches `outside_stop_s` (also
-  while Paused, so parking outside stops it).
-- Points and the live ping `fix` are only ever positions inside boundary plus
-  buffer; while outside, a riding ping carries the last inside fix.
-- Riding becomes Paused when GPS shows no movement past `still_radius_m` for
-  `pause_after_still_s`, including when GPS finds nothing at all (indoors).
-- Day over is lifts-close plus `day_over_after_min` on the resort-local date
-  START was tapped, in the resort's timezone; START after that is refused.
-- Battery rules ignore the thresholds while the phone is charging.
-- A `state` event with the same state is sent when `low_power` turns on or
-  off, so the map can show when a phone dropped to battery saver.
+MAPS loads `<server>/#token=<rider token>` in a full-screen WebView with DOM
+storage on, then calls `window.Corduroy.setToken(token)` once each page has
+loaded. Save buttons go through Android's DownloadManager with the URL
+exactly as the page gives it. A chat alert opens the map at the note's `url`.
