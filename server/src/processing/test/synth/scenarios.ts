@@ -1,0 +1,473 @@
+// Scripted ski days on Test Peak, one per behaviour the processing must get
+// right, each with the segments a person would say happened.
+import type { ProcEvent, ProcPoint, ResortFeatures } from '../../index.js';
+import { Rider, type TruthSeg } from './rider.js';
+import { garmin, owntracks, phone, type PhoneOpts } from './sensors.js';
+import { along, BOWL_LINE, featureCollections, LIFTS, OFFPISTE, pathLength, PISTES, RIDGE_WALK, ROADS, TO_EAGLE, type XY } from './world.js';
+
+export interface Scenario {
+  name: string;
+  about: string;
+  points: ProcPoint[];
+  events: ProcEvent[];
+  features: ResortFeatures | null;
+  truth: TruthSeg[];
+  /** Boundary tolerance, seconds. */
+  tolS: number;
+  truthStats: { runs: number; vertical: number; topSpeed: number; biggestAir: number | null };
+  /** Vertical is checked within this share (null: not checked, e.g. no altitude). */
+  vertTol: number | null;
+  /** Top speed is checked within this share (null: not checked). */
+  speedTol: number | null;
+}
+
+/** 2026-12-08 09:00 at a resort on UTC-7. */
+export const DAY0 = Date.UTC(2026, 11, 8, 16, 0, 0);
+const FEATURES = featureCollections();
+
+const L = LIFTS;
+const bottom = (l: { pts: XY[] }): XY => l.pts[0];
+const MID = 1718.3 / 3569; // Gondola One mid-station, as a share of its length
+/** Big Dipper from where the connector joins it. */
+const BD_LOWER: XY[] = [[500, 1980], [560, 1800], [420, 1100], [200, 500], [20, 30]];
+
+function finish(
+  name: string,
+  about: string,
+  r: Rider,
+  o: {
+    phone?: PhoneOpts | false;
+    extra?: ProcPoint[];
+    features?: ResortFeatures | null;
+    tolS?: number;
+    vertTol?: number | null;
+    speedTol?: number | null;
+    events?: ProcEvent[];
+    clip?: [number, number];
+  } = {},
+): Scenario {
+  const ph = o.phone === false ? { points: [], events: [] } : phone(r, o.phone ?? { seed: 7 });
+  let truth = r.truth.map((t) => ({ ...t }));
+  if (o.clip) {
+    const [a, b] = o.clip;
+    truth = truth.filter((t) => t.end >= a && t.start <= b).map((t) => ({ ...t, start: Math.max(t.start, a), end: Math.min(t.end, b) }));
+  }
+  const features = o.features === undefined ? FEATURES : o.features;
+  // With no resort package nothing can be named.
+  if (!features) for (const t of truth) if (t.type !== 'idle') t.name = null;
+  const inClip = (t: number) => !o.clip || (t >= o.clip[0] && t <= o.clip[1]);
+  const jumps: ProcEvent[] = r.jumps.filter((j) => inClip(j.t)).map((j) => ({ t: j.t, type: 'jump' as const, airtime_ms: j.airtime_ms }));
+  const events: ProcEvent[] = [...ph.events, ...jumps, ...(o.events ?? [])];
+  const runs = truth.filter((t) => t.type === 'run');
+  // Real air: a jump inside a run, of a length a person can fly.
+  const airs = events
+    .filter((e) => e.type === 'jump' && e.airtime_ms! <= 3000 && runs.some((s) => e.t >= s.start && e.t <= s.end))
+    .map((e) => e.airtime_ms!);
+  return {
+    name,
+    about,
+    points: [...ph.points, ...(o.extra ?? [])],
+    events,
+    features,
+    truth,
+    tolS: o.tolS ?? 20,
+    truthStats: {
+      runs: runs.length,
+      vertical: o.clip ? clippedVertical(r, truth) : r.runVertical(),
+      topSpeed: r.topRunSpeed(o.clip),
+      biggestAir: airs.length ? Math.max(...airs) : null,
+    },
+    vertTol: o.vertTol === undefined ? 0.05 : o.vertTol,
+    speedTol: o.speedTol === undefined ? 0.12 : o.speedTol,
+  };
+}
+
+function clippedVertical(r: Rider, truth: TruthSeg[]): number {
+  let total = 0;
+  for (const seg of truth) {
+    if (seg.type !== 'run') continue;
+    let prev = NaN;
+    for (const s of r.samples) {
+      if (s.t < seg.start || s.t > seg.end) continue;
+      if (Number.isFinite(prev) && s.z < prev) total += prev - s.z;
+      prev = s.z;
+    }
+  }
+  return total;
+}
+
+// ---------------------------------------------------------------- building blocks
+
+function eagleLap(r: Rider, o: { queue?: number; topStand?: number; stallAt?: number; stallS?: number; ski?: Parameters<Rider['ski']>[1] } = {}): void {
+  r.queue(o.queue ?? 90, bottom(L.eagle));
+  r.ride(L.eagle, { stallAt: o.stallAt, stallS: o.stallS });
+  if (o.topStand) r.stand(o.topStand, o.topStand < 45 ? { type: 'run' } : {});
+  r.ski(PISTES.juniper.pts, { name: 'Juniper', ...o.ski });
+}
+
+function chairDay(seed: number): Rider {
+  const r = new Rider(DAY0, [-905, 1320], seed);
+  eagleLap(r, { queue: 90, topStand: 60 });
+  eagleLap(r, { queue: 150, topStand: 15, ski: { name: 'Juniper', stops: [{ at: 0.35, dur: 30 }, { at: 0.7, dur: 40 }], jumps: [{ at: 0.5, air: 800 }] } });
+  r.stand(90);
+  return r;
+}
+
+function gondolaFromVillage(r: Rider, queue = 240): void {
+  r.walk([[r.x, r.y], [-20, -60], [0, -8]]);
+  r.queue(queue, bottom(L.gondola));
+  r.ride(L.gondola);
+}
+
+// ---------------------------------------------------------------- scenarios
+
+export function scenarios(): Scenario[] {
+  const out: Scenario[] = [];
+
+  {
+    const r = chairDay(11);
+    out.push(finish('chairlift', 'Two laps on a detachable chair: lift lines, a stop at the top, stops mid-run, a jump.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 12);
+    gondolaFromVillage(r);
+    r.stand(120);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper', vBase: 12 });
+    r.stand(60);
+    out.push(finish('gondola', 'Walk from the village, long line, a 10 min gondola through its mid-station, one long run.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-405, 2715], 13);
+    for (let i = 0; i < 2; i++) {
+      r.queue(i ? 45 : 60, bottom(L.tbar));
+      r.ride(L.tbar);
+      r.ski(PISTES.cornice.pts, { name: 'Cornice' });
+    }
+    r.stand(60);
+    out.push(finish('t-bar', 'Surface lift that follows the snow, with a flat bench part way up.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [300, -112], 14);
+    for (let i = 0; i < 4; i++) {
+      r.queue(30, bottom(L.carpet));
+      r.ride(L.carpet);
+      r.ski(PISTES.bunny.pts, { name: 'Bunny Hill', vBase: 3, turnA: 4, turnL: 20 });
+    }
+    r.stand(60);
+    out.push(finish('magic-carpet', 'Kids on the bunny hill: four magic carpet laps of 10 m each.', r, { vertTol: 0.25 }));
+  }
+
+  {
+    const r = new Rider(DAY0, [-905, 1320], 15);
+    eagleLap(r, { queue: 60, stallAt: 0.4, stallS: 100, topStand: 30 });
+    eagleLap(r, { queue: 60, stallAt: 0.6, stallS: 360, topStand: 30 });
+    r.stand(60);
+    out.push(finish('lift-stall', 'Chair stops 100 s, then 6 min (the phone pauses and goes silent on the chair).', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 16);
+    gondolaFromVillage(r, 120);
+    r.stand(180);
+    r.ride(L.gondola, { from: 1, to: 0 });
+    r.walk([[0, 0], [-30, -60], [-80, -120]]);
+    out.push(finish('download', 'Up the gondola, photos at the top, ride it back down.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 17);
+    r.walk([[-60, -150], [-20, -60], [0, -8]]);
+    r.queue(90, bottom(L.gondola));
+    r.ride(L.gondola, { to: MID });
+    r.stand(60);
+    r.ski(PISTES.corduroy.pts, { name: 'Corduroy Lane' });
+    r.walk([[10, 40], [0, -5]]);
+    r.queue(60, bottom(L.gondola));
+    r.ride(L.gondola);
+    r.stand(30, { type: 'run' });
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.stand(60);
+    out.push(finish('mid-station', 'Gondola to the mid-station and ski from there; then a full ride through the mid-station.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [905, 915], 18);
+    r.queue(60, bottom(L.ptarmigan));
+    r.ride(L.ptarmigan);
+    r.ski(PISTES.liftLine.pts, { name: 'Lift Line', vBase: 9, turnA: 6 });
+    r.queue(60, bottom(L.ptarmigan));
+    r.ride(L.ptarmigan);
+    // A very even skier straight down under the chair, at about chair speed.
+    r.ski(PISTES.liftLine.pts, { name: 'Lift Line', vBase: 6, turnA: 3, turnL: 80, speedMod: 0.1 });
+    r.stand(60);
+    out.push(finish('under-lift', 'Skiing straight down under a chair (once fast, once slow and even): runs, not rides down.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-905, 1320], 19);
+    r.queue(60, bottom(L.eagle));
+    r.ride(L.eagle);
+    r.ski([[-990, 3280], [-840, 2800], [-1056, 2350]], { name: 'Big Dipper', endStop: false });
+    r.ski(PISTES.ridgeRoad.pts, { endStop: false });
+    r.ski(PISTES.connector.pts, { endStop: false });
+    r.ski(BD_LOWER, {});
+    r.expectName('Big Dipper');
+    r.stand(60);
+    out.push(finish('cat-track', 'One run over three named pistes and a 1.6 km flat cat track; named for the piste with the most of it.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-905, 1320], 20);
+    r.queue(60, bottom(L.eagle));
+    r.ride(L.eagle);
+    r.ski([[-990, 3280], [-840, 2800], [-1056, 2350]], { name: 'Juniper' });
+    r.stand(20, { type: 'run' });
+    r.move([[-1056, 2350], [-920, 2375]], 2.6, { type: 'run' }); // skate up a rise
+    r.move([[-920, 2375], [-920, 2440]], 0.45, { type: 'run', pauseEvery: 30, pauseS: 6 }); // bootpack
+    r.ski([[-920, 2440], [-1000, 2200], [-890, 1800], [-905, 1320]], {});
+    r.stand(60);
+    out.push(finish('skate-hike', 'Mid-run skate up a rise and a 3 min bootpack beside the chair: still one run.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [905, 915], 21);
+    r.queue(480, bottom(L.ptarmigan));
+    r.ride(L.ptarmigan);
+    r.ski(PISTES.ptarmigan.pts, { name: 'Ptarmigan' });
+    r.stand(150); // still long enough for the phone to pause
+    r.queue(90, bottom(L.ptarmigan));
+    r.ride(L.ptarmigan);
+    r.ski(PISTES.ptarmigan.pts, { name: 'Ptarmigan' });
+    r.stand(60);
+    out.push(finish('lift-line', 'An 8 min line, then a line where the phone pauses: idle between run and lift.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 22);
+    gondolaFromVillage(r, 60);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.walk([[20, 30], [0, -8]]);
+    r.queue(60, bottom(L.gondola));
+    r.ride(L.gondola);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.walk([[20, 30], [-60, -40], [-110, -90]]);
+    r.gap(75 * 60);
+    r.walk([[-110, -90], [-40, -40], [0, -8]]);
+    r.queue(60, bottom(L.gondola));
+    r.ride(L.gondola);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.stand(60);
+    out.push(finish('lunch', 'Lunch indoors with the phone paused for 75 min between laps.', r));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 23);
+    gondolaFromVillage(r, 60);
+    r.stand(30, { type: 'run' });
+    r.ski(BOWL_LINE, { name: 'Sunrise Bowl', vBase: 11, turnA: 12, turnL: 50 });
+    r.queue(60, bottom(L.bowl));
+    r.ride(L.bowl);
+    r.stand(20, { type: 'run' });
+    r.ski(OFFPISTE, { name: null, env: 'trees' });
+    r.stand(60);
+    out.push(finish('bowl-offpiste', 'An open bowl mapped as an area, then a long off-piste line through trees (no name).', r));
+  }
+
+  {
+    const r = new Rider(DAY0, along(L.gondola.pts, 0.3 * pathLength(L.gondola.pts)).p, 24);
+    r.ride(L.gondola, { from: 0.3 });
+    r.stand(30, { type: 'run' });
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    const from = r.samples[0].t;
+    const until = r.truth[r.truth.length - 1].start + 200_000;
+    out.push(finish('day-edges', 'Tracking starts on the gondola and the data stops mid-run.', r, { phone: { seed: 9, from, until }, clip: [from, until] }));
+  }
+
+  {
+    const r = new Rider(DAY0, ROADS.valley[0], 25);
+    r.drive(ROADS.valley, { speed: 11, stops: [0.3, 0.65] });
+    r.walk([[-40, -120], [-20, -60], [0, -8]]);
+    r.queue(60, bottom(L.gondola));
+    r.ride(L.gondola);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.walk([[20, 30], [60, -60]]);
+    r.drive(ROADS.upperLot, { speed: 9 });
+    r.stand(30);
+    out.push(finish('car', 'A bus along the valley road before and a car up a switchback road after: idle, not lifts or runs.', r));
+  }
+
+  {
+    const r = chairDay(26);
+    const ride2 = r.truth.filter((t) => t.type === 'lift')[1];
+    const until = ride2.start + 200_000;
+    out.push(finish('open-lift', 'Data up to "now", 200 s into a chair ride: the last segment is an open lift.', r, { phone: { seed: 9, until }, clip: [DAY0, until] }));
+  }
+
+  {
+    const r = chairDay(27);
+    const run2 = r.truth.filter((t) => t.type === 'run')[1];
+    const until = run2.start + 120_000;
+    out.push(finish('open-run', 'Data up to "now", 2 min into a run: the last segment is an open run.', r, { phone: { seed: 9, until }, clip: [DAY0, until] }));
+  }
+
+  {
+    const r = chairDay(28);
+    out.push(finish('coarse-pings', 'Only the live-ping fixes (every ~45 s) before the detailed batch arrives.', r, { phone: { seed: 10, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 29);
+    gondolaFromVillage(r, 120);
+    r.stand(60);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.walk([[20, 30], [0, -8]]);
+    r.queue(60, bottom(L.gondola));
+    r.ride(L.gondola);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.stand(60);
+    out.push(finish('coarse-gondola', 'Coarse live pings only, gondola laps.', r, { phone: { seed: 11, coarse: true }, tolS: 60, vertTol: 0.08, speedTol: null }));
+  }
+
+  {
+    const r = chairDay(30);
+    const lap2 = r.truth.filter((t) => t.type === 'lift')[1].start - 60_000;
+    out.push(finish('battery-saver', 'Battery guardrail: one fix per 30 s from the second lap on.', r, { phone: { seed: 12, lowPowerFrom: lap2 }, tolS: 45, vertTol: 0.08, speedTol: null }));
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 31);
+    gondolaFromVillage(r, 120);
+    r.stand(60);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.walk([[20, 30], [0, -8]]);
+    r.queue(60, bottom(L.gondola));
+    r.ride(L.gondola);
+    r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper' });
+    r.stand(60);
+    const lifts = r.truth.filter((t) => t.type === 'lift');
+    const from = lifts[0].start + 300_000;
+    const to = r.truth[r.truth.length - 1].end - 400_000;
+    const g = garmin(r, { seed: 5, from, to, altBias: 18 });
+    out.push(finish('garmin-overlay', 'A Garmin watch over the middle of the day: Garmin preferred, phone fills the ends, altitudes lined up.', r, { phone: { seed: 13, baro: false }, extra: g }));
+  }
+
+  {
+    const r = chairDay(32);
+    out.push(finish('owntracks', 'Stock OwnTracks only: sparse, irregular, no altitude, speed mostly 0.', r, { phone: false, extra: owntracks(r, { seed: 6, withAlt: false }), tolS: 90, vertTol: null, speedTol: null }));
+  }
+
+  {
+    const r = chairDay(33);
+    out.push(finish('owntracks-alt', 'OwnTracks with GPS altitude.', r, { phone: false, extra: owntracks(r, { seed: 6, withAlt: true }), tolS: 90, vertTol: 0.2, speedTol: null }));
+  }
+
+  {
+    const r = chairDay(34);
+    out.push(finish('no-features', 'Same chair day with no resort package: still split, no names.', r, { features: null }));
+  }
+
+  {
+    const r = new Rider(DAY0, [905, 915], 35);
+    r.queue(60, bottom(L.ptarmigan));
+    r.ride(L.ptarmigan);
+    r.ski(PISTES.liftLine.pts, { name: 'Lift Line', vBase: 6, turnA: 3, turnL: 80, speedMod: 0.1 });
+    r.stand(60);
+    out.push(finish('under-lift-no-features', 'Even skier under the chair, no package: a run.', r, { features: null }));
+  }
+
+  {
+    const r = chairDay(36);
+    out.push(
+      finish('bad-fixes', 'Ten times the spikes, hops, cell fixes, duplicates and altitude spikes, out of order.', r, {
+        phone: { seed: 14, spikeRate: 0.02, hopRate: 0.02, badAccRate: 0.03, dupRate: 0.02, altSpikeRate: 0.02, spdGlitch: 0.01 },
+      }),
+    );
+  }
+
+  {
+    const r = chairDay(37);
+    const ride1 = r.truth.filter((t) => t.type === 'lift')[0];
+    const runs = r.truth.filter((t) => t.type === 'run');
+    out.push(
+      finish('jumps', 'Jumps in runs, a phone dropped on the chair (2.6 s "air"), and an impossible 6 s.', r, {
+        events: [
+          { t: ride1.start + 120_000, type: 'jump', airtime_ms: 2600 },
+          { t: runs[0].start + 60_000, type: 'jump', airtime_ms: 1200 },
+          { t: runs[0].start + 90_000, type: 'jump', airtime_ms: 6000 },
+        ],
+      }),
+    );
+  }
+
+  {
+    const r = new Rider(DAY0, [-60, -150], 38);
+    gondolaFromVillage(r, 60);
+    r.stand(30, { type: 'run' });
+    r.ski(BOWL_LINE, { name: 'Sunrise Bowl', vBase: 11, turnA: 12, turnL: 50 });
+    r.queue(60, bottom(L.bowl));
+    r.ride(L.bowl);
+    r.ski(OFFPISTE, { name: null, env: 'trees' });
+    out.push(finish('no-baro', 'A phone without a barometer: GPS altitude only.', r, { phone: { seed: 15, baro: false }, vertTol: 0.1 }));
+  }
+
+  out.push(fullDay());
+  return out;
+}
+
+/** A whole day: bus in, 7 lifts of 5 kinds, lunch, off-piste, cat track, bus out. */
+export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario {
+  const r = new Rider(DAY0 - 10 * 60_000, ROADS.valley[0], seed);
+  r.drive(ROADS.valley, { speed: 11, stops: [0.3, 0.65] });
+  r.walk([[-40, -120], [-20, -60], [0, -8]]);
+  r.queue(300, bottom(L.gondola));
+  r.ride(L.gondola);
+  r.stand(60);
+  r.ski(PISTES.bigDipper.pts, { name: 'Big Dipper', vBase: 12, jumps: [{ at: 0.4, air: 650 }] });
+  r.walk([[20, 30], [0, -8]]);
+  r.queue(180, bottom(L.gondola));
+  r.ride(L.gondola);
+  r.stand(120);
+  r.ski(BOWL_LINE, { name: 'Sunrise Bowl', vBase: 11, turnA: 12, turnL: 50 });
+  r.queue(120, bottom(L.bowl));
+  r.ride(L.bowl);
+  r.stand(20, { type: 'run' });
+  r.ski(OFFPISTE, { name: null, env: 'trees', jumps: [{ at: 0.6, air: 1100 }] });
+  r.queue(90, bottom(L.ptarmigan));
+  r.ride(L.ptarmigan);
+  r.ski(PISTES.liftLine.pts, { name: 'Lift Line', vBase: 9 });
+  r.queue(60, bottom(L.ptarmigan));
+  r.ride(L.ptarmigan, { stallAt: 0.5, stallS: 150 });
+  r.ski(PISTES.ptarmigan.pts, { name: 'Ptarmigan', stops: [{ at: 0.5, dur: 90 }] });
+  r.walk([[910, 920], [960, 880]]);
+  r.gap(55 * 60);
+  r.walk([[960, 880], [910, 905]]);
+  r.stand(20, { type: 'run' });
+  r.ski(PISTES.lowerMain.pts, { name: 'Lower Main' });
+  r.walk([[25, 35], [0, -8]]);
+  r.queue(120, bottom(L.gondola));
+  r.ride(L.gondola);
+  r.move(RIDGE_WALK, 2.8, { type: 'run' });
+  r.ski(PISTES.cornice.pts, { endStop: true });
+  r.expectName('Cornice');
+  r.queue(90, bottom(L.tbar));
+  r.ride(L.tbar);
+  r.ski(PISTES.cornice.pts, { name: 'Cornice', endStop: false });
+  r.ski(TO_EAGLE, {});
+  r.queue(120, bottom(L.eagle));
+  r.ride(L.eagle);
+  r.stand(60);
+  r.ski(PISTES.juniper.pts, { name: 'Juniper', vBase: 13 });
+  r.queue(60, bottom(L.eagle));
+  r.ride(L.eagle);
+  r.ski([[-990, 3280], [-840, 2800], [-1056, 2350]], { endStop: false });
+  r.ski(PISTES.ridgeRoad.pts, { endStop: false });
+  r.ski(PISTES.connector.pts, { endStop: false });
+  r.ski(BD_LOWER, {});
+  r.expectName('Big Dipper');
+  r.walk([[20, 30], [-20, -60], [-40, -120]]);
+  r.drive([...ROADS.valley].reverse(), { speed: 11, stops: [0.5] });
+  return finish('full-day', 'A full day, 8 h 40 min: bus, 7 lifts of 5 kinds, stall, lunch, bowl, off-piste, cat track.', r, { phone: { seed: 16, ...phoneOpts } });
+}
