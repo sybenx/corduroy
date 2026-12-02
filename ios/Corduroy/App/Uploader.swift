@@ -89,12 +89,50 @@ final class Uploader: ObservableObject {
     // MARK: - Events
 
     func queue(event: EventIn) {
+        store(event: event)
+        flush(reason: "event", force: true, batches: false)
+    }
+
+    /// Save an event for upload without starting an upload now.
+    func store(event: EventIn) {
         do {
             try store?.addEvent(event)
         } catch {
-            log.add("upload", "could not save a state event: \(error)")
+            log.add("upload", "could not save an event: \(error)")
         }
-        flush(reason: "event", force: true, batches: false)
+    }
+
+    /// The app is being closed: try to get the last ping and events out within `timeout` seconds,
+    /// blocking. Whatever doesn't make it stays queued (events) or is simply late (the ping).
+    func sendBeforeExit(ping: LivePing?, events: [EventIn], timeout: TimeInterval) {
+        guard let api = model.api(), !model.needsRejoin else { return }
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = timeout
+        c.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: c)
+        let group = DispatchGroup()
+        var sent: [String] = []
+        let lock = NSLock()
+        func post(_ r: URLRequest, _ what: String) {
+            group.enter()
+            session.dataTask(with: r) { _, response, _ in
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    lock.lock(); sent.append(what); lock.unlock()
+                }
+                group.leave()
+            }.resume()
+        }
+        if let ping, let body = try? APIClient.encoder().encode(ping) {
+            post(api.request("api/live", method: "POST", json: body, timeout: timeout), "ping")
+        }
+        if !events.isEmpty, let body = try? APIClient.encoder().encode(APIClient.EventsBody(events: events)) {
+            post(api.request("api/events", method: "POST", json: body, timeout: timeout), "events")
+        }
+        _ = group.wait(timeout: .now() + timeout)
+        session.invalidateAndCancel()
+        lock.lock(); let done = sent; lock.unlock()
+        if done.contains("events") { try? store?.deleteEvents(events.map(\.id)) }
+        log.add("upload", "closing: sent \(done.isEmpty ? "nothing" : done.joined(separator: " and "))")
     }
 
     // MARK: - Batches

@@ -62,6 +62,8 @@ final class TrackerController: NSObject, ObservableObject {
     private var serviceSessionAlways = false
     private var diagTask: Task<Void, Never>?
     private var lastDiagnostic = ""
+    private var locationServicesOn = true
+    private var backgroundRestricted = false
 
     // Timers and bookkeeping
     private var wakeTimer: Timer?
@@ -116,18 +118,34 @@ final class TrackerController: NSObject, ObservableObject {
 
     /// Every launch, including a background relaunch by iOS for a location event.
     func launched(byLocationEvent: Bool) {
+        // A pause-spot region left by the last run: remember it so it is replaced or removed.
+        if let r = manager.monitoredRegions.first(where: { $0.identifier == regionID }) as? CLCircularRegion {
+            regionCenter = r.center
+        }
         if machine.isTracking {
             beginSessions()  // first thing: on a background launch iOS ends a session not re-taken at once
             log.add("tracker", "picking up the \(machine.state.rawValue) session after launch")
             machine.restore(now: nowMs())
+            // Running again, so "app closed" no longer holds; the map hears it on the next ping.
+            if machine.s.fault == .appClosed { machine.setFault(currentFault(), now: nowMs()) }
             process("restore")
-            notifier.resumedAfterRestart()
-        } else {
+            if machine.isTracking {
+                notifier.resumedAfterRestart()
+                if manager.accuracyAuthorization == .reducedAccuracy { notifier.permissionProblem(.approximate) }
+            }
+        }
+        if !machine.isTracking {
+            // Not tracking (or the restore just stopped it, say for day over): nothing may stay
+            // registered from the last run, or iOS keeps waking the app for nothing.
             manager.stopMonitoringSignificantLocationChanges()
             for r in manager.monitoredRegions { manager.stopMonitoring(for: r) }
+            regionCenter = nil
+            slcOn = false
+            endSessions()
             notifier.disarmWatchdog()
         }
         refreshBattery()
+        refreshLocationServices()
         Task { await model.refreshConfig(reason: "launch") }
         logEnvironment()
         publish()
@@ -138,6 +156,20 @@ final class TrackerController: NSObject, ObservableObject {
         if machine.isTracking {
             log.add("app", "closed while tracking (swiped away, or ended by iOS)")
             notifier.appClosedWhileTracking()
+            // Tell the map right away (contract fault app_closed); the event also stays queued.
+            machine.setFault(.appClosed, now: nowMs())
+            var ping: LivePing?
+            var events: [EventIn] = []
+            for o in machine.drain() {
+                switch o {
+                case .ping(let p): ping = p
+                case .event(let e): events.append(e); uploader.store(event: e)
+                case .log(let m): log.add("tracker", m)
+                default: break
+                }
+            }
+            uploader.sendBeforeExit(ping: ping, events: events, timeout: 2)
+            persist(force: true)
         } else {
             log.add("app", "closed")
         }
@@ -180,6 +212,7 @@ final class TrackerController: NSObject, ObservableObject {
         Task { await notifier.refreshStatus() }
         Task { await model.refreshConfig(reason: "back on screen") }
         uploader.flush(reason: "back on screen", force: true)
+        refreshLocationServices()
         if machine.isTracking { notifier.clearClosedNotices() }
     }
 
@@ -375,6 +408,7 @@ final class TrackerController: NSObject, ObservableObject {
                 beginSessions()
                 notifier.clearClosedNotices()
                 lastTickAt = nil  // no "asleep" from the time it was off
+                updateFault()
             }
         case .stopped:
             endSessions()
@@ -632,8 +666,15 @@ final class TrackerController: NSObject, ObservableObject {
                     if d.alwaysAuthorizationDenied { flags.append("Always declined") }
                     if d.authorizationRequestInProgress { flags.append("asking") }
                     let text = flags.isEmpty ? "ok" : flags.joined(separator: ", ")
+                    let restricted = d.insufficientlyInUse
                     await MainActor.run {
-                        guard let self, text != self.lastDiagnostic else { return }
+                        guard let self else { return }
+                        if restricted != self.backgroundRestricted {
+                            // iOS says it won't deliver location while the app is in the background.
+                            self.backgroundRestricted = restricted
+                            self.updateFault()
+                        }
+                        guard text != self.lastDiagnostic else { return }
                         self.lastDiagnostic = text
                         self.log.add("gps", "location session: \(text)")
                     }
@@ -687,6 +728,7 @@ final class TrackerController: NSObject, ObservableObject {
             log.add("permission", "location \(Texts.authName(st))\(precise ? "" : ", approximate")")
         }
         if st != .notDetermined { authWait.resumeAll(()) }
+        refreshLocationServices()
         guard machine.isTracking else { return }
         if st != prevSt {
             if st == .denied || st == .restricted {
@@ -698,6 +740,46 @@ final class TrackerController: NSObject, ObservableObject {
         if prevPrecise && !precise { notifier.permissionProblem(.approximate) }
         if st == .authorizedAlways { beginSessions() }
         applyHardware()
+        updateFault()
+    }
+
+    // MARK: - Faults (contract TrackerFault)
+
+    /// Location Services on or off for the whole phone. Asked off the main thread: Apple warns the
+    /// call can block.
+    private func refreshLocationServices() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let on = CLLocationManager.locationServicesEnabled()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if on != self.locationServicesOn {
+                    self.locationServicesOn = on
+                    self.log.add("permission", "Location Services \(on ? "on" : "off") for the whole phone")
+                }
+                self.updateFault()
+            }
+        }
+    }
+
+    /// Why the phone can't record right now, if it can't. In order of what the rider must fix first.
+    private func currentFault() -> TrackerFault? {
+        switch manager.authorizationStatus {
+        case .denied, .restricted, .notDetermined:
+            return locationServicesOn ? .noPermission : .locationOff
+        default:
+            break
+        }
+        if manager.accuracyAuthorization == .reducedAccuracy { return .approximateLocation }
+        if backgroundRestricted { return .backgroundRestricted }
+        return nil
+    }
+
+    private func updateFault() {
+        guard machine.isTracking else { return }
+        let f = currentFault()
+        guard f != machine.s.fault else { return }
+        machine.setFault(f, now: nowMs())
+        process("fault")
     }
 
     private func locationFailed(_ error: Error) {
