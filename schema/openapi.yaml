@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.3.4
+  version: 0.4.0
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -628,6 +628,101 @@ paths:
                   trips:
                     type: array
                     items: { $ref: "#/components/schemas/Trip" }
+    post:
+      tags: [read]
+      operationId: createTrip
+      summary: Start a new trip from the app. Anyone who has joined the group can.
+      description: |
+        Pick a resort and dates. Idempotent on `id` (client-generated). A
+        group's trips may not overlap, since everything is filed under the
+        trip that covers its date: an overlap returns `409` `trip_overlap`
+        naming the other trip.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TripIn" }
+      responses:
+        "200":
+          description: Created (or already created).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Trip" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Overlaps another trip of the group (`trip_overlap`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /api/trips/{id}:
+    parameters:
+      - $ref: "#/components/parameters/TripId"
+    patch:
+      tags: [read]
+      operationId: updateTrip
+      summary: Change a trip's resort or dates. Anyone in the group can.
+      description: |
+        Same overlap rule as create. Data already recorded stays filed under
+        this trip. The resort can only change while the trip has no data
+        (`409` `trip_has_data`); dates can always change.
+      security: [{ riderToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TripUpdate" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Trip" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Overlap (`trip_overlap`) or resort change on a trip with data (`trip_has_data`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Invalid" }
+    delete:
+      tags: [read]
+      operationId: deleteTrip
+      summary: Remove a trip that has no data yet (a typo, plans changed).
+      security: [{ riderToken: [] }]
+      responses:
+        "204": { description: "Removed." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The trip already has data (`trip_has_data`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/resorts:
+    get:
+      tags: [read]
+      operationId: listResorts
+      summary: Resorts this server has maps for, to pick from when starting a trip.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resorts]
+                properties:
+                  resorts:
+                    type: array
+                    items: { $ref: "#/components/schemas/ResortSummary" }
 
   /api/trips/{id}/days/{date}:
     parameters:
@@ -953,6 +1048,8 @@ components:
             - name_taken
             - color_taken
             - outside_trip
+            - trip_overlap
+            - trip_has_data
             - spec_conflict
             - offset_mismatch
             - checksum_mismatch
@@ -1087,6 +1184,23 @@ components:
           type: string
           enum: [upcoming, current, past]
           description: Relative to today in the resort's timezone.
+
+    TripIn:
+      type: object
+      required: [id, resort_id, start_date, end_date]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        resort_id: { $ref: "#/components/schemas/Id" }
+        start_date: { type: string, format: date, description: "First ski day, resort-local." }
+        end_date: { type: string, format: date, description: "Last ski day, inclusive. Not before start_date; at most 60 days after it." }
+
+    TripUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        resort_id: { $ref: "#/components/schemas/Id" }
+        start_date: { type: string, format: date }
+        end_date: { type: string, format: date }
 
     GeoJsonPolygon:
       type: object
