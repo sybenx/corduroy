@@ -191,7 +191,8 @@ The same GPX works in Xcode (Debug > Simulate Location) against the mock server:
 `python3 Tools/mock_server.py --port 8787`, group code `TEST`, server `http://127.0.0.1:8787`.
 
 Debug builds accept launch arguments for this test (`-CorduroyTestServer`, `-CorduroyTestJoin
-"code|name|#color"`, `-CorduroyTestSkipSetup YES`, `-CorduroyTestStart YES`). Release builds, which
+"code|name|#color"`, `-CorduroyTestSkipSetup YES`, `-CorduroyTestStart YES`, and
+`-CorduroyTestQuiet YES` to skip the questions after START, for screenshots). Release builds, which
 is what Run installs on a phone, leave them out.
 
 Layout: `Corduroy/Core` (rules, boundary math, store, codecs; plain Foundation, shared with
