@@ -11,6 +11,9 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import cc.aaro.corduroy.core.Fix
 
 /** Every fix, kept until the server answers 200 for the batch that carried it. */
@@ -34,6 +37,38 @@ data class PointRow(
     }
 }
 
+/**
+ * A photo or video taken while tracking, and how far its upload got. The
+ * preview goes first on any network; the original on wifi (or cell, if the
+ * rider allows). Rows stay until both are done, or the server refuses for good.
+ */
+@Entity(tableName = "media", indices = [Index(value = ["storeUri"], unique = true)])
+data class MediaRow(
+    /** Client-generated media id (contract `MediaCreate.id`). */
+    @PrimaryKey val id: String,
+    val storeUri: String,
+    val kind: String,
+    val takenAt: Long,
+    val mime: String,
+    val fileName: String?,
+    val width: Int?,
+    val height: Int?,
+    val durationMs: Long?,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val positionRead: Boolean = false,
+    val previewPath: String? = null,
+    val previewBytes: Long = 0,
+    val previewSha: String? = null,
+    val previewDone: Boolean = false,
+    val originalBytes: Long = 0,
+    val originalSha: String? = null,
+    val originalDone: Boolean = false,
+    /** Refused for good (outside every trip, invalid, or the file is gone). */
+    val dropped: Boolean = false,
+    val note: String? = null,
+)
+
 /** A tracker state event waiting for the server. The JSON is the contract's EventIn. */
 @Entity(tableName = "events")
 data class EventRow(
@@ -50,8 +85,16 @@ interface TrackDao {
     @Query("SELECT COUNT(*) FROM points")
     fun pointCount(): Int
 
-    @Query("SELECT DISTINCT batchId FROM points WHERE batchId IS NOT NULL")
+    /** Batches waiting for a 200. Quarantined ones ("q:" prefix) are left out. */
+    @Query("SELECT DISTINCT batchId FROM points WHERE batchId IS NOT NULL AND batchId NOT LIKE 'q:%'")
     fun openBatches(): List<String>
+
+    /** A batch the server refused for good (413/422): kept on the phone, out of the way of the rest. */
+    @Query("UPDATE points SET batchId = 'q:' || batchId WHERE batchId = :batchId")
+    fun quarantine(batchId: String)
+
+    @Query("SELECT COUNT(*) FROM points WHERE batchId IS NULL OR batchId NOT LIKE 'q:%'")
+    fun pendingPointCount(): Int
 
     @Query("SELECT * FROM points WHERE batchId = :batchId ORDER BY t")
     fun batch(batchId: String): List<PointRow>
@@ -83,17 +126,54 @@ interface TrackDao {
 
     @Query("SELECT COUNT(*) FROM events")
     fun eventCount(): Int
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
+    fun insertMedia(m: MediaRow): Long
+
+    @Update
+    fun updateMedia(m: MediaRow)
+
+    @Query("SELECT * FROM media WHERE id = :id")
+    fun media(id: String): MediaRow?
+
+    @Query("SELECT * FROM media WHERE NOT dropped AND NOT previewDone ORDER BY takenAt")
+    fun mediaNeedingPreview(): List<MediaRow>
+
+    @Query("SELECT * FROM media WHERE NOT dropped AND previewDone AND NOT originalDone ORDER BY takenAt")
+    fun mediaNeedingOriginal(): List<MediaRow>
+
+    @Query("SELECT COUNT(*) FROM media WHERE NOT dropped AND NOT originalDone")
+    fun mediaPending(): Int
+
+    @Query("SELECT storeUri FROM media")
+    fun knownMediaUris(): List<String>
 }
 
-@Database(entities = [PointRow::class, EventRow::class], version = 1, exportSchema = false)
+@Database(entities = [PointRow::class, EventRow::class, MediaRow::class], version = 2, exportSchema = false)
 abstract class TrackDb : RoomDatabase() {
     abstract fun dao(): TrackDao
 
     companion object {
         @Volatile private var db: TrackDb? = null
 
+        /** 0.1 phones keep their unsent points: only the media table is added. */
+        val V1_TO_V2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `media` (`id` TEXT NOT NULL, `storeUri` TEXT NOT NULL, `kind` TEXT NOT NULL, " +
+                        "`takenAt` INTEGER NOT NULL, `mime` TEXT NOT NULL, `fileName` TEXT, `width` INTEGER, `height` INTEGER, " +
+                        "`durationMs` INTEGER, `lat` REAL, `lon` REAL, `positionRead` INTEGER NOT NULL, `previewPath` TEXT, " +
+                        "`previewBytes` INTEGER NOT NULL, `previewSha` TEXT, `previewDone` INTEGER NOT NULL, " +
+                        "`originalBytes` INTEGER NOT NULL, `originalSha` TEXT, `originalDone` INTEGER NOT NULL, " +
+                        "`dropped` INTEGER NOT NULL, `note` TEXT, PRIMARY KEY(`id`))",
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_media_storeUri` ON `media` (`storeUri`)")
+            }
+        }
+
         fun get(context: Context): TrackDb = db ?: synchronized(this) {
             db ?: Room.databaseBuilder(context.applicationContext, TrackDb::class.java, "track.db")
+                .addMigrations(V1_TO_V2)
                 .build().also { db = it }
         }
     }
