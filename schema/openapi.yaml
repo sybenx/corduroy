@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.1.0
+  version: 0.2.0
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -14,19 +14,37 @@ info:
       a trip plus a local date; it is not stored as its own row.
     - **Units** are SI: meters, meters per second, hPa. Field names say the unit
       where it is not obvious (`vertical_m`, `top_speed_mps`).
-    - **Ids** are UUID strings. Clients generate the ids of batches, events,
-      messages and media, so a retried upload never duplicates data. Sending the
-      same id twice returns the original result with `200`.
-    - **Trips are never sent by clients.** The server assigns each point, event,
-      message and media item to the rider's trip that covers its time. Anything
-      outside every trip is accepted and dropped.
-    - **Auth:** writes need `Authorization: Bearer <rider token>` from `/api/join`.
-      Reads are open; a valid token on a read also returns media from riders
-      whose media is not public.
+    - **Ids** are UUID strings. Clients generate the ids of devices (at join),
+      batches, events, messages and media, so a retried request never
+      duplicates data. Sending the same id twice returns the original result
+      with `200`.
+    - **Points are keyed by rider, source and `t`.** The same fix sent as a live
+      ping and again in a batch, or twice by OwnTracks, is stored once.
+    - **Trips are never sent by clients.** The server assigns everything to the
+      rider's trip that covers its time. Points and events outside every trip
+      are accepted and counted as `dropped`. Media outside every trip is
+      refused at registration (`outside_trip`). Messages are always kept;
+      outside a trip they have no `trip_id` and are read with
+      `GET /api/messages`.
+    - **One bad item never blocks the rest.** Batch endpoints store what they
+      can, count the rest as `rejected`, and answer `200`. `422` is only for a
+      body that cannot be read at all. Clients omit values they do not have or
+      that are invalid (no altitude, a negative speed) instead of sending
+      placeholders.
+    - **Auth:** writes need `Authorization: Bearer <rider token>` from
+      `/api/join`. Reads are open; a valid token on a read also returns media
+      from riders whose media is not public.
+    - **Media files are fetched through the URLs the server returns**
+      (`preview_url`, `original_url`, `media_zip_url`). For private media those
+      URLs carry their own signature, so `<img>`, `<video>` and download links
+      work with no header. Clients never build media URLs themselves.
     - **Errors** use the `Error` body with a stable `error` code.
     - **Tunables** (timeouts, rates, battery thresholds) come from
       `/api/tracker/config`, never from constants compiled into the apps, so the
       test day can retune every phone without a reinstall.
+    - **Plain shapes.** Schemas avoid `oneOf` and `allOf` so generated Kotlin,
+      Swift and TypeScript models come out usable. Where a field depends on
+      another (`type`, `kind`, `state`), the rule is in its description.
 servers:
   - url: /
 security:
@@ -94,6 +112,11 @@ paths:
         New rider: send `name` and `color`. Second device for someone who already
         joined: send `rider_id` instead. Either way the response carries a
         long-lived token the device keeps; nobody types the code again on it.
+
+        Retry-safe: `device_id` is generated once by the device and sent on
+        every attempt. A repeat with the same `device_id` returns the same
+        rider and token, so a reply lost on weak signal never leaves a ghost
+        rider holding the name and color.
       requestBody:
         required: true
         content:
@@ -101,13 +124,13 @@ paths:
             schema: { $ref: "#/components/schemas/JoinRequest" }
       responses:
         "200":
-          description: Joined.
+          description: Joined (or already joined from this device).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JoinResponse" }
         "403": { $ref: "#/components/responses/BadCode" }
         "409":
-          description: Name or color already taken in this group (`name_taken`, `color_taken`).
+          description: Name or color already taken by another rider (`name_taken`, `color_taken`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -223,9 +246,18 @@ paths:
       summary: One live ping.
       description: |
         Sent every `live_interval_s` while Riding, over cell, and once on every
-        state change (so the server sees Paused and Stopped right away, which
+        state change, so the server sees Paused and Stopped right away (which
         releases held chat pushes). Small on purpose; the detailed track goes
         through `/api/points/batch`.
+
+        `t` is when the ping was sent. `fix` is the latest position inside the
+        boundary plus buffer: required while `riding`, optional otherwise, and
+        never a position from outside (so lodging never reaches the server).
+
+        The server stores `fix` as a phone point, so the timeline has a coarse
+        track all day before the detailed batch arrives on wifi. The batch
+        later fills in around it without duplicates (points are keyed by
+        rider, source and `t`).
       security: [{ riderToken: [] }]
       requestBody:
         required: true
@@ -243,10 +275,12 @@ paths:
       operationId: postPointsBatch
       summary: Upload a batch of detailed track points.
       description: |
-        Body is gzipped newline-delimited JSON, one `Point` per line, sent with
-        `Content-Encoding: gzip`. The batch id makes retries safe: a repeat
-        returns `200` with `duplicate: true`. The phone deletes its local copy
-        only after a `200`.
+        Body is gzipped newline-delimited JSON: one `Point` object per line,
+        sent with `Content-Encoding: gzip`. Lines that are not a valid `Point`
+        are skipped and counted in `rejected`; the rest are stored and the
+        answer is still `200`. The batch id makes retries safe: a repeat stores
+        nothing new and counts every line in `duplicates`. The phone deletes
+        its local copy after any `200`.
       security: [{ riderToken: [] }]
       parameters:
         - name: X-Batch-Id
@@ -262,9 +296,9 @@ paths:
         content:
           application/x-ndjson:
             schema:
-              description: One `Point` object per line (shown here as an array for tooling).
-              type: array
-              items: { $ref: "#/components/schemas/Point" }
+              type: string
+              format: binary
+              description: Gzipped NDJSON, one `Point` per line.
       responses:
         "200":
           description: Stored (or already stored).
@@ -273,14 +307,21 @@ paths:
               schema: { $ref: "#/components/schemas/BatchResult" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "413": { $ref: "#/components/responses/TooLarge" }
-        "422": { $ref: "#/components/responses/Invalid" }
+        "422":
+          description: The body could not be read at all (`invalid`), for example not gzip. Never sent for bad lines.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/events:
     post:
       tags: [tracking]
       operationId: postEvents
       summary: Jumps and tracker state changes.
-      description: Each event carries its own client id; repeats are ignored.
+      description: |
+        Each event carries its own client id; repeats are counted in
+        `duplicates` and not stored again. Invalid events are counted in
+        `rejected`; the rest are stored.
       security: [{ riderToken: [] }]
       requestBody:
         required: true
@@ -316,6 +357,11 @@ paths:
         same record with how many bytes of each variant the server already has,
         which is how a client resumes after a restart.
 
+        `original` may be left out and declared by a later call with the same
+        id once the file is at hand (on iPhone it may need an iCloud download
+        first). The preview does not wait for it. A repeat that declares a
+        variant differently from before returns `409` `spec_conflict`.
+
         Step 2: send each variant with `PATCH /api/media/{id}/{variant}` in
         chunks. Upload `preview` first, `original` after (wifi by default).
         The item shows on the map once its preview is complete.
@@ -332,7 +378,18 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MediaUpload" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "422": { $ref: "#/components/responses/Invalid" }
+        "409":
+          description: A variant was declared differently before (`spec_conflict`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: |
+            Invalid body (`invalid`), or `taken_at` falls outside every trip
+            (`outside_trip`). Both are final: drop the upload job, do not retry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/media/{id}/{variant}:
     parameters:
@@ -380,7 +437,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MediaUpload" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
+        "404":
+          description: No such media, or this variant has not been declared yet (`not_found`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "409":
           description: Offset mismatch (`offset_mismatch`). The header carries the server's offset.
           headers:
@@ -397,18 +458,40 @@ paths:
     get:
       tags: [media, read]
       operationId: getMediaFile
-      summary: Download a variant. Private media needs a group token.
+      summary: Download a variant.
+      description: |
+        Use the `preview_url` / `original_url` the server returned; they carry
+        `sig` when the item is private. A Bearer token works too. Supports
+        `Range` requests (`206`), which iPhone Safari needs to play video.
+      security: [{}, { riderToken: [] }]
       parameters:
+        - $ref: "#/components/parameters/Sig"
         - name: download
           in: query
-          description: "When true, served as an attachment (`Content-Disposition`) under the original file name."
+          description: Append `download=1` to a returned URL to get it as an attachment under the original file name.
           schema: { type: boolean, default: false }
+        - name: Range
+          in: header
+          required: false
+          schema: { type: string }
       responses:
         "200":
           description: The file.
+          headers:
+            Accept-Ranges:
+              schema: { type: string, const: bytes }
+          content:
+            "*/*": { schema: { type: string, format: binary } }
+        "206":
+          description: The requested byte range.
+          headers:
+            Content-Range:
+              schema: { type: string }
           content:
             "*/*": { schema: { type: string, format: binary } }
         "404": { $ref: "#/components/responses/NotFound" }
+        "416":
+          description: Range not satisfiable.
 
   /api/media/{id}:
     parameters:
@@ -417,6 +500,7 @@ paths:
       tags: [media]
       operationId: updateMedia
       summary: Change one item's visibility. Owner only.
+      description: Overrides the rider's `media_public` for this item until the rider changes that setting again.
       security: [{ riderToken: [] }]
       requestBody:
         required: true
@@ -454,6 +538,7 @@ paths:
       tags: [chat]
       operationId: postMessage
       summary: Send a chat message.
+      description: Always stored, inside a trip or not.
       security: [{ riderToken: [] }]
       requestBody:
         required: true
@@ -468,6 +553,31 @@ paths:
               schema: { $ref: "#/components/schemas/Message" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Invalid" }
+    get:
+      tags: [chat, read]
+      operationId: listMessages
+      summary: The group's chat, newest first, across trips and between them.
+      parameters:
+        - $ref: "#/components/parameters/GroupId"
+        - name: before
+          in: query
+          description: Only messages sent before this time (UTC ms). Omit for the newest.
+          schema: { type: integer, format: int64 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages:
+                    type: array
+                    items: { $ref: "#/components/schemas/Message" }
 
   # ---------------------------------------------------------------- read
 
@@ -484,10 +594,12 @@ paths:
         every 20 s so proxies keep the connection open.
 
         Each SSE frame is `event: <type>` plus `data: <JSON>`, where the JSON is
-        the matching `StreamEvent` variant (its `type` field repeats the event
-        name). The `Authorization` header is optional and only adds private
-        media; browsers send it through `fetch` streaming, since `EventSource`
-        cannot set headers.
+        a `StreamEvent` whose `type` repeats the event name.
+
+        The token is optional and only adds private media. Browsers send it
+        through `fetch` streaming, since `EventSource` cannot set headers;
+        viewers without the code can use plain `EventSource`.
+      security: [{}, { riderToken: [] }]
       parameters:
         - $ref: "#/components/parameters/GroupId"
       responses:
@@ -529,11 +641,20 @@ paths:
         Everything the timeline needs for one local date. Private media is
         left out unless a group token is sent. Send with `Accept-Encoding: gzip`;
         tracks are columnar to keep a full day of 1 Hz fixes small.
+
+        Topping up: pass the `cursor` from the last response as `since`. The
+        answer then holds only what was stored or changed after it: track
+        points that arrived since (they may fall anywhere in the day; merge by
+        `t`), new or changed events, media and messages, `removed_media`, and
+        segments and stats in full for every rider with new data. The stream
+        sends `day_updated` when late data lands, so an open map knows to top
+        up.
+      security: [{}, { riderToken: [] }]
       parameters:
         - name: since
           in: query
-          description: Only return data with time after this (UTC ms). Used to top up an open day after a reconnect.
-          schema: { type: integer, format: int64 }
+          description: The `cursor` from an earlier response for this day.
+          schema: { type: string }
         - name: rider
           in: query
           description: Only this rider.
@@ -554,6 +675,10 @@ paths:
       tags: [read, media]
       operationId: downloadDayMedia
       summary: Every original from one day as a zip, streamed. Same visibility rule as the day.
+      description: Use the day's `media_zip_url`; it carries `sig` when it includes private media.
+      security: [{}, { riderToken: [] }]
+      parameters:
+        - $ref: "#/components/parameters/Sig"
       responses:
         "200":
           description: Zip archive.
@@ -613,14 +738,20 @@ paths:
       summary: Fallback ingest for the stock OwnTracks app in HTTP mode.
       description: |
         Set OwnTracks to HTTP mode with this URL. Authentication: Basic, with
-        any username and the rider token as the password (Bearer also works).
+        any username and the rider token as the password. (Bearer also works,
+        but OwnTracks on Android cannot set custom headers.)
+
         `location` messages become a live ping and a point (source
-        `owntracks`); other `_type`s are accepted and ignored. The boundary rule
-        still applies on the server: points outside boundary plus buffer are
-        dropped. Responds with an empty JSON array, as OwnTracks expects.
+        `owntracks`). Everything else (other `_type`s, `encrypted`, an empty
+        body, a malformed body) is accepted and ignored. The only error this
+        endpoint ever returns is `401`, so OwnTracks never requeues forever.
+
+        The boundary rule still applies on the server: points outside boundary
+        plus buffer are dropped. Responds with an empty JSON array, as
+        OwnTracks expects.
       security: [{ riderBasic: [] }, { riderToken: [] }]
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: { $ref: "#/components/schemas/OwnTracksMessage" }
@@ -657,9 +788,12 @@ paths:
       summary: Register or replace this device's push target.
       description: |
         Android sends its Firebase Cloud Messaging token; the home-screen web
-        app sends its web push subscription. Chat pushes to a rider who is
-        Riding are held on the server and released when they go Paused or
-        Stopped.
+        app sends its web push subscription.
+
+        Chat pushes to a rider who is riding are held on the server and
+        released when that rider goes paused or stopped, or goes stale (no ping
+        for `stale_after_s`, for example a dead phone or the OwnTracks
+        fallback).
       security: [{ riderToken: [] }]
       requestBody:
         required: true
@@ -718,6 +852,12 @@ components:
       in: path
       required: true
       schema: { $ref: "#/components/schemas/MediaVariant" }
+    Sig:
+      name: sig
+      in: query
+      required: false
+      description: Signature the server puts in URLs it returns for private media. Opaque; never built by clients.
+      schema: { type: string }
 
   headers:
     UploadOffset:
@@ -741,7 +881,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     NotFound:
-      description: No such thing, or not visible without a token (`not_found`).
+      description: No such thing, or not visible without a token or signature (`not_found`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -812,6 +952,8 @@ components:
             - invalid
             - name_taken
             - color_taken
+            - outside_trip
+            - spec_conflict
             - offset_mismatch
             - checksum_mismatch
             - too_large
@@ -835,7 +977,10 @@ components:
         avatar_url: { type: [string, "null"], format: uri-reference }
         media_public:
           type: boolean
-          description: Default visibility of this rider's new media for people without the code.
+          description: |
+            Whether this rider's photos and videos show to people without the
+            code. Changing it applies to all their media, past and future, and
+            clears any per-item choices made with `PATCH /api/media/{id}`.
 
     RiderUpdate:
       type: object
@@ -855,6 +1000,16 @@ components:
           type: array
           items: { $ref: "#/components/schemas/Rider" }
 
+    PaletteColor:
+      type: object
+      required: [color, taken_by]
+      properties:
+        color: { $ref: "#/components/schemas/Color" }
+        taken_by:
+          type: [string, "null"]
+          format: uuid
+          description: Rider id holding this color, or null when free.
+
     JoinScreen:
       type: object
       required: [group, palette]
@@ -863,38 +1018,27 @@ components:
         palette:
           type: array
           description: Every color the group offers, in display order. Taken ones are greyed out.
-          items:
-            type: object
-            required: [color, taken_by]
-            properties:
-              color: { $ref: "#/components/schemas/Color" }
-              taken_by:
-                description: Rider id holding this color, or null when free.
-                oneOf:
-                  - { $ref: "#/components/schemas/Id" }
-                  - { type: "null" }
+          items: { $ref: "#/components/schemas/PaletteColor" }
 
     JoinRequest:
       type: object
-      required: [code, platform]
+      description: |
+        New rider: `name` and `color`, no `rider_id`. Existing rider on a new
+        device: `rider_id`, no `name` or `color`. Anything else is `invalid`.
+      required: [code, platform, device_id]
       properties:
         code: { type: string, minLength: 1 }
         platform: { $ref: "#/components/schemas/Platform" }
+        device_id:
+          $ref: "#/components/schemas/Id"
+          description: Generated once on the device and reused on every retry.
         device_name:
           type: string
           maxLength: 64
           description: Shown nowhere public; helps tell devices apart ("Pixel 9a").
         name: { type: string, minLength: 1, maxLength: 32 }
         color: { $ref: "#/components/schemas/Color" }
-        rider_id:
-          $ref: "#/components/schemas/Id"
-      oneOf:
-        - title: New rider
-          required: [name, color]
-          not: { required: [rider_id] }
-        - title: Existing rider, new device
-          required: [rider_id]
-          not: { anyOf: [{ required: [name] }, { required: [color] }] }
+        rider_id: { $ref: "#/components/schemas/Id" }
 
     JoinResponse:
       type: object
@@ -950,7 +1094,7 @@ components:
       required: [type, coordinates]
       properties:
         type: { type: string, enum: [Polygon, MultiPolygon] }
-        coordinates: { type: array }
+        coordinates: { type: array, items: {} }
 
     PackageFile:
       type: object
@@ -959,6 +1103,22 @@ components:
         url: { type: string, format: uri-reference }
         bytes: { type: integer, format: int64 }
         sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+
+    PackageFiles:
+      type: object
+      description: |
+        `boundary`: boundary.geojson. `runs`: runs.geojson (OSM piste features;
+        properties carry osm_id, name, difficulty). `lifts`: lifts.geojson (OSM
+        aerialway features; properties carry osm_id, name, aerialway).
+        `terrain`: Terrain-RGB elevation tiles, PMTiles. `imagery`: raster
+        imagery tiles, PMTiles.
+      required: [boundary, runs, lifts, terrain, imagery]
+      properties:
+        boundary: { $ref: "#/components/schemas/PackageFile" }
+        runs: { $ref: "#/components/schemas/PackageFile" }
+        lifts: { $ref: "#/components/schemas/PackageFile" }
+        terrain: { $ref: "#/components/schemas/PackageFile" }
+        imagery: { $ref: "#/components/schemas/PackageFile" }
 
     ResortPackage:
       type: object
@@ -979,35 +1139,23 @@ components:
           minItems: 2
           maxItems: 2
           items: { type: number }
-        files:
-          type: object
-          required: [boundary, runs, lifts, terrain, imagery]
-          properties:
-            boundary: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "boundary.geojson" }
-            runs: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "runs.geojson (OSM piste features; properties carry osm_id, name, difficulty)." }
-            lifts: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "lifts.geojson (OSM aerialway features; properties carry osm_id, name, aerialway)." }
-            terrain: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "Terrain-RGB elevation tiles, PMTiles." }
-            imagery: { allOf: [{ $ref: "#/components/schemas/PackageFile" }], description: "Raster imagery tiles, PMTiles." }
+        files: { $ref: "#/components/schemas/PackageFiles" }
         attribution:
           type: array
           items: { type: string }
 
     TrackerConfig:
       type: object
-      required: [rider_id, trip, boundary, tunables, server_time]
+      required: [rider_id, tunables, server_time]
       properties:
         rider_id: { $ref: "#/components/schemas/Id" }
         server_time: { $ref: "#/components/schemas/TimeMs" }
         trip:
-          description: The current trip, else the next upcoming one, else null (START then does nothing and says so).
-          oneOf:
-            - { $ref: "#/components/schemas/Trip" }
-            - { type: "null" }
+          $ref: "#/components/schemas/Trip"
+          description: The current trip, else the next upcoming one. Absent when there is none (START then does nothing and says so).
         boundary:
-          description: The trip resort's boundary, so the tracker needs no second fetch. Null when `trip` is null.
-          oneOf:
-            - { $ref: "#/components/schemas/GeoJsonPolygon" }
-            - { type: "null" }
+          $ref: "#/components/schemas/GeoJsonPolygon"
+          description: The trip resort's boundary, so the tracker needs no second fetch. Absent when `trip` is.
         tunables: { $ref: "#/components/schemas/Tunables" }
 
     Tunables:
@@ -1020,9 +1168,11 @@ components:
         - outside_min_accuracy_m
         - day_over_after_min
         - live_interval_s
+        - stale_after_s
         - battery_low_pct
         - battery_low_fix_interval_ms
         - battery_stop_pct
+        - jump_min_airtime_ms
         - batch_max_points
         - max_chunk_bytes
       properties:
@@ -1032,6 +1182,12 @@ components:
         outside_min_accuracy_m: { type: number, default: 50, description: "A fix counts as outside only when its accuracy is this good or better." }
         day_over_after_min: { type: integer, default: 90, description: "Stop this many minutes after lifts close." }
         live_interval_s: { type: integer, default: 45, description: "Live ping period while Riding (spec range 30 to 60)." }
+        stale_after_s:
+          type: integer
+          default: 180
+          description: |
+            Server side. A rider with no ping for this long is `stale`: not
+            counted as riding now, and their held chat pushes are released.
         battery_low_pct: { type: integer, default: 20 }
         battery_low_fix_interval_ms: { type: integer, default: 30000 }
         battery_stop_pct: { type: integer, default: 10 }
@@ -1043,70 +1199,27 @@ components:
 
     Point:
       type: object
-      description: One GPS fix. Short keys because a day holds tens of thousands per rider.
-      required: [t, lat, lon, alt, spd, acc]
+      description: |
+        One GPS fix. Short keys because a day holds tens of thousands per
+        rider. Only `t`, `lat` and `lon` are required: omit any other value the
+        phone does not have or reports as invalid (Android fixes without
+        altitude, iOS's -1 speed or accuracy).
+      required: [t, lat, lon]
       properties:
         t: { $ref: "#/components/schemas/TimeMs" }
         lat: { type: number, minimum: -90, maximum: 90, description: "WGS84 degrees." }
         lon: { type: number, minimum: -180, maximum: 180, description: "WGS84 degrees." }
         alt: { type: number, description: "GPS altitude, meters." }
-        p: { type: number, description: "Barometric pressure, hPa. Omitted when the phone has no barometer." }
+        p: { type: number, exclusiveMinimum: 0, description: "Barometric pressure, hPa. Omitted when the phone has no barometer." }
         spd: { type: number, minimum: 0, description: "Speed, m/s." }
         acc: { type: number, minimum: 0, description: "Horizontal accuracy, meters." }
 
     LivePing:
-      description: A `Point` plus battery and state.
-      allOf:
-        - $ref: "#/components/schemas/Point"
-        - type: object
-          required: [batt, state]
-          properties:
-            batt: { type: integer, minimum: 0, maximum: 100, description: "Battery percent." }
-            state: { $ref: "#/components/schemas/TrackerState" }
-            reason:
-              $ref: "#/components/schemas/StopReason"
-              description: Present only when `state` is `stopped`.
-
-    BatchResult:
       type: object
-      required: [accepted, dropped, duplicate]
+      required: [t, batt, state]
       properties:
-        accepted: { type: integer, description: "Items stored by this request." }
-        dropped: { type: integer, description: "Items outside every trip or the boundary, discarded." }
-        duplicate: { type: boolean, description: "True when this batch id was already stored; nothing new was written." }
-
-    EventIn:
-      type: object
-      required: [id, t, type]
-      discriminator:
-        propertyName: type
-        mapping:
-          jump: "#/components/schemas/JumpEvent"
-          state: "#/components/schemas/StateEvent"
-      properties:
-        id: { $ref: "#/components/schemas/Id" }
         t: { $ref: "#/components/schemas/TimeMs" }
-        type: { type: string, enum: [jump, state] }
-      oneOf:
-        - $ref: "#/components/schemas/JumpEvent"
-        - $ref: "#/components/schemas/StateEvent"
-
-    JumpEvent:
-      type: object
-      required: [id, t, type, airtime_ms]
-      properties:
-        id: { $ref: "#/components/schemas/Id" }
-        t: { $ref: "#/components/schemas/TimeMs", description: "Takeoff time." }
-        type: { type: string, const: jump }
-        airtime_ms: { type: integer, minimum: 0 }
-
-    StateEvent:
-      type: object
-      required: [id, t, type, state]
-      properties:
-        id: { $ref: "#/components/schemas/Id" }
-        t: { $ref: "#/components/schemas/TimeMs" }
-        type: { type: string, const: state }
+        batt: { type: integer, minimum: 0, maximum: 100, description: "Battery percent." }
         state: { $ref: "#/components/schemas/TrackerState" }
         reason:
           $ref: "#/components/schemas/StopReason"
@@ -1114,15 +1227,55 @@ components:
         low_power:
           type: boolean
           description: True while the battery guardrail has dropped the fix rate.
+        fix:
+          $ref: "#/components/schemas/Point"
+          description: |
+            Latest fix inside boundary plus buffer. Required while `riding`.
+            Otherwise send it only if it is recent and inside; never send a
+            fix from outside.
+      if:
+        properties: { state: { const: riding } }
+        required: [state]
+      then:
+        required: [fix]
+
+    BatchResult:
+      type: object
+      required: [accepted, duplicates, dropped, rejected]
+      properties:
+        accepted: { type: integer, description: "Items stored by this request." }
+        duplicates: { type: integer, description: "Items already stored by an earlier request; not stored again." }
+        dropped: { type: integer, description: "Valid items outside every trip or the boundary, discarded." }
+        rejected: { type: integer, description: "Invalid items, skipped." }
+
+    EventIn:
+      type: object
+      description: |
+        `type` `jump`: `airtime_ms` required, `t` is takeoff. `type` `state`:
+        `state` required, `reason` when stopped, `low_power` optional.
+      required: [id, t, type]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs" }
+        type: { type: string, enum: [jump, state] }
+        airtime_ms: { type: integer, minimum: 0 }
+        state: { $ref: "#/components/schemas/TrackerState" }
+        reason: { $ref: "#/components/schemas/StopReason" }
+        low_power: { type: boolean }
 
     Event:
-      description: An event as the server returns it.
-      allOf:
-        - $ref: "#/components/schemas/EventIn"
-        - type: object
-          required: [rider_id]
-          properties:
-            rider_id: { $ref: "#/components/schemas/Id" }
+      type: object
+      description: An event as the server returns it. Same rules as `EventIn`.
+      required: [id, rider_id, t, type]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        rider_id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs" }
+        type: { type: string, enum: [jump, state] }
+        airtime_ms: { type: integer, minimum: 0 }
+        state: { $ref: "#/components/schemas/TrackerState" }
+        reason: { $ref: "#/components/schemas/StopReason" }
+        low_power: { type: boolean }
 
     # ------------------------------------------------------------ media
 
@@ -1144,7 +1297,7 @@ components:
 
     MediaCreate:
       type: object
-      required: [id, kind, taken_at, preview, original]
+      required: [id, kind, taken_at, preview]
       properties:
         id: { $ref: "#/components/schemas/Id" }
         kind: { $ref: "#/components/schemas/MediaKind" }
@@ -1157,9 +1310,11 @@ components:
         file_name: { type: string, description: "Original name, used for downloads." }
         public:
           type: boolean
-          description: Omit to use the rider's `media_public`.
+          description: Omit to follow the rider's `media_public`.
         preview: { $ref: "#/components/schemas/VariantSpec" }
-        original: { $ref: "#/components/schemas/VariantSpec" }
+        original:
+          $ref: "#/components/schemas/VariantSpec"
+          description: May be declared now or by a later call with the same id.
 
     VariantStatus:
       type: object
@@ -1171,11 +1326,13 @@ components:
 
     MediaUpload:
       type: object
-      required: [media, preview, original]
+      required: [media, preview]
       properties:
         media: { $ref: "#/components/schemas/Media" }
         preview: { $ref: "#/components/schemas/VariantStatus" }
-        original: { $ref: "#/components/schemas/VariantStatus" }
+        original:
+          $ref: "#/components/schemas/VariantStatus"
+          description: Absent until the original is declared.
 
     Media:
       type: object
@@ -1183,11 +1340,7 @@ components:
       properties:
         id: { $ref: "#/components/schemas/Id" }
         rider_id: { $ref: "#/components/schemas/Id" }
-        trip_id:
-          description: Null when it falls outside every trip.
-          oneOf:
-            - { $ref: "#/components/schemas/Id" }
-            - { type: "null" }
+        trip_id: { $ref: "#/components/schemas/Id" }
         kind: { $ref: "#/components/schemas/MediaKind" }
         taken_at: { $ref: "#/components/schemas/TimeMs" }
         lat: { type: [number, "null"] }
@@ -1198,15 +1351,18 @@ components:
         duration_ms: { type: [integer, "null"] }
         width: { type: [integer, "null"] }
         height: { type: [integer, "null"] }
-        public: { type: boolean }
+        file_name: { type: [string, "null"] }
+        public:
+          type: boolean
+          description: Starts as the rider's `media_public`; `PATCH /api/media/{id}` overrides it for this item.
         preview_url:
           type: [string, "null"]
           format: uri-reference
-          description: Null until the preview is complete.
+          description: Null until the preview is complete. Carries `sig` when the item is private. Use as given.
         original_url:
           type: [string, "null"]
           format: uri-reference
-          description: Null until the original is complete.
+          description: Null until the original is complete. Carries `sig` when the item is private. Use as given.
 
     # ------------------------------------------------------------ chat
 
@@ -1219,16 +1375,17 @@ components:
         text: { type: string, minLength: 1, maxLength: 2000 }
 
     Message:
-      allOf:
-        - $ref: "#/components/schemas/MessageIn"
-        - type: object
-          required: [rider_id, trip_id]
-          properties:
-            rider_id: { $ref: "#/components/schemas/Id" }
-            trip_id:
-              oneOf:
-                - { $ref: "#/components/schemas/Id" }
-                - { type: "null" }
+      type: object
+      required: [id, rider_id, t, text, trip_id]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        rider_id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs" }
+        text: { type: string }
+        trip_id:
+          type: [string, "null"]
+          format: uuid
+          description: Null for messages sent outside every trip.
 
     # ------------------------------------------------------------ day
 
@@ -1236,15 +1393,16 @@ components:
       type: object
       description: |
         One rider's merged track for the day, columnar: index i of every array
-        is one fix. Garmin is preferred over phone where both exist.
+        is one fix. Garmin is preferred over phone where both exist. `alt` and
+        `spd` hold null where the fix had no value.
       required: [rider_id, t, lat, lon, alt, spd, src]
       properties:
         rider_id: { $ref: "#/components/schemas/Id" }
         t: { type: array, items: { type: integer, format: int64 } }
         lat: { type: array, items: { type: number } }
         lon: { type: array, items: { type: number } }
-        alt: { type: array, items: { type: number }, description: "Best altitude (barometer-corrected where available), meters." }
-        spd: { type: array, items: { type: number } }
+        alt: { type: array, items: { type: [number, "null"] }, description: "Best altitude (barometer-corrected where available), meters." }
+        spd: { type: array, items: { type: [number, "null"] } }
         src:
           type: array
           description: "Per-fix source, set by the server from the endpoint used: 0 phone, 1 garmin, 2 owntracks."
@@ -1283,20 +1441,37 @@ components:
         biggest_air_ms: { type: [integer, "null"] }
 
     LastSeen:
+      type: object
       description: A rider's latest live ping, as the map shows it.
-      allOf:
-        - $ref: "#/components/schemas/LivePing"
-        - type: object
-          required: [rider_id]
-          properties:
-            rider_id: { $ref: "#/components/schemas/Id" }
+      required: [rider_id, t, state, stale]
+      properties:
+        rider_id: { $ref: "#/components/schemas/Id" }
+        t: { $ref: "#/components/schemas/TimeMs", description: "When the last ping arrived." }
+        state: { $ref: "#/components/schemas/TrackerState" }
+        reason: { $ref: "#/components/schemas/StopReason" }
+        low_power: { type: boolean }
+        batt:
+          type: [integer, "null"]
+          description: Battery percent; null when the source did not send it (OwnTracks may not).
+        stale:
+          type: boolean
+          description: |
+            No ping for `stale_after_s`. A stale rider is not riding now,
+            whatever `state` says. OwnTracks riders get `state` from the server:
+            `riding` while moving, `paused` after `pause_after_still_s` still.
+        fix:
+          $ref: "#/components/schemas/Point"
+          description: Last position inside the boundary. Absent if none today.
 
     Day:
       type: object
-      required: [trip, date, riders, tracks, segments, events, media, messages, stats, processed_until]
+      required: [trip, date, cursor, riders, tracks, segments, events, media, messages, stats, processed_until, media_zip_url]
       properties:
         trip: { $ref: "#/components/schemas/Trip" }
         date: { type: string, format: date }
+        cursor:
+          type: string
+          description: Pass as `since` to get only what changed after this response.
         riders:
           type: array
           description: Every rider of the group, so the map can draw names and colors.
@@ -1305,6 +1480,10 @@ components:
         segments: { type: array, items: { $ref: "#/components/schemas/Segment" } }
         events: { type: array, items: { $ref: "#/components/schemas/Event" } }
         media: { type: array, items: { $ref: "#/components/schemas/Media" } }
+        removed_media:
+          type: array
+          description: Only with `since`. Media deleted, or no longer visible to this caller, since the cursor.
+          items: { $ref: "#/components/schemas/Id" }
         messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
         stats: { type: array, items: { $ref: "#/components/schemas/DayStats" } }
         last_seen:
@@ -1314,76 +1493,49 @@ components:
         processed_until:
           $ref: "#/components/schemas/TimeMs"
           description: Segments and stats cover data up to here; later points are raw only.
+        media_zip_url:
+          type: [string, "null"]
+          format: uri-reference
+          description: The whole day's originals as one zip, for this caller's visibility. Null when there are none.
 
     # ------------------------------------------------------------ stream
 
     StreamEvent:
-      oneOf:
-        - $ref: "#/components/schemas/StreamSnapshot"
-        - $ref: "#/components/schemas/StreamPing"
-        - $ref: "#/components/schemas/StreamEventItem"
-        - $ref: "#/components/schemas/StreamMedia"
-        - $ref: "#/components/schemas/StreamMessage"
-        - $ref: "#/components/schemas/StreamRider"
-      discriminator:
-        propertyName: type
-        mapping:
-          snapshot: "#/components/schemas/StreamSnapshot"
-          ping: "#/components/schemas/StreamPing"
-          event: "#/components/schemas/StreamEventItem"
-          media: "#/components/schemas/StreamMedia"
-          message: "#/components/schemas/StreamMessage"
-          rider: "#/components/schemas/StreamRider"
-
-    StreamSnapshot:
       type: object
-      required: [type, server_time, trip, riders, last_seen]
+      description: |
+        One SSE `data` payload. `type` says which other fields are present:
+
+        - `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (absent
+          when there is no current trip). Sent once on connect.
+        - `ping`: `ping`. A rider's new live ping, or a change in `stale`.
+        - `event`: `event`. A jump or state change.
+        - `media`: `media`. Sent when a preview completes, again when the
+          original completes, and when visibility changes to visible.
+        - `media_removed`: `media_id`. Deleted, or no longer visible to this
+          connection.
+        - `message`: `message`.
+        - `rider`: `rider`. A rider joined or changed name, color or avatar.
+        - `day_updated`: `trip_id`, `date`, `rider_id`. Late data (a detailed
+          batch, an original, a FIT import, reprocessed segments) changed that
+          day; fetch it again with your `cursor`.
+      required: [type]
       properties:
-        type: { type: string, const: snapshot }
+        type:
+          type: string
+          enum: [snapshot, ping, event, media, media_removed, message, rider, day_updated]
         server_time: { $ref: "#/components/schemas/TimeMs" }
-        trip:
-          oneOf:
-            - { $ref: "#/components/schemas/Trip" }
-            - { type: "null" }
+        trip: { $ref: "#/components/schemas/Trip" }
         riders: { type: array, items: { $ref: "#/components/schemas/Rider" } }
         last_seen: { type: array, items: { $ref: "#/components/schemas/LastSeen" } }
-
-    StreamPing:
-      type: object
-      required: [type, ping]
-      properties:
-        type: { type: string, const: ping }
         ping: { $ref: "#/components/schemas/LastSeen" }
-
-    StreamEventItem:
-      type: object
-      required: [type, event]
-      properties:
-        type: { type: string, const: event }
         event: { $ref: "#/components/schemas/Event" }
-
-    StreamMedia:
-      type: object
-      description: Sent when a preview completes, and again when the original completes.
-      required: [type, media]
-      properties:
-        type: { type: string, const: media }
         media: { $ref: "#/components/schemas/Media" }
-
-    StreamMessage:
-      type: object
-      required: [type, message]
-      properties:
-        type: { type: string, const: message }
+        media_id: { $ref: "#/components/schemas/Id" }
         message: { $ref: "#/components/schemas/Message" }
-
-    StreamRider:
-      type: object
-      description: A rider joined or changed name, color or avatar.
-      required: [type, rider]
-      properties:
-        type: { type: string, const: rider }
         rider: { $ref: "#/components/schemas/Rider" }
+        trip_id: { $ref: "#/components/schemas/Id" }
+        date: { type: string, format: date }
+        rider_id: { $ref: "#/components/schemas/Id" }
 
     # ------------------------------------------------------------ imports
 
@@ -1396,14 +1548,16 @@ components:
         dropped: { type: integer, description: "Points outside every trip or the boundary." }
         start: { $ref: "#/components/schemas/TimeMs" }
         end: { $ref: "#/components/schemas/TimeMs" }
-        duplicate: { type: boolean }
+        duplicate: { type: boolean, description: "True when this exact file was imported before; the first result is returned." }
 
     OwnTracksMessage:
       type: object
       description: |
-        Subset of the OwnTracks JSON format the server reads. Mapping: `tst`
-        seconds to `t` ms; `vel` km/h to `spd` m/s; `alt`, `acc`, `batt` as-is;
-        missing `vel` becomes 0. State is `riding`.
+        Subset of the OwnTracks JSON format the server reads. OwnTracks omits
+        `acc`, `alt` and `vel` when they are zero, and may omit `batt`.
+        Mapping: `tst` seconds to `t` ms; `vel` km/h to `spd` m/s, missing
+        means 0; missing `alt` and `acc` stay unknown; `batt` as-is or null.
+        State is derived on the server (see `LastSeen.stale`).
       required: [_type]
       properties:
         _type: { type: string, description: "Only `location` is used." }
@@ -1420,38 +1574,23 @@ components:
     # ------------------------------------------------------------ push
 
     PushTarget:
-      oneOf:
-        - $ref: "#/components/schemas/PushTargetFcm"
-        - $ref: "#/components/schemas/PushTargetWebPush"
-      discriminator:
-        propertyName: kind
-        mapping:
-          fcm: "#/components/schemas/PushTargetFcm"
-          webpush: "#/components/schemas/PushTargetWebPush"
-
-    PushTargetFcm:
       type: object
-      title: Firebase Cloud Messaging (Android)
-      required: [kind, token]
+      description: "`kind` `fcm`: `token` required. `kind` `webpush`: `subscription` required."
+      required: [kind]
       properties:
-        kind: { type: string, const: fcm }
-        token: { type: string }
+        kind: { type: string, enum: [fcm, webpush] }
+        token: { type: string, description: "Firebase Cloud Messaging registration token (Android)." }
+        subscription: { $ref: "#/components/schemas/WebPushSubscription" }
 
-    PushTargetWebPush:
+    WebPushSubscription:
       type: object
-      title: Web push (home-screen web app)
-      required: [kind, subscription]
+      description: The browser's PushSubscription.toJSON() (home-screen web app).
+      required: [endpoint, keys]
       properties:
-        kind: { type: string, const: webpush }
-        subscription:
+        endpoint: { type: string, format: uri }
+        keys:
           type: object
-          description: The browser's PushSubscription.toJSON().
-          required: [endpoint, keys]
+          required: [p256dh, auth]
           properties:
-            endpoint: { type: string, format: uri }
-            keys:
-              type: object
-              required: [p256dh, auth]
-              properties:
-                p256dh: { type: string }
-                auth: { type: string }
+            p256dh: { type: string }
+            auth: { type: string }
