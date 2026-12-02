@@ -85,6 +85,8 @@ def stop_tracking():
 def unlock():
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     time.sleep(1)
+    if "isKeyguardShowing=true" not in adb("shell", "dumpsys", "window", check=False):
+        return  # just asleep: typing the PIN would land in the app
     adb("shell", "wm", "dismiss-keyguard", check=False)
     time.sleep(1)
     adb("shell", "input", "text", "1234")
