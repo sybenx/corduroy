@@ -20,7 +20,7 @@ from osgeo import gdal, ogr, osr
 
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
-from .util import (aligned_bounds, bbox_to_merc, env_threads, ground_res, http_json,
+from .util import (aligned_bounds, bbox_to_merc, cached_answer, env_threads, ground_res, http_json,
                    log, pixel_size, short_hash)
 
 gdal.UseExceptions()
@@ -30,17 +30,24 @@ TOKEN = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"
 TILE_PX = 512
 
 
-def naip_items(bbox: list[float]) -> list[dict]:
-    items, body = [], {"collections": ["naip"], "bbox": bbox, "limit": 250}
-    url = STAC
-    while url:
-        page = http_json(url, body)
-        items += page.get("features", [])
-        nxt = [l for l in page.get("links", []) if l.get("rel") == "next"]
-        if not nxt:
-            break
-        url, body = nxt[0]["href"], nxt[0].get("body", body)
-    return items
+def naip_items(bbox: list[float], cache: Path) -> list[dict]:
+    bbox = [round(v, 6) for v in bbox]
+
+    def fetch():
+        items, body = [], {"collections": ["naip"], "bbox": bbox, "limit": 250}
+        url = STAC
+        while url:
+            page = http_json(url, body)
+            if not isinstance(page.get("features"), list):
+                raise RuntimeError(f"STAC answer without features: {str(page)[:200]}")
+            items += page["features"]
+            nxt = [l for l in page.get("links", []) if l.get("rel") == "next"]
+            if not nxt:
+                break
+            url, body = nxt[0]["href"], nxt[0].get("body", body)
+        return items
+
+    return cached_answer(cache, "naip", {"b": bbox}, fetch)
 
 
 def pick_year(items: list[dict], area: ogr.Geometry) -> tuple[list[dict], dict]:
@@ -177,7 +184,7 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     area = geo.bbox_polygon(extent)
 
     log("imagery: searching NAIP on Planetary Computer")
-    items = naip_items(extent)
+    items = naip_items(extent, cache)
     if not items:
         raise SystemExit("no NAIP imagery for this area (NAIP is US-only)")
     chosen, info = pick_year(items, area)

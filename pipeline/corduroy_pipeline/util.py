@@ -57,10 +57,34 @@ def download(url: str, dest: Path, max_age_s: float | None = None) -> Path:
             return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
-    run(["curl", "-fL", "--retry", "5", "--retry-delay", "5", "-A", USER_AGENT,
-         "-o", part, url])
+    try:
+        run(["curl", "-fL", "--retry", "5", "--retry-delay", "5", "-A", USER_AGENT,
+             "-o", part, url])
+    except subprocess.CalledProcessError as e:
+        part.unlink(missing_ok=True)
+        if dest.exists():
+            log(f"WARNING: could not refresh {dest.name} ({e}); using the cached copy")
+            return dest
+        raise SystemExit(f"download failed: {url}")
     part.replace(dest)
     return dest
+
+
+def cached_answer(cache: Path, kind: str, key, fetch):
+    """Ask a catalog (fetch() returns JSON-able data, raising on a bad answer)
+    and keep the answer. When the catalog is down, use the last good answer
+    for the same question, with a warning."""
+    path = cache / "catalog" / f"{kind}_{short_hash(key)}.json"
+    try:
+        data = fetch()
+    except Exception as e:
+        if path.exists():
+            log(f"WARNING: {kind} catalog failed ({e}); using the answer saved "
+                f"{(time.time() - path.stat().st_mtime) / 3600:.0f} h ago")
+            return json.loads(path.read_text())
+        raise SystemExit(f"{kind} catalog failed and no saved answer: {e}")
+    write_json(path, data, compact=True)
+    return data
 
 
 def sha256_file(path: Path) -> str:

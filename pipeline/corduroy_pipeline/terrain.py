@@ -23,7 +23,7 @@ from osgeo import gdal, ogr, osr
 
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
-from .util import (aligned_bounds, bbox_to_merc, env_threads, ground_res, http_json, log,
+from .util import (aligned_bounds, bbox_to_merc, cached_answer, env_threads, ground_res, http_json, log,
                    merc_to_bbox, pixel_size, short_hash)
 
 gdal.UseExceptions()
@@ -35,24 +35,32 @@ NODATA = -9999.0
 TILE_PX = 512
 
 
-def tnm_products(dataset: str, bbox: list[float]) -> list[dict]:
-    items, offset = [], 0
-    while True:
-        q = urllib.parse.urlencode({
-            "datasets": dataset, "bbox": ",".join(f"{v:.6f}" for v in bbox),
-            "prodFormats": "GeoTIFF", "max": 200, "offset": offset})
-        page = http_json(f"{TNM}?{q}")
-        batch = page.get("items", [])
-        items += batch
-        offset += len(batch)
-        if not batch or offset >= int(page.get("total", 0)):
-            return items
+def tnm_products(dataset: str, bbox: list[float], cache: Path) -> list[dict]:
+    bbox = [round(v, 6) for v in bbox]
+
+    def fetch():
+        items, offset = [], 0
+        while True:
+            q = urllib.parse.urlencode({
+                "datasets": dataset, "bbox": ",".join(f"{v:.6f}" for v in bbox),
+                "prodFormats": "GeoTIFF", "max": 200, "offset": offset})
+            page = http_json(f"{TNM}?{q}")
+            # An error page or a half answer must not pass for "no data here".
+            if not isinstance(page.get("items"), list) or "total" not in page:
+                raise RuntimeError(f"TNM answer without items/total: {str(page)[:200]}")
+            batch = page["items"]
+            items += batch
+            offset += len(batch)
+            if not batch or offset >= int(page["total"]):
+                return items
+
+    return cached_answer(cache, "tnm", {"d": dataset, "b": bbox}, fetch)
 
 
-def latest_13_cells(bbox: list[float]) -> list[dict]:
+def latest_13_cells(bbox: list[float], cache: Path) -> list[dict]:
     """Newest 1/3 arc-second file per 1x1 degree cell."""
     best: dict[str, dict] = {}
-    for it in tnm_products(DS_13, bbox):
+    for it in tnm_products(DS_13, bbox, cache):
         m = re.search(r"/(n\d+[ew]\d+)/", it["downloadURL"])
         if not m:
             continue
@@ -197,13 +205,13 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     wide_res = max(pixel_size(10, TILE_PX), pixel_size(zmin + 2, TILE_PX))
 
     log("terrain: looking up USGS 3DEP products")
-    cells = latest_13_cells(wide_bbox)
+    cells = latest_13_cells(wide_bbox, cache)
     if not cells:
         raise SystemExit("no USGS 1/3 arc-second DEM for this area (3DEP is US-only)")
     lidar = [] if cfg.get("lidar") is False else sorted(
-        tnm_products(DS_1M, extent), key=lambda t: t["publicationDate"])
+        tnm_products(DS_1M, extent, cache), key=lambda t: t["publicationDate"])
     zmax = int(cfg.get("max_zoom") or (14 if lidar else 13))
-    fine_cells = latest_13_cells(extent)
+    fine_cells = latest_13_cells(extent, cache)
 
     fine, info = fine_mosaic(cache, boundary, extent, zmax, fine_cells, lidar)
     coarse = coarse_mosaic(cache, wide_merc, cells, wide_res)
