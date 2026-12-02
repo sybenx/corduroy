@@ -14,6 +14,8 @@ services:
       - ${CORDUROY_DATA:-./data}:/data
     environment:
       LOG_LEVEL: info
+      # Sent with web pushes so push services know who runs this server.
+      VAPID_SUBJECT: https://ski.aaro.cc
       # Who may set X-Forwarded-For (the client address used for the wrong-code
       # limit). Default: loopback and private networks. Once the reverse proxy
       # is set up, put its address here, e.g. "172.18.0.5" or "127.0.0.1".

@@ -7,7 +7,9 @@ import { localDate } from './time.js';
 
 interface PtRow { rider_id: string; src: number; t: number; lat: number; lon: number; alt: number | null; spd: number | null }
 
-export function buildDay(db: DB, store: Store, trip: TripRow, date: string, cursor: number, since: number | null, riderFilter: string | null, now = Date.now()): Day {
+export interface DayMedia { media: Day['media']; removed: string[]; zipUrl: string | null }
+
+export function buildDay(db: DB, store: Store, trip: TripRow, date: string, cursor: number, since: number | null, riderFilter: string | null, now = Date.now(), media: DayMedia = { media: [], removed: [], zipUrl: null }): Day {
   const resort = store.getResort(trip.resort_id)!;
   const group = store.getGroup(trip.group_id)!;
   const riders = store.ridersOf(group.id);
@@ -81,13 +83,13 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
     tracks,
     segments,
     events,
-    media: [],
+    media: media.media,
     messages,
     stats,
     processed_until: processedUntil === Infinity ? 0 : processedUntil,
-    media_zip_url: null,
+    media_zip_url: media.zipUrl,
   };
-  if (since !== null) day.removed_media = [];
+  if (since !== null) day.removed_media = media.removed;
 
   if (date === localDate(now, resort.timezone)) {
     const staleS = store.tunables(group).stale_after_s;

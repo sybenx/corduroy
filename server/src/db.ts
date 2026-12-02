@@ -203,6 +203,30 @@ const MIGRATIONS: string[] = [
   CREATE INDEX messages_group ON messages(group_id, t);
   CREATE INDEX messages_day ON messages(trip_id, day, t);
   `,
+  // 2: Phase 2. FIT imports, chat pushes held while a rider rides.
+  `
+  CREATE TABLE fit_imports (
+    id TEXT PRIMARY KEY,
+    rider_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    result TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (rider_id, sha256)
+  );
+
+  CREATE TABLE push_held (
+    rider_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (rider_id, message_id)
+  );
+
+  CREATE INDEX media_rider ON media(rider_id);
+  `,
+  // 3: contract 0.2.3, when the rider entered their current state.
+  `
+  ALTER TABLE last_seen ADD COLUMN state_since INTEGER;
+  `,
 ];
 
 export function openDb(path: string): DB {

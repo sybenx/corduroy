@@ -32,6 +32,8 @@ export interface LastSeenRow {
   anchor_lon: number | null;
   moved_at: number | null;
   stale: number;
+  /** When the rider entered `state`; kept across pings in the same state. */
+  state_since: number | null;
 }
 
 export interface Touched { tripId: string; day: string; riderId: string; groupId: string }
@@ -57,11 +59,12 @@ export class Ingest {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.upsertLastSeen = db.prepare(
-      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale)
-       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0)
+      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale, state_since)
+       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0, @state_since)
        ON CONFLICT(rider_id) DO UPDATE SET t = excluded.t, state = excluded.state, reason = excluded.reason,
          low_power = excluded.low_power, batt = excluded.batt, fix = excluded.fix, src = excluded.src,
-         anchor_lat = excluded.anchor_lat, anchor_lon = excluded.anchor_lon, moved_at = excluded.moved_at, stale = 0`,
+         anchor_lat = excluded.anchor_lat, anchor_lon = excluded.anchor_lon, moved_at = excluded.moved_at, stale = 0,
+         state_since = excluded.state_since`,
     );
   }
 
@@ -155,7 +158,7 @@ export class Ingest {
   }
 
   /** A live ping: store its fix as a phone point and update last seen. */
-  live(rider: RiderRow, group: GroupRow, ping: { batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fix?: Point }, src: SrcCode): LastSeen {
+  live(rider: RiderRow, group: GroupRow, ping: { t?: number; batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fix?: Point }, src: SrcCode): LastSeen {
     const now = Date.now();
     const prev = this.getLastSeen(rider.id);
     let fixJson = prev?.fix ?? null;
@@ -179,6 +182,8 @@ export class Ingest {
       anchor_lon: prev?.anchor_lon ?? null,
       moved_at: prev?.moved_at ?? null,
       stale: 0,
+      // Same state as before: keep when it began. A change: when the phone sent it.
+      state_since: prev && prev.state === ping.state && prev.state_since !== null ? prev.state_since : Math.min(ping.t ?? now, now),
     };
     this.upsertLastSeen.run(row);
     const view = lastSeenView(row, this.store.tunables(group).stale_after_s, now);
@@ -216,6 +221,7 @@ export class Ingest {
       const row: LastSeenRow = {
         rider_id: rider.id, t: now, state: 'stopped', reason: 'boundary', low_power: null, batt,
         fix: prev?.fix ?? null, src: SRC.owntracks, anchor_lat: null, anchor_lon: null, moved_at: null, stale: 0,
+        state_since: prev?.state === 'stopped' && prev.state_since !== null ? prev.state_since : Math.min(p.t, now),
       };
       this.upsertLastSeen.run(row);
       this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun.stale_after_s, now) });
@@ -227,9 +233,14 @@ export class Ingest {
       haversine(anchorLat, anchorLon, p.lat, p.lon) > Math.max(OT_MOVING_M, p.acc ?? 0);
     if (moving) { anchorLat = p.lat; anchorLon = p.lon; movedAt = p.t; }
     const state: TrackerState = p.t - movedAt! >= tun.pause_after_still_s * 1000 ? 'paused' : 'riding';
+    // Derived state: paused began once the rider had been still long enough;
+    // riding began when movement was first seen after something else.
+    const since = state === 'paused'
+      ? movedAt! + tun.pause_after_still_s * 1000
+      : prev?.state === 'riding' && prev.state_since !== null ? prev.state_since : movedAt!;
     const row: LastSeenRow = {
       rider_id: rider.id, t: now, state, reason: null, low_power: null, batt, fix: JSON.stringify(p),
-      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0,
+      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0, state_since: since,
     };
     this.upsertLastSeen.run(row);
     this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun.stale_after_s, now) });
@@ -268,6 +279,7 @@ export function lastSeenView(row: LastSeenRow, staleAfterS: number, now = Date.n
     batt: row.batt,
     stale: now - row.t > staleAfterS * 1000,
   };
+  if (row.state_since !== null && row.state_since !== undefined) out.state_since = row.state_since;
   if (row.reason) out.reason = row.reason;
   if (row.low_power !== null) out.low_power = !!row.low_power;
   if (row.fix) {
