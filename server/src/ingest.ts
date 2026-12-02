@@ -68,7 +68,8 @@ export class Ingest {
   /**
    * Stores valid points. `points` must already be valid `Point`s. With
    * `boundaryCheck`, points outside the trip resort's boundary plus buffer are
-   * dropped (OwnTracks: the phone app filters on its own).
+   * dropped. Every source is checked, so lodging never reaches the map even
+   * if a phone sends it.
    */
   storePoints(rider: RiderRow, src: SrcCode, points: Point[], boundaryCheck: boolean, spans = this.store.spans(rider.group_id)): {
     accepted: number; duplicates: number; dropped: number; touched: Map<string, Touched>;
@@ -109,7 +110,7 @@ export class Ingest {
       if (!isPoint(obj)) { rejected++; continue; }
       valid.push(obj as Point);
     }
-    const r = this.storePoints(rider, SRC.phone, valid, false);
+    const r = this.storePoints(rider, SRC.phone, valid, true);
     const result: BatchResult = { accepted: r.accepted, duplicates: r.duplicates, dropped: r.dropped, rejected };
     this.db.prepare('INSERT OR IGNORE INTO batches (id, rider_id, lines, result, created_at) VALUES (?, ?, ?, ?, ?)').run(batchId, rider.id, lines, JSON.stringify(result), Date.now());
     for (const t of r.touched.values()) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
@@ -160,9 +161,10 @@ export class Ingest {
     let fixJson = prev?.fix ?? null;
     if (ping.fix) {
       const spans = this.store.spans(rider.group_id);
-      const r = this.storePoints(rider, src, [ping.fix], false, spans);
-      if (place(spans, ping.fix.t)) fixJson = JSON.stringify(ping.fix);
-      void r;
+      // Nothing from outside boundary plus buffer is recorded, not even as the dot.
+      this.storePoints(rider, src, [ping.fix], true, spans);
+      const at = place(spans, ping.fix.t);
+      if (at && insideWithBuffer(ping.fix.lon, ping.fix.lat, at.span.boundary, at.span.resort.buffer_m)) fixJson = JSON.stringify(ping.fix);
     }
     const row: LastSeenRow = {
       rider_id: rider.id,

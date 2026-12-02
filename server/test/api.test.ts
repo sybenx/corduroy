@@ -254,8 +254,23 @@ describe('points batch', () => {
     const fix = { t: Date.now() - 5000, lat: IN.lat, lon: IN.lon };
     await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 70, state: 'riding', fix } });
     const res = await batch(a.auth, ndjson([fix, { t: Date.now() - 20 * 86_400_000, lat: IN.lat, lon: IN.lon }, { t: Date.now() - 4000, ...OUT }]));
-    // Phone points are not boundary-checked on the server; the phone filters.
-    expect(res.json()).toEqual({ accepted: 1, duplicates: 1, dropped: 1, rejected: 0 });
+    expect(res.json()).toEqual({ accepted: 0, duplicates: 1, dropped: 2, rejected: 0 });
+  });
+
+  it('drops phone fixes outside boundary plus buffer, in batches and live pings', async () => {
+    const a = await join(t, 'Ann', red);
+    const outside = { t: Date.now() - 4000, ...OUT };
+    // Just past the edge but inside the 200 m buffer: kept.
+    const nearEdge = { t: Date.now() - 3000, lat: 45.0, lon: -29.98 + 0.001 };
+    const res = await batch(a.auth, ndjson([outside, nearEdge]));
+    expect(res.json()).toEqual({ accepted: 1, duplicates: 0, dropped: 1, rejected: 0 });
+    const inside = { t: Date.now() - 2000, lat: IN.lat, lon: IN.lon };
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 70, state: 'riding', fix: inside } });
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 70, state: 'riding', fix: { t: Date.now() - 1000, ...OUT } } });
+    const day = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json();
+    expect(day.tracks[0].t).toEqual([nearEdge.t, inside.t]);
+    expect(day.tracks[0].lat).not.toContain(OUT.lat);
+    expect(day.last_seen[0].fix).toMatchObject({ t: inside.t, lat: IN.lat });
   });
 
   it('refuses unreadable bodies and missing ids', async () => {
