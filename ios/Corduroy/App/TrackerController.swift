@@ -255,6 +255,9 @@ final class TrackerController: NSObject, ObservableObject {
         }
         log.add("tracker", "START: riding (fix ±\(Int(fix?.acc ?? -1)) m)")
         process("START")
+        #if DEBUG
+        if defaults.bool(forKey: "CorduroyTestQuiet") { return }  // screenshots in a headless simulator
+        #endif
         Task { await askRemainingPermissions() }
     }
 
