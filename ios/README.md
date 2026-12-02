@@ -159,7 +159,8 @@ Mode, battery, server, tunables, points waiting) and the rolling log (state chan
 changes, pings, uploads, permission changes, relaunches). Useful lines:
 
 - `state riding -> paused: still after 120 s`, `state paused -> riding: moved 84 m`
-- `gps keepAlive -> high` (a GPS check), `restart-on-move on` (relaunch backstop armed)
+- `gps keepAlive -> high` (a GPS check starts), `GPS check: ±5 m fix, no movement; next in 40 s`
+- `restart-on-move on` (relaunch backstop armed), `left the pause spot region`
 - `launch in the background by a location event` and `picking up the paused session after launch`
 - `app closed while tracking (swiped away, or ended by iOS)`
 
