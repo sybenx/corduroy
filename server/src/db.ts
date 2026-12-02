@@ -1,0 +1,265 @@
+import Database from 'better-sqlite3';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export type DB = Database.Database;
+
+const MIGRATIONS: string[] = [
+  // 1: Phase 1 storage. Media and message tables are here too so later phases
+  // only add columns.
+  `
+  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+  CREATE TABLE groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    code_salt TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    palette TEXT NOT NULL,
+    tunables TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE riders (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id),
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    avatar_path TEXT,
+    media_public INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX riders_name ON riders(group_id, lower(name));
+  CREATE UNIQUE INDEX riders_color ON riders(group_id, color);
+
+  CREATE TABLE devices (
+    id TEXT PRIMARY KEY,
+    rider_id TEXT NOT NULL REFERENCES riders(id),
+    platform TEXT NOT NULL,
+    device_name TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    push_kind TEXT,
+    push_token TEXT,
+    push_sub TEXT,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  );
+  CREATE INDEX devices_rider ON devices(rider_id);
+
+  CREATE TABLE resorts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    lifts_close TEXT NOT NULL,
+    buffer_m REAL NOT NULL,
+    boundary TEXT NOT NULL,
+    package_version TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE trips (
+    id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id),
+    resort_id TEXT NOT NULL REFERENCES resorts(id),
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX trips_group ON trips(group_id, start_date);
+
+  -- src: 0 phone, 1 garmin, 2 owntracks. alt_best is set by processing when
+  -- it improves on the GPS altitude. merged = 0 hides a fix the processed
+  -- track does not use (phone under Garmin).
+  CREATE TABLE points (
+    rider_id TEXT NOT NULL,
+    src INTEGER NOT NULL,
+    t INTEGER NOT NULL,
+    trip_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    alt REAL,
+    p REAL,
+    spd REAL,
+    acc REAL,
+    alt_best REAL,
+    merged INTEGER NOT NULL DEFAULT 1,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (rider_id, src, t)
+  ) WITHOUT ROWID;
+  CREATE INDEX points_day ON points(trip_id, day, rider_id, t);
+  CREATE INDEX points_seq ON points(trip_id, day, seq);
+
+  CREATE TABLE batches (
+    id TEXT PRIMARY KEY,
+    rider_id TEXT NOT NULL,
+    lines INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE events (
+    id TEXT PRIMARY KEY,
+    rider_id TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    t INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    airtime_ms INTEGER,
+    state TEXT,
+    reason TEXT,
+    low_power INTEGER,
+    seq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX events_day ON events(trip_id, day, t);
+
+  CREATE TABLE segments (
+    rider_id TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    "end" INTEGER NOT NULL,
+    osm_id TEXT,
+    name TEXT,
+    difficulty TEXT,
+    vertical_m REAL NOT NULL,
+    distance_m REAL NOT NULL,
+    top_speed_mps REAL NOT NULL,
+    PRIMARY KEY (rider_id, trip_id, day, idx)
+  );
+
+  CREATE TABLE day_stats (
+    rider_id TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    vertical_m REAL NOT NULL,
+    distance_m REAL NOT NULL,
+    top_speed_mps REAL NOT NULL,
+    run_count INTEGER NOT NULL,
+    named_runs TEXT NOT NULL,
+    biggest_air_ms INTEGER,
+    processed_until INTEGER NOT NULL,
+    processed_seq INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (rider_id, trip_id, day)
+  );
+
+  CREATE TABLE last_seen (
+    rider_id TEXT PRIMARY KEY,
+    t INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    reason TEXT,
+    low_power INTEGER,
+    batt INTEGER,
+    fix TEXT,
+    src INTEGER NOT NULL,
+    anchor_lat REAL,
+    anchor_lon REAL,
+    moved_at INTEGER,
+    stale INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE media (
+    id TEXT PRIMARY KEY,
+    rider_id TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    taken_at INTEGER NOT NULL,
+    lat REAL,
+    lon REAL,
+    position_source TEXT NOT NULL,
+    duration_ms INTEGER,
+    width INTEGER,
+    height INTEGER,
+    file_name TEXT,
+    public_override INTEGER,
+    preview_spec TEXT NOT NULL,
+    preview_offset INTEGER NOT NULL DEFAULT 0,
+    original_spec TEXT,
+    original_offset INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    seq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX media_day ON media(trip_id, day, taken_at);
+
+  CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    rider_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    trip_id TEXT,
+    day TEXT,
+    t INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX messages_group ON messages(group_id, t);
+  CREATE INDEX messages_day ON messages(trip_id, day, t);
+  `,
+];
+
+export function openDb(path: string): DB {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path);
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  migrate(db);
+  return db;
+}
+
+function migrate(db: DB): void {
+  const current = db.pragma('user_version', { simple: true }) as number;
+  for (let v = current; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v]);
+      db.pragma(`user_version = ${v + 1}`);
+    })();
+  }
+}
+
+/**
+ * Monotonic change counter. Every stored or changed row carries the value at
+ * its write; a day's `cursor` is the counter when the response was built.
+ * Only the server process writes counted rows, so an in-memory counter seeded
+ * from the database is enough.
+ */
+export class Seq {
+  private value: number;
+  constructor(db: DB) {
+    const row = db
+      .prepare(
+        `SELECT MAX(m) AS m FROM (
+          SELECT MAX(seq) AS m FROM points UNION ALL
+          SELECT MAX(seq) FROM events UNION ALL
+          SELECT MAX(seq) FROM day_stats UNION ALL
+          SELECT MAX(seq) FROM media UNION ALL
+          SELECT MAX(seq) FROM messages)`,
+      )
+      .get() as { m: number | null };
+    this.value = row.m ?? 0;
+  }
+  next(): number {
+    return ++this.value;
+  }
+  current(): number {
+    return this.value;
+  }
+}
+
+export function getMeta(db: DB, key: string): string | null {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? null;
+}
+
+export function setMeta(db: DB, key: string, value: string): void {
+  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+}

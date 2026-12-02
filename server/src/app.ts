@@ -1,0 +1,438 @@
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import compress from '@fastify/compress';
+import cors from '@fastify/cors';
+import fastifyStatic from '@fastify/static';
+import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { deviceToken, loadSecret, tokenFromHeader, tokenHash } from './auth.js';
+import type { Config } from './config.js';
+import { API_VERSION, errorDetails, validator, type ErrorCode, type LivePing } from './contract.js';
+import { buildDay, todaysLastSeen } from './day.js';
+import { openDb, Seq, type DB } from './db.js';
+import { Hub } from './hub.js';
+import { Ingest, SRC } from './ingest.js';
+import { resortPackage } from './packages.js';
+import { Processor } from './processor.js';
+import { Store, type Auth, type GroupRow } from './store.js';
+import { isDate } from './time.js';
+
+export interface Ctx {
+  cfg: Config;
+  db: DB;
+  store: Store;
+  seq: Seq;
+  hub: Hub;
+  processor: Processor;
+  ingest: Ingest;
+  secret: Buffer;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Largest gzipped batch body; well under the proxy's 100 MB cap. */
+const BATCH_BODY_LIMIT = 32 * 1024 * 1024;
+/** Largest batch once unzipped. */
+const BATCH_TEXT_LIMIT = 128 * 1024 * 1024;
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: ErrorCode, message: string, public details?: Record<string, string>, public headers?: Record<string, string>) {
+    super(message);
+  }
+}
+
+function send(reply: FastifyReply, e: ApiError): FastifyReply {
+  if (e.headers) for (const [k, v] of Object.entries(e.headers)) reply.header(k, v);
+  const body: { error: ErrorCode; message: string; details?: Record<string, string> } = { error: e.code, message: e.message };
+  if (e.details) body.details = e.details;
+  return reply.code(e.status).send(body);
+}
+
+/** Per-IP limit on wrong group codes. */
+class CodeLimiter {
+  private fails = new Map<string, number[]>();
+  constructor(private max: number, private windowMs: number) {}
+  check(ip: string): void {
+    const now = Date.now();
+    const list = (this.fails.get(ip) ?? []).filter((t) => now - t < this.windowMs);
+    if (list.length) this.fails.set(ip, list); else this.fails.delete(ip);
+    if (list.length >= this.max) {
+      const retry = Math.max(1, Math.ceil((list[0] + this.windowMs - now) / 1000));
+      throw new ApiError(429, 'rate_limited', 'Too many wrong codes. Try again later.', undefined, { 'Retry-After': String(retry) });
+    }
+  }
+  fail(ip: string): void {
+    const list = this.fails.get(ip) ?? [];
+    list.push(Date.now());
+    this.fails.set(ip, list);
+  }
+}
+
+export function createContext(cfg: Config, log: { error: (o: object, m: string) => void; info?: (o: object, m: string) => void }): Ctx {
+  const db = openDb(cfg.dbPath);
+  const store = new Store(db);
+  const seq = new Seq(db);
+  const hub = new Hub(cfg.keepaliveMs);
+  const processor = new Processor(db, store, seq, hub, cfg.packagesDir, cfg.processDebounceMs, cfg.processMaxWaitMs, log);
+  const ingest = new Ingest(db, store, seq, hub, processor);
+  const secret = loadSecret(join(cfg.dataDir, 'secret.key'));
+  mkdirSync(cfg.packagesDir, { recursive: true });
+  mkdirSync(cfg.apkDir, { recursive: true });
+  return { cfg, db, store, seq, hub, processor, ingest, secret };
+}
+
+export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx: Ctx }> {
+  const app = Fastify({
+    logger: cfg.logLevel === 'silent' ? false : { level: cfg.logLevel },
+    trustProxy: cfg.trustProxy,
+    bodyLimit: 1024 * 1024,
+  });
+  const ctx = createContext(cfg, app.log);
+  const { store, ingest, hub, db, seq } = ctx;
+  const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs);
+
+  const staleTimer = setInterval(() => {
+    try { ingest.checkStale(); } catch (err) { app.log.error({ err }, 'stale check failed'); }
+  }, cfg.staleCheckMs);
+  staleTimer.unref();
+
+  app.addHook('onClose', async () => {
+    clearInterval(staleTimer);
+    ctx.processor.close();
+    hub.close();
+    db.close();
+  });
+
+  // Web map: static files with SPA fallback (any unknown GET outside /api).
+  const webIndex = join(cfg.webDir, 'index.html');
+  const hasWeb = existsSync(webIndex);
+  app.setNotFoundHandler((req, reply) => {
+    const url = req.url.split('?')[0];
+    if (url.startsWith('/api/') || url.startsWith('/packages/') || req.method !== 'GET') {
+      return send(reply, new ApiError(404, 'not_found', 'Not found.'));
+    }
+    reply.header('Cache-Control', 'no-cache');
+    if (existsSync(webIndex)) return reply.type('text/html').send(createReadStream(webIndex));
+    return reply.type('text/html').send(PLACEHOLDER);
+  });
+
+  await app.register(cors, { origin: true, exposedHeaders: ['Upload-Offset', 'Retry-After'] });
+
+  app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
+    if (err instanceof ApiError) return send(reply, err);
+    if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err.statusCode === 413) return send(reply, new ApiError(413, 'too_large', 'Body is too large.'));
+    if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
+      return send(reply, new ApiError(422, 'invalid', err.message || 'Body could not be read.'));
+    }
+    req.log.error({ err }, 'request failed');
+    return send(reply, new ApiError(500, 'server_error', 'Something went wrong on the server.'));
+  });
+
+  // ---------------------------------------------------------------- helpers
+
+  const auth = (req: FastifyRequest): Auth => {
+    const token = tokenFromHeader(req.headers.authorization);
+    const a = token ? store.authByTokenHash(tokenHash(token)) : undefined;
+    if (!a) throw new ApiError(401, 'unauthorized', 'Missing or unknown token.');
+    return a;
+  };
+
+  const optionalAuth = (req: FastifyRequest): Auth | undefined => {
+    const token = tokenFromHeader(req.headers.authorization);
+    return token ? store.authByTokenHash(tokenHash(token)) : undefined;
+  };
+
+  const groupParam = (q: unknown): GroupRow => {
+    const id = (q as { group?: string }).group;
+    const gid = id ?? store.defaultGroupId(cfg.defaultGroupId);
+    const g = gid && UUID.test(gid) ? store.getGroup(gid.toLowerCase()) : undefined;
+    if (!g) throw new ApiError(404, 'not_found', 'No such group.');
+    return g;
+  };
+
+  const check = <T>(schema: string, body: unknown): T => {
+    const v = validator(schema);
+    if (!v(body)) throw new ApiError(422, 'invalid', `Body is not a valid ${schema}.`, errorDetails(v.errors));
+    return body as T;
+  };
+
+  // ---------------------------------------------------------------- API
+
+  await app.register(async (api) => {
+    await api.register(compress, { threshold: 1024 });
+
+    api.get('/api/health', async () => ({ ok: true, version: API_VERSION }));
+
+    // ---------------------------------------------------------- join
+
+    api.get('/api/group/riders', async (req) => {
+      limiter.check(req.ip);
+      const code = (req.query as { code?: string }).code ?? '';
+      const g = code ? store.groupByCode(code) : undefined;
+      if (!g) {
+        limiter.fail(req.ip);
+        throw new ApiError(403, 'bad_code', 'That code does not match a group.');
+      }
+      const riders = store.ridersOf(g.id);
+      const byColor = new Map(riders.map((r) => [r.color, r.id]));
+      return {
+        group: store.groupView(g),
+        palette: store.palette(g).map((color) => ({ color, taken_by: byColor.get(color) ?? null })),
+      };
+    });
+
+    api.post('/api/join', async (req) => {
+      const body = check<{
+        code: string; platform: 'android' | 'ios' | 'web'; device_id: string; device_name?: string;
+        name?: string; color?: string; rider_id?: string;
+      }>('JoinRequest', req.body);
+      limiter.check(req.ip);
+      const g = store.groupByCode(body.code);
+      if (!g) {
+        limiter.fail(req.ip);
+        throw new ApiError(403, 'bad_code', 'That code does not match a group.');
+      }
+      const deviceId = body.device_id.toLowerCase();
+      const token = deviceToken(ctx.secret, deviceId);
+
+      const existing = store.getDevice(deviceId);
+      if (existing) {
+        const r = store.getRider(existing.rider_id);
+        if (r && r.group_id === g.id) {
+          return { token, rider: store.riderView(r), device_id: deviceId, group: store.groupView(g) };
+        }
+        store.deleteDevice(deviceId); // moving to another group
+      }
+
+      const isNew = body.rider_id === undefined;
+      if (isNew ? body.name === undefined || body.color === undefined : body.name !== undefined || body.color !== undefined) {
+        throw new ApiError(422, 'invalid', 'Send name and color for a new rider, or rider_id alone for a second device.', isNew ? { name: 'name and color are both required' } : { rider_id: 'send rider_id without name or color' });
+      }
+      let riderId: string;
+      let created = false;
+      if (!isNew) {
+        const r = store.getRider(body.rider_id!.toLowerCase());
+        if (!r || r.group_id !== g.id) throw new ApiError(422, 'invalid', 'No such rider in this group.', { rider_id: 'unknown rider' });
+        riderId = r.id;
+      } else {
+        const name = body.name!.trim();
+        if (!name) throw new ApiError(422, 'invalid', 'Name is empty.', { name: 'must not be blank' });
+        if (!store.palette(g).includes(body.color!)) throw new ApiError(422, 'invalid', 'Pick one of the group colors.', { color: 'not in the group palette' });
+        const c = store.conflict(g.id, name, body.color);
+        if (c) throw new ApiError(409, c, c === 'name_taken' ? 'Someone already has that name.' : 'Someone already has that color.');
+        riderId = '';
+        db.transaction(() => {
+          riderId = store.createRider(g.id, name, body.color!).id;
+        })();
+        created = true;
+      }
+      store.createDevice(deviceId, riderId, body.platform, body.device_name ?? null, tokenHash(token));
+      const rider = store.riderView(store.getRider(riderId)!);
+      if (created) hub.broadcast(g.id, { type: 'rider', rider });
+      return { token, rider, device_id: deviceId, group: store.groupView(g) };
+    });
+
+    api.get('/api/me', async (req) => {
+      const a = auth(req);
+      return { rider: store.riderView(a.rider), device_id: a.device.id, platform: a.device.platform, group: store.groupView(a.group) };
+    });
+
+    api.patch('/api/me', async (req) => {
+      const a = auth(req);
+      const body = check<{ name?: string; color?: string; media_public?: boolean }>('RiderUpdate', req.body);
+      const name = body.name?.trim();
+      if (body.name !== undefined && !name) throw new ApiError(422, 'invalid', 'Name is empty.', { name: 'must not be blank' });
+      if (body.color !== undefined && !store.palette(a.group).includes(body.color)) {
+        throw new ApiError(422, 'invalid', 'Pick one of the group colors.', { color: 'not in the group palette' });
+      }
+      const c = store.conflict(a.group.id, name, body.color, a.rider.id);
+      if (c) throw new ApiError(409, c, c === 'name_taken' ? 'Someone already has that name.' : 'Someone already has that color.');
+      const r = store.updateRider(a.rider.id, { name, color: body.color, media_public: body.media_public });
+      const view = store.riderView(r);
+      hub.broadcast(a.group.id, { type: 'rider', rider: view });
+      return view;
+    });
+
+    api.get('/api/group', async (req) => store.groupView(groupParam(req.query)));
+
+    // ---------------------------------------------------------- tracking
+
+    api.get('/api/tracker/config', async (req) => {
+      const a = auth(req);
+      const now = Date.now();
+      const out: Record<string, unknown> = { rider_id: a.rider.id, server_time: now, tunables: store.tunables(a.group) };
+      const active = store.activeTrip(a.group.id, now);
+      if (active) {
+        out.trip = store.tripView(active.trip, now);
+        out.boundary = JSON.parse(store.getResort(active.trip.resort_id)!.boundary);
+      }
+      return out;
+    });
+
+    api.post('/api/live', async (req, reply) => {
+      const a = auth(req);
+      const ping = check<LivePing>('LivePing', req.body);
+      ingest.live(a.rider, a.group, { batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fix: ping.fix }, SRC.phone);
+      return reply.code(204).send();
+    });
+
+    api.post('/api/events', async (req) => {
+      const a = auth(req);
+      const body = req.body as { events?: unknown } | undefined;
+      const events = body && typeof body === 'object' ? body.events : undefined;
+      if (!Array.isArray(events) || events.length < 1 || events.length > 1000) {
+        throw new ApiError(422, 'invalid', 'Send 1 to 1000 events.', { events: 'must be an array of 1 to 1000 events' });
+      }
+      return ingest.storeEvents(a.rider, events);
+    });
+
+    // ---------------------------------------------------------- read
+
+    api.get('/api/trips', async (req) => {
+      let g: GroupRow;
+      try { g = groupParam(req.query); } catch { return { trips: [] }; }
+      const now = Date.now();
+      return { trips: store.tripsOf(g.id).map((t) => store.tripView(t, now)) };
+    });
+
+    api.get('/api/trips/:id/days/:date', async (req) => {
+      const { id, date } = req.params as { id: string; date: string };
+      const q = req.query as { since?: string; rider?: string };
+      const trip = UUID.test(id) ? store.getTrip(id.toLowerCase()) : undefined;
+      if (!trip || !isDate(date) || date < trip.start_date || date > trip.end_date) throw new ApiError(404, 'not_found', 'No such day.');
+      const since = q.since !== undefined && /^\d+$/.test(q.since) ? Number(q.since) : null;
+      const rider = q.rider && UUID.test(q.rider) ? q.rider.toLowerCase() : null;
+      optionalAuth(req); // private media arrives with the media phase
+      return buildDay(db, store, trip, date, seq.current(), since, rider);
+    });
+
+    api.get('/api/resorts/:id/package', async (req) => {
+      const { id } = req.params as { id: string };
+      const r = UUID.test(id) ? store.getResort(id.toLowerCase()) : undefined;
+      if (!r) throw new ApiError(404, 'not_found', 'No such resort.');
+      return resortPackage(store, cfg.packagesDir, r);
+    });
+
+    api.get('/api/stream', async (req, reply) => {
+      const g = groupParam(req.query);
+      const a = optionalAuth(req);
+      const now = Date.now();
+      const active = store.activeTrip(g.id, now);
+      const current = active?.status === 'current' ? active.trip : null;
+      const res = reply.raw;
+      reply.hijack();
+      const origin = req.headers.origin;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
+      });
+      res.flushHeaders?.();
+      const client = { res, groupId: g.id, riderId: a?.rider.id ?? null };
+      const snapshot: Record<string, unknown> = {
+        type: 'snapshot',
+        server_time: now,
+        riders: store.ridersOf(g.id).map((r) => store.riderView(r)),
+        last_seen: current ? todaysLastSeen(db, store, g.id, store.getResort(current.resort_id)!.timezone, now) : [],
+      };
+      if (current) snapshot.trip = store.tripView(current, now);
+      hub.send(client, snapshot as never);
+      const remove = hub.add(client);
+      req.raw.on('close', remove);
+      res.on('close', remove);
+    });
+
+    // Unknown API paths answer in the contract's error shape.
+    api.all('/api/*', async () => {
+      throw new ApiError(404, 'not_found', 'No such endpoint.');
+    });
+  });
+
+  // Raw-body routes: points batch (gzip NDJSON) and OwnTracks (never errors).
+  // Outside the compress context so request bodies arrive exactly as sent.
+  await app.register(async (raw) => {
+    raw.removeAllContentTypeParsers();
+    raw.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: BATCH_BODY_LIMIT }, (_req, body, done) => done(null, body));
+
+    raw.post('/api/points/batch', async (req) => {
+      const a = auth(req);
+      const batchId = String(req.headers['x-batch-id'] ?? '');
+      if (!UUID.test(batchId)) throw new ApiError(422, 'invalid', 'X-Batch-Id must be a UUID.', { 'X-Batch-Id': 'must be a UUID' });
+      const body = req.body as Buffer | undefined;
+      if (!body || !body.length) throw new ApiError(422, 'invalid', 'Empty body.');
+      const enc = String(req.headers['content-encoding'] ?? '').toLowerCase();
+      let buf: Buffer;
+      if (body[0] === 0x1f && body[1] === 0x8b) {
+        try {
+          buf = gunzipSync(body, { maxOutputLength: BATCH_TEXT_LIMIT });
+        } catch (err) {
+          if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') throw new ApiError(413, 'too_large', 'Batch is too large once unzipped.');
+          throw new ApiError(422, 'invalid', 'Body is not valid gzip.');
+        }
+      } else if (enc === 'gzip') {
+        throw new ApiError(422, 'invalid', 'Body is not gzip.');
+      } else {
+        buf = body; // plain NDJSON, accepted for convenience
+      }
+      return ingest.storeBatch(a.rider, batchId.toLowerCase(), buf.toString('utf8'));
+    });
+
+    raw.post('/api/owntracks', async (req, reply) => {
+      const a = auth(req);
+      const body = req.body as Buffer | undefined;
+      try {
+        if (body && body.length) {
+          const msg = JSON.parse(body.toString('utf8')) as unknown;
+          for (const m of Array.isArray(msg) ? msg : [msg]) ingest.owntracks(a.rider, a.group, m);
+        }
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) req.log.warn({ err }, 'owntracks message ignored');
+      }
+      return reply.code(200).send([]);
+    });
+  });
+
+  // ---------------------------------------------------------------- static
+
+  // Resort packages: static, cacheable, Range for PMTiles.
+  await app.register(async (s) => {
+    await s.register(fastifyStatic, {
+      root: cfg.packagesDir,
+      prefix: '/packages/',
+      decorateReply: false,
+      cacheControl: true,
+      maxAge: '1h',
+      acceptRanges: true,
+      allowedPath: (path) => !path.split('/').some((p) => p.startsWith('.')),
+    });
+
+    s.get('/corduroy.apk', async (_req, reply) => {
+      const p = join(cfg.apkDir, 'corduroy.apk');
+      if (!existsSync(p)) return reply.code(404).type('text/plain').send('The Android app is not here yet.');
+      const st = statSync(p);
+      reply.header('Content-Type', 'application/vnd.android.package-archive');
+      reply.header('Content-Length', String(st.size));
+      reply.header('Content-Disposition', 'attachment; filename="corduroy.apk"');
+      reply.header('Cache-Control', 'no-cache');
+      return reply.send(createReadStream(p));
+    });
+  });
+
+  // Web map files.
+  await app.register(async (w) => {
+    await w.register(compress, { threshold: 1024 });
+    if (hasWeb) {
+      await w.register(fastifyStatic, { root: cfg.webDir, prefix: '/', wildcard: true, index: ['index.html'] });
+    } else {
+      w.get('/', async (_req, reply) => reply.type('text/html').send(PLACEHOLDER));
+    }
+  });
+
+  return { app, ctx };
+}
+
+const PLACEHOLDER = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Corduroy</title>
+<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#222;background:#fff}</style></head>
+<body><h1>Corduroy</h1><p>The server is running. The map will show up here once it is installed.</p>
+<p><a href="/corduroy.apk">Get the Android app</a></p></body></html>`;

@@ -1,0 +1,311 @@
+// Reads and writes for groups, riders, devices, resorts and trips, returning
+// the contract's shapes.
+import { createHash, randomUUID } from 'node:crypto';
+import type { DB } from './db.js';
+import { getMeta, setMeta } from './db.js';
+import { checkCode, hashCode, normalizeCode } from './auth.js';
+import type { GeoJsonPolygon, Group, ResortSummary, Rider, Trip, Tunables } from './contract.js';
+import { TUNABLE_DEFAULTS } from './contract.js';
+import { dayRange, addDays, localDate } from './time.js';
+
+export const DEFAULT_PALETTE = [
+  '#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231', '#911eb4',
+  '#42d4f4', '#f032e6', '#bfef45', '#fabed4', '#469990', '#9a6324',
+];
+
+export interface GroupRow { id: string; name: string; code_salt: string; code_hash: string; palette: string; tunables: string; created_at: number }
+export interface RiderRow { id: string; group_id: string; name: string; color: string; avatar_path: string | null; media_public: number; created_at: number; updated_at: number }
+export interface DeviceRow { id: string; rider_id: string; platform: string; device_name: string | null; token_hash: string; created_at: number }
+export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; created_at: number; updated_at: number }
+export interface TripRow { id: string; group_id: string; resort_id: string; start_date: string; end_date: string; created_at: number }
+
+/** A trip with what ingest needs to place a time in it. */
+export interface TripSpan {
+  trip: TripRow;
+  resort: ResortRow;
+  boundary: GeoJsonPolygon;
+  start: number;
+  end: number;
+  /** [startUtc, endUtc, localDate] for every day of the trip. */
+  days: Array<[number, number, string]>;
+}
+
+export interface Auth { device: DeviceRow; rider: RiderRow; group: GroupRow }
+
+export class Store {
+  private codeCache = new Map<string, { groupId: string; hash: string }>();
+
+  constructor(readonly db: DB) {}
+
+  // ------------------------------------------------------------ groups
+
+  createGroup(name: string, code: string, palette = DEFAULT_PALETTE): GroupRow {
+    const { salt, hash } = hashCode(code);
+    const row: GroupRow = {
+      id: randomUUID(), name, code_salt: salt, code_hash: hash,
+      palette: JSON.stringify(palette), tunables: '{}', created_at: Date.now(),
+    };
+    this.db.prepare(
+      'INSERT INTO groups (id, name, code_salt, code_hash, palette, tunables, created_at) VALUES (@id, @name, @code_salt, @code_hash, @palette, @tunables, @created_at)',
+    ).run(row);
+    if (!getMeta(this.db, 'default_group_id')) setMeta(this.db, 'default_group_id', row.id);
+    return row;
+  }
+
+  setGroupCode(groupId: string, code: string): void {
+    const { salt, hash } = hashCode(code);
+    this.db.prepare('UPDATE groups SET code_salt = ?, code_hash = ? WHERE id = ?').run(salt, hash, groupId);
+  }
+
+  setTunables(groupId: string, tunables: Record<string, number>): void {
+    this.db.prepare('UPDATE groups SET tunables = ? WHERE id = ?').run(JSON.stringify(tunables), groupId);
+  }
+
+  getGroup(id: string): GroupRow | undefined {
+    return this.db.prepare('SELECT * FROM groups WHERE id = ?').get(id) as GroupRow | undefined;
+  }
+
+  listGroups(): GroupRow[] {
+    return this.db.prepare('SELECT * FROM groups ORDER BY created_at').all() as GroupRow[];
+  }
+
+  defaultGroupId(envDefault: string | null): string | null {
+    if (envDefault) return envDefault;
+    const meta = getMeta(this.db, 'default_group_id');
+    if (meta) return meta;
+    const first = this.db.prepare('SELECT id FROM groups ORDER BY created_at LIMIT 1').get() as { id: string } | undefined;
+    return first?.id ?? null;
+  }
+
+  setDefaultGroup(id: string): void {
+    setMeta(this.db, 'default_group_id', id);
+  }
+
+  /** The group this code opens, or undefined. */
+  groupByCode(code: string): GroupRow | undefined {
+    const key = createHash('sha256').update(normalizeCode(code)).digest('hex');
+    const hit = this.codeCache.get(key);
+    if (hit) {
+      const g = this.getGroup(hit.groupId);
+      if (g && g.code_hash === hit.hash) return g;
+      this.codeCache.delete(key);
+    }
+    for (const g of this.listGroups()) {
+      if (checkCode(code, g.code_salt, g.code_hash)) {
+        this.codeCache.set(key, { groupId: g.id, hash: g.code_hash });
+        return g;
+      }
+    }
+    return undefined;
+  }
+
+  palette(g: GroupRow): string[] {
+    return JSON.parse(g.palette) as string[];
+  }
+
+  tunables(g: GroupRow): Tunables {
+    return { ...TUNABLE_DEFAULTS, ...(JSON.parse(g.tunables) as Partial<Tunables>) };
+  }
+
+  groupView(g: GroupRow): Group {
+    return { id: g.id, name: g.name, riders: this.ridersOf(g.id).map((r) => this.riderView(r)) };
+  }
+
+  // ------------------------------------------------------------ riders
+
+  ridersOf(groupId: string): RiderRow[] {
+    return this.db.prepare('SELECT * FROM riders WHERE group_id = ? ORDER BY created_at').all(groupId) as RiderRow[];
+  }
+
+  getRider(id: string): RiderRow | undefined {
+    return this.db.prepare('SELECT * FROM riders WHERE id = ?').get(id) as RiderRow | undefined;
+  }
+
+  riderView(r: RiderRow): Rider {
+    return {
+      id: r.id,
+      name: r.name,
+      color: r.color,
+      avatar_url: r.avatar_path ? `/api/riders/${r.id}/avatar?v=${r.updated_at}` : null,
+      media_public: !!r.media_public,
+    };
+  }
+
+  /** 'name' or 'color' when taken by another rider of the group. */
+  conflict(groupId: string, name: string | undefined, color: string | undefined, exceptRider?: string): 'name_taken' | 'color_taken' | null {
+    if (name !== undefined) {
+      const r = this.db.prepare('SELECT id FROM riders WHERE group_id = ? AND lower(name) = lower(?) AND id != ?').get(groupId, name, exceptRider ?? '');
+      if (r) return 'name_taken';
+    }
+    if (color !== undefined) {
+      const r = this.db.prepare('SELECT id FROM riders WHERE group_id = ? AND color = ? AND id != ?').get(groupId, color, exceptRider ?? '');
+      if (r) return 'color_taken';
+    }
+    return null;
+  }
+
+  createRider(groupId: string, name: string, color: string): RiderRow {
+    const now = Date.now();
+    const row: RiderRow = { id: randomUUID(), group_id: groupId, name, color, avatar_path: null, media_public: 1, created_at: now, updated_at: now };
+    this.db.prepare(
+      'INSERT INTO riders (id, group_id, name, color, avatar_path, media_public, created_at, updated_at) VALUES (@id, @group_id, @name, @color, @avatar_path, @media_public, @created_at, @updated_at)',
+    ).run(row);
+    return row;
+  }
+
+  updateRider(id: string, patch: { name?: string; color?: string; media_public?: boolean }): RiderRow {
+    const r = this.getRider(id)!;
+    const next = {
+      name: patch.name ?? r.name,
+      color: patch.color ?? r.color,
+      media_public: patch.media_public === undefined ? r.media_public : patch.media_public ? 1 : 0,
+      updated_at: Math.max(Date.now(), r.updated_at + 1),
+    };
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE riders SET name = ?, color = ?, media_public = ?, updated_at = ? WHERE id = ?').run(next.name, next.color, next.media_public, next.updated_at, id);
+      if (patch.media_public !== undefined) {
+        // Changing the rider setting clears per-item choices.
+        this.db.prepare('UPDATE media SET public_override = NULL WHERE rider_id = ? AND public_override IS NOT NULL').run(id);
+      }
+    })();
+    return this.getRider(id)!;
+  }
+
+  // ------------------------------------------------------------ devices
+
+  getDevice(id: string): DeviceRow | undefined {
+    return this.db.prepare('SELECT * FROM devices WHERE id = ?').get(id) as DeviceRow | undefined;
+  }
+
+  createDevice(id: string, riderId: string, platform: string, deviceName: string | null, tokenHash: string): DeviceRow {
+    const row: DeviceRow = { id, rider_id: riderId, platform, device_name: deviceName, token_hash: tokenHash, created_at: Date.now() };
+    this.db.prepare(
+      'INSERT INTO devices (id, rider_id, platform, device_name, token_hash, created_at) VALUES (@id, @rider_id, @platform, @device_name, @token_hash, @created_at)',
+    ).run(row);
+    return row;
+  }
+
+  deleteDevice(id: string): void {
+    this.db.prepare('DELETE FROM devices WHERE id = ?').run(id);
+  }
+
+  authByTokenHash(hash: string): Auth | undefined {
+    const device = this.db.prepare('SELECT * FROM devices WHERE token_hash = ?').get(hash) as DeviceRow | undefined;
+    if (!device) return undefined;
+    const rider = this.getRider(device.rider_id);
+    if (!rider) return undefined;
+    const group = this.getGroup(rider.group_id);
+    if (!group) return undefined;
+    return { device, rider, group };
+  }
+
+  // ------------------------------------------------------------ resorts
+
+  getResort(id: string): ResortRow | undefined {
+    return this.db.prepare('SELECT * FROM resorts WHERE id = ?').get(id) as ResortRow | undefined;
+  }
+
+  listResorts(): ResortRow[] {
+    return this.db.prepare('SELECT * FROM resorts ORDER BY name').all() as ResortRow[];
+  }
+
+  upsertResort(r: Omit<ResortRow, 'created_at' | 'updated_at'>): ResortRow {
+    const now = Date.now();
+    this.db.prepare(
+      `INSERT INTO resorts (id, name, timezone, lifts_close, buffer_m, boundary, package_version, created_at, updated_at)
+       VALUES (@id, @name, @timezone, @lifts_close, @buffer_m, @boundary, @package_version, @now, @now)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, timezone = excluded.timezone, lifts_close = excluded.lifts_close,
+         buffer_m = excluded.buffer_m, boundary = excluded.boundary, package_version = excluded.package_version, updated_at = excluded.updated_at`,
+    ).run({ ...r, now });
+    return this.getResort(r.id)!;
+  }
+
+  resortSummary(r: ResortRow): ResortSummary {
+    return { id: r.id, name: r.name, timezone: r.timezone, lifts_close: r.lifts_close, buffer_m: r.buffer_m, package_version: r.package_version };
+  }
+
+  // ------------------------------------------------------------ trips
+
+  createTrip(groupId: string, resortId: string, start: string, end: string): TripRow {
+    const row: TripRow = { id: randomUUID(), group_id: groupId, resort_id: resortId, start_date: start, end_date: end, created_at: Date.now() };
+    this.db.prepare(
+      'INSERT INTO trips (id, group_id, resort_id, start_date, end_date, created_at) VALUES (@id, @group_id, @resort_id, @start_date, @end_date, @created_at)',
+    ).run(row);
+    return row;
+  }
+
+  getTrip(id: string): TripRow | undefined {
+    return this.db.prepare('SELECT * FROM trips WHERE id = ?').get(id) as TripRow | undefined;
+  }
+
+  tripsOf(groupId: string): TripRow[] {
+    return this.db.prepare('SELECT * FROM trips WHERE group_id = ? ORDER BY start_date DESC, created_at DESC').all(groupId) as TripRow[];
+  }
+
+  listTrips(): TripRow[] {
+    return this.db.prepare('SELECT * FROM trips ORDER BY start_date DESC').all() as TripRow[];
+  }
+
+  tripStatus(t: TripRow, r: ResortRow, now = Date.now()): 'upcoming' | 'current' | 'past' {
+    const today = localDate(now, r.timezone);
+    if (today < t.start_date) return 'upcoming';
+    if (today > t.end_date) return 'past';
+    return 'current';
+  }
+
+  tripView(t: TripRow, now = Date.now()): Trip {
+    const r = this.getResort(t.resort_id)!;
+    return {
+      id: t.id,
+      group_id: t.group_id,
+      resort: this.resortSummary(r),
+      start_date: t.start_date,
+      end_date: t.end_date,
+      status: this.tripStatus(t, r, now),
+    };
+  }
+
+  /** The current trip, else the next upcoming one. */
+  activeTrip(groupId: string, now = Date.now()): { trip: TripRow; status: 'current' | 'upcoming' } | null {
+    let current: TripRow | null = null;
+    let next: TripRow | null = null;
+    for (const t of this.tripsOf(groupId)) {
+      const r = this.getResort(t.resort_id);
+      if (!r) continue;
+      const s = this.tripStatus(t, r, now);
+      if (s === 'current' && (!current || t.start_date < current.start_date)) current = t;
+      if (s === 'upcoming' && (!next || t.start_date < next.start_date)) next = t;
+    }
+    if (current) return { trip: current, status: 'current' };
+    if (next) return { trip: next, status: 'upcoming' };
+    return null;
+  }
+
+  /** Every trip of the group with its UTC span, for placing times. */
+  spans(groupId: string): TripSpan[] {
+    const out: TripSpan[] = [];
+    const trips = this.tripsOf(groupId).slice().sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : 0));
+    for (const trip of trips) {
+      const resort = this.getResort(trip.resort_id);
+      if (!resort) continue;
+      const days: Array<[number, number, string]> = [];
+      for (let d = trip.start_date; d <= trip.end_date; d = addDays(d, 1)) {
+        const [s, e] = dayRange(d, resort.timezone);
+        days.push([s, e, d]);
+        if (days.length > 366) break;
+      }
+      if (!days.length) continue;
+      out.push({ trip, resort, boundary: JSON.parse(resort.boundary) as GeoJsonPolygon, start: days[0][0], end: days[days.length - 1][1], days });
+    }
+    return out;
+  }
+}
+
+/** Which trip and local date `t` falls in, or null. */
+export function place(spans: TripSpan[], t: number): { span: TripSpan; day: string } | null {
+  for (const span of spans) {
+    if (t < span.start || t >= span.end) continue;
+    for (const [s, e, d] of span.days) if (t >= s && t < e) return { span, day: d };
+  }
+  return null;
+}

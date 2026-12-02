@@ -1,0 +1,13 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "name": "Example Peak (made up, open ocean)" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-30.02, 44.99], [-29.98, 44.99], [-29.98, 45.02], [-30.02, 45.02], [-30.02, 44.99]]]
+      }
+    }
+  ]
+}

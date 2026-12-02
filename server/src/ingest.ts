@@ -1,0 +1,292 @@
+// Storing what trackers send: points, events and live pings. Every write is
+// placed in the rider's trip by its time; anything outside every trip is
+// counted as dropped.
+import type { DB, Seq } from './db.js';
+import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerState } from './contract.js';
+import { validator } from './contract.js';
+import { haversine, insideWithBuffer } from './geo.js';
+import type { Hub } from './hub.js';
+import type { Processor } from './processor.js';
+import { place, type GroupRow, type RiderRow, type Store, type TripSpan } from './store.js';
+
+export const SRC = { phone: 0, garmin: 1, owntracks: 2 } as const;
+export type SrcCode = 0 | 1 | 2;
+export const SRC_NAME = ['phone', 'garmin', 'owntracks'] as const;
+
+/** Events newer than this go out on the stream one by one; older ones as a day update. */
+const LIVE_EVENT_WINDOW_MS = 10 * 60_000;
+/** OwnTracks counts as moving above this speed or this far from where it stopped. */
+const OT_MOVING_MPS = 1.0;
+const OT_MOVING_M = 30;
+
+export interface LastSeenRow {
+  rider_id: string;
+  t: number;
+  state: TrackerState;
+  reason: StopReason | null;
+  low_power: number | null;
+  batt: number | null;
+  fix: string | null;
+  src: number;
+  anchor_lat: number | null;
+  anchor_lon: number | null;
+  moved_at: number | null;
+  stale: number;
+}
+
+export interface Touched { tripId: string; day: string; riderId: string; groupId: string }
+
+export class Ingest {
+  private insertPoint;
+  private insertEvent;
+  private upsertLastSeen;
+
+  constructor(
+    private db: DB,
+    private store: Store,
+    private seq: Seq,
+    private hub: Hub,
+    private processor: Processor,
+  ) {
+    this.insertPoint = db.prepare(
+      `INSERT OR IGNORE INTO points (rider_id, src, t, trip_id, day, lat, lon, alt, p, spd, acc, seq)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.insertEvent = db.prepare(
+      `INSERT OR IGNORE INTO events (id, rider_id, trip_id, day, t, type, airtime_ms, state, reason, low_power, seq, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    this.upsertLastSeen = db.prepare(
+      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale)
+       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0)
+       ON CONFLICT(rider_id) DO UPDATE SET t = excluded.t, state = excluded.state, reason = excluded.reason,
+         low_power = excluded.low_power, batt = excluded.batt, fix = excluded.fix, src = excluded.src,
+         anchor_lat = excluded.anchor_lat, anchor_lon = excluded.anchor_lon, moved_at = excluded.moved_at, stale = 0`,
+    );
+  }
+
+  /**
+   * Stores valid points. `points` must already be valid `Point`s. With
+   * `boundaryCheck`, points outside the trip resort's boundary plus buffer are
+   * dropped (OwnTracks: the phone app filters on its own).
+   */
+  storePoints(rider: RiderRow, src: SrcCode, points: Point[], boundaryCheck: boolean, spans = this.store.spans(rider.group_id)): {
+    accepted: number; duplicates: number; dropped: number; touched: Map<string, Touched>;
+  } {
+    let accepted = 0, duplicates = 0, dropped = 0;
+    const touched = new Map<string, Touched>();
+    const seq = this.seq.next();
+    this.db.transaction(() => {
+      for (const p of points) {
+        const at = place(spans, p.t);
+        if (!at) { dropped++; continue; }
+        if (boundaryCheck && !insideWithBuffer(p.lon, p.lat, at.span.boundary, at.span.resort.buffer_m)) { dropped++; continue; }
+        const r = this.insertPoint.run(rider.id, src, p.t, at.span.trip.id, at.day, p.lat, p.lon, p.alt ?? null, p.p ?? null, p.spd ?? null, p.acc ?? null, seq);
+        if (r.changes) {
+          accepted++;
+          const key = `${at.span.trip.id}|${at.day}`;
+          if (!touched.has(key)) touched.set(key, { tripId: at.span.trip.id, day: at.day, riderId: rider.id, groupId: rider.group_id });
+        } else duplicates++;
+      }
+    })();
+    for (const t of touched.values()) this.processor.schedule(t);
+    return { accepted, duplicates, dropped, touched };
+  }
+
+  /** NDJSON lines of a points batch. Bad lines are counted, never fatal. */
+  storeBatch(rider: RiderRow, batchId: string, text: string): BatchResult {
+    const prior = this.db.prepare('SELECT lines FROM batches WHERE id = ?').get(batchId) as { lines: number } | undefined;
+    if (prior) return { accepted: 0, duplicates: prior.lines, dropped: 0, rejected: 0 };
+    const isPoint = validator('Point');
+    const valid: Point[] = [];
+    let rejected = 0, lines = 0;
+    for (const raw of text.split('\n')) {
+      const line = raw.trim();
+      if (!line) continue;
+      lines++;
+      let obj: unknown;
+      try { obj = JSON.parse(line); } catch { rejected++; continue; }
+      if (!isPoint(obj)) { rejected++; continue; }
+      valid.push(obj as Point);
+    }
+    const r = this.storePoints(rider, SRC.phone, valid, false);
+    const result: BatchResult = { accepted: r.accepted, duplicates: r.duplicates, dropped: r.dropped, rejected };
+    this.db.prepare('INSERT OR IGNORE INTO batches (id, rider_id, lines, result, created_at) VALUES (?, ?, ?, ?, ?)').run(batchId, rider.id, lines, JSON.stringify(result), Date.now());
+    for (const t of r.touched.values()) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
+    return result;
+  }
+
+  storeEvents(rider: RiderRow, events: unknown[]): BatchResult {
+    const isEvent = validator('EventIn');
+    const spans = this.store.spans(rider.group_id);
+    let accepted = 0, duplicates = 0, dropped = 0, rejected = 0;
+    const now = Date.now();
+    const fresh: Event[] = [];
+    const touched = new Map<string, Touched>();
+    const seq = this.seq.next();
+    this.db.transaction(() => {
+      for (const raw of events) {
+        if (!isEvent(raw)) { rejected++; continue; }
+        const e = raw as EventIn;
+        if (e.type === 'jump' && e.airtime_ms === undefined) { rejected++; continue; }
+        if (e.type === 'state' && e.state === undefined) { rejected++; continue; }
+        const id = e.id.toLowerCase();
+        const exists = this.db.prepare('SELECT 1 FROM events WHERE id = ?').get(id);
+        if (exists) { duplicates++; continue; }
+        const at = place(spans, e.t);
+        if (!at) { dropped++; continue; }
+        const reason = e.type === 'state' && e.state === 'stopped' ? e.reason ?? null : null;
+        const lowPower = e.type === 'state' && e.low_power !== undefined ? (e.low_power ? 1 : 0) : null;
+        this.insertEvent.run(id, rider.id, at.span.trip.id, at.day, e.t, e.type, e.type === 'jump' ? e.airtime_ms : null, e.type === 'state' ? e.state : null, reason, lowPower, seq, now);
+        accepted++;
+        const ev = eventView({ id, rider_id: rider.id, t: e.t, type: e.type, airtime_ms: e.type === 'jump' ? e.airtime_ms! : null, state: e.type === 'state' ? e.state! : null, reason, low_power: lowPower });
+        const key = `${at.span.trip.id}|${at.day}`;
+        if (!touched.has(key)) touched.set(key, { tripId: at.span.trip.id, day: at.day, riderId: rider.id, groupId: rider.group_id });
+        if (now - e.t <= LIVE_EVENT_WINDOW_MS) fresh.push(ev);
+      }
+    })();
+    for (const ev of fresh.sort((a, b) => a.t - b.t)) this.hub.broadcast(rider.group_id, { type: 'event', event: ev });
+    for (const t of touched.values()) {
+      this.processor.schedule(t);
+      if (fresh.length < accepted) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
+    }
+    return { accepted, duplicates, dropped, rejected };
+  }
+
+  /** A live ping: store its fix as a phone point and update last seen. */
+  live(rider: RiderRow, group: GroupRow, ping: { batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fix?: Point }, src: SrcCode): LastSeen {
+    const now = Date.now();
+    const prev = this.getLastSeen(rider.id);
+    let fixJson = prev?.fix ?? null;
+    if (ping.fix) {
+      const spans = this.store.spans(rider.group_id);
+      const r = this.storePoints(rider, src, [ping.fix], false, spans);
+      if (place(spans, ping.fix.t)) fixJson = JSON.stringify(ping.fix);
+      void r;
+    }
+    const row: LastSeenRow = {
+      rider_id: rider.id,
+      t: now,
+      state: ping.state,
+      reason: ping.state === 'stopped' ? ping.reason ?? null : null,
+      low_power: ping.low_power === undefined ? null : ping.low_power ? 1 : 0,
+      batt: ping.batt,
+      fix: fixJson,
+      src,
+      anchor_lat: prev?.anchor_lat ?? null,
+      anchor_lon: prev?.anchor_lon ?? null,
+      moved_at: prev?.moved_at ?? null,
+      stale: 0,
+    };
+    this.upsertLastSeen.run(row);
+    const view = lastSeenView(row, this.store.tunables(group).stale_after_s, now);
+    this.hub.broadcast(group.id, { type: 'ping', ping: view });
+    return view;
+  }
+
+  /** One OwnTracks message. Never throws for bad input. */
+  owntracks(rider: RiderRow, group: GroupRow, msg: unknown): void {
+    if (!msg || typeof msg !== 'object') return;
+    const m = msg as Record<string, unknown>;
+    if (m._type !== 'location') return;
+    const { lat, lon, tst } = m;
+    if (typeof lat !== 'number' || typeof lon !== 'number' || typeof tst !== 'number') return;
+    const p: Point = { t: Math.round(tst * 1000), lat, lon };
+    if (typeof m.alt === 'number') p.alt = m.alt;
+    if (typeof m.acc === 'number' && m.acc >= 0) p.acc = m.acc;
+    p.spd = typeof m.vel === 'number' && m.vel >= 0 ? m.vel / 3.6 : 0;
+    if (!validator('Point')(p)) return;
+    const batt = typeof m.batt === 'number' && Number.isInteger(m.batt) && m.batt >= 0 && m.batt <= 100 ? m.batt : null;
+
+    const spans = this.store.spans(rider.group_id);
+    const at = place(spans, p.t);
+    if (!at) return; // outside every trip: nothing to show
+    const prev = this.getLastSeen(rider.id);
+    if (prev && prev.src === SRC.owntracks && prev.fix && JSON.parse(prev.fix).t > p.t) {
+      // An older queued fix: keep it for the track, do not move the dot back.
+      this.storePoints(rider, SRC.owntracks, [p], true, spans);
+      return;
+    }
+    const tun = this.store.tunables(group);
+    const now = Date.now();
+    if (!insideWithBuffer(p.lon, p.lat, at.span.boundary, at.span.resort.buffer_m)) {
+      // Left the resort: show as stopped, keep the last inside position.
+      const row: LastSeenRow = {
+        rider_id: rider.id, t: now, state: 'stopped', reason: 'boundary', low_power: null, batt,
+        fix: prev?.fix ?? null, src: SRC.owntracks, anchor_lat: null, anchor_lon: null, moved_at: null, stale: 0,
+      };
+      this.upsertLastSeen.run(row);
+      this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun.stale_after_s, now) });
+      return;
+    }
+    this.storePoints(rider, SRC.owntracks, [p], true, spans);
+    let anchorLat = prev?.anchor_lat ?? null, anchorLon = prev?.anchor_lon ?? null, movedAt = prev?.moved_at ?? null;
+    const moving = anchorLat === null || anchorLon === null || movedAt === null || (p.spd ?? 0) >= OT_MOVING_MPS ||
+      haversine(anchorLat, anchorLon, p.lat, p.lon) > Math.max(OT_MOVING_M, p.acc ?? 0);
+    if (moving) { anchorLat = p.lat; anchorLon = p.lon; movedAt = p.t; }
+    const state: TrackerState = p.t - movedAt! >= tun.pause_after_still_s * 1000 ? 'paused' : 'riding';
+    const row: LastSeenRow = {
+      rider_id: rider.id, t: now, state, reason: null, low_power: null, batt, fix: JSON.stringify(p),
+      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0,
+    };
+    this.upsertLastSeen.run(row);
+    this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun.stale_after_s, now) });
+  }
+
+  getLastSeen(riderId: string): LastSeenRow | undefined {
+    return this.db.prepare('SELECT * FROM last_seen WHERE rider_id = ?').get(riderId) as LastSeenRow | undefined;
+  }
+
+  /** Marks riders stale after `stale_after_s` without a ping and tells the stream. */
+  checkStale(now = Date.now()): void {
+    const rows = this.db.prepare(
+      `SELECT l.*, r.group_id AS group_id FROM last_seen l JOIN riders r ON r.id = l.rider_id WHERE l.stale = 0`,
+    ).all() as Array<LastSeenRow & { group_id: string }>;
+    const tunCache = new Map<string, number>();
+    for (const row of rows) {
+      let staleS = tunCache.get(row.group_id);
+      if (staleS === undefined) {
+        const g = this.store.getGroup(row.group_id);
+        staleS = g ? this.store.tunables(g).stale_after_s : 180;
+        tunCache.set(row.group_id, staleS);
+      }
+      if (now - row.t > staleS * 1000) {
+        this.db.prepare('UPDATE last_seen SET stale = 1 WHERE rider_id = ? AND t = ?').run(row.rider_id, row.t);
+        this.hub.broadcast(row.group_id, { type: 'ping', ping: lastSeenView({ ...row, stale: 1 }, staleS, now) });
+      }
+    }
+  }
+}
+
+export function lastSeenView(row: LastSeenRow, staleAfterS: number, now = Date.now(), fixDay?: (t: number) => boolean): LastSeen {
+  const out: LastSeen = {
+    rider_id: row.rider_id,
+    t: row.t,
+    state: row.state,
+    batt: row.batt,
+    stale: now - row.t > staleAfterS * 1000,
+  };
+  if (row.reason) out.reason = row.reason;
+  if (row.low_power !== null) out.low_power = !!row.low_power;
+  if (row.fix) {
+    const fix = JSON.parse(row.fix) as Point;
+    if (!fixDay || fixDay(fix.t)) out.fix = fix;
+  }
+  return out;
+}
+
+export interface EventRow {
+  id: string; rider_id: string; t: number; type: 'jump' | 'state';
+  airtime_ms: number | null; state: TrackerState | null; reason: StopReason | null; low_power: number | null;
+}
+
+export function eventView(r: EventRow): Event {
+  const e: Event = { id: r.id, rider_id: r.rider_id, t: r.t, type: r.type };
+  if (r.airtime_ms !== null) e.airtime_ms = r.airtime_ms;
+  if (r.state !== null) e.state = r.state;
+  if (r.reason !== null) e.reason = r.reason;
+  if (r.low_power !== null) e.low_power = !!r.low_power;
+  return e;
+}
+
+export type { TripSpan };
