@@ -323,8 +323,9 @@ class TrackerMachineTest {
         clock.advance(5000)
         m.onMotion()
         assertTrue(m.session.checking)
-        clock.advance(2000); m.onFix(fix())
-        assertEquals(60L, m.session.checkGapS) // min, then doubled after this still check
+        repeat(10) { clock.advance(1000); m.onFix(fix()) }
+        assertFalse(m.session.checking)
+        assertEquals("after a motion signal the next check stays at the minimum", 30L, m.session.checkGapS)
     }
 
     @Test fun twoHourLunchNeverStopsTracking() {
@@ -740,6 +741,38 @@ class TrackerMachineTest {
         m2.restore(config.copy(area = null), saved)
         clock.advance(1000); m2.onFix(fix())
         assertTrue(ports2.recorded.isEmpty())
+    }
+
+    /** Review fix (GO round): a motion check gives a starting move a few seconds before settling. */
+    @Test fun motionCheckLooksLongerAndKeepsTheNextCheckSoon() {
+        pausedStill()
+        m.onMotion()
+        val started = clock.now()
+        clock.advance(1000); m.onFix(fix())
+        assertTrue("a motion check does not end on its first near fix", m.session.checking)
+        while (m.session.checking && clock.now() - started < 20_000) {
+            clock.advance(1000); m.onFix(fix())
+        }
+        assertFalse(m.session.checking)
+        assertTrue(clock.now() - started >= Rules.MOTION_CHECK_MIN_MS)
+        assertEquals(tunables.pausedCheckMinS, m.session.checkGapS)
+        assertEquals(clock.now() + tunables.pausedCheckMinS * 1000, m.session.nextCheckAt)
+        // A check without a motion signal still settles on its first sharp near fix.
+        wake()
+        clock.advance(1000); m.onFix(fix())
+        assertFalse(m.session.checking)
+    }
+
+    /** Review fix (GO round): pulling out of a parking spot resumes in the first check, no 30-60 s hole. */
+    @Test fun pullingOutOfAParkingSpotResumesInTheFirstCheck() {
+        pausedStill()
+        m.onMotion()
+        for (d in listOf(0.0, 2.0, 6.0, 12.0, 20.0, 30.0, 42.0, 56.0)) {
+            clock.advance(1000)
+            m.onFix(fix(lat = CLAT + d / 111_000))
+            if (m.session.state == TrackerState.RIDING) break
+        }
+        assertEquals(TrackerState.RIDING, m.session.state)
     }
 
     // ---------------------------------------------------------------- nits

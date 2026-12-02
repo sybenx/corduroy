@@ -71,6 +71,10 @@ data class Session(
     val checking: Boolean = false,
     val checkStartedAt: Long = 0,
     val checkSawGood: Boolean = false,
+    /** Good fixes seen in the current check. */
+    val checkGoodFixes: Int = 0,
+    /** The current (or next) check was started by a motion signal: look longer, keep the next gap short. */
+    val checkByMotion: Boolean = false,
     val nextCheckAt: Long = 0,
     val checkGapS: Long = 0,
     val lastCheckEndAt: Long = 0,
@@ -278,16 +282,16 @@ class TrackerMachine(
         if (s.state != TrackerState.PAUSED) return
         val now = clock.now()
         if (s.checking) {
-            session = s.copy(checkGapS = t.pausedCheckMinS)
+            session = s.copy(checkGapS = t.pausedCheckMinS, checkByMotion = true)
             return
         }
         ports.log("Motion signal while paused: checking now")
         val earliest = s.lastCheckEndAt + t.pausedCheckMinS * 1000
         if (now >= earliest) {
-            session = s.copy(checkGapS = t.pausedCheckMinS)
+            session = s.copy(checkGapS = t.pausedCheckMinS, checkByMotion = true)
             startCheck(now)
         } else {
-            session = s.copy(checkGapS = t.pausedCheckMinS, nextCheckAt = min(s.nextCheckAt, earliest))
+            session = s.copy(checkGapS = t.pausedCheckMinS, checkByMotion = true, nextCheckAt = min(s.nextCheckAt, earliest))
             persist()
         }
     }
@@ -443,8 +447,8 @@ class TrackerMachine(
     }
 
     private fun startCheck(now: Long) {
-        session = session.copy(checking = true, checkStartedAt = now, checkSawGood = false, beyond = 0)
-        ports.log("Paused check: GPS on for up to ${t.gpsWindowS} s")
+        session = session.copy(checking = true, checkStartedAt = now, checkSawGood = false, checkGoodFixes = 0, beyond = 0)
+        ports.log("Paused check${if (session.checkByMotion) " (motion)" else ""}: GPS on for up to ${t.gpsWindowS} s")
         ports.gps(true, t.fixIntervalMs)
         persist()
     }
@@ -455,7 +459,7 @@ class TrackerMachine(
             persistThrottled(now)
             return
         }
-        session = session.copy(checkSawGood = true)
+        session = session.copy(checkSawGood = true, checkGoodFixes = session.checkGoodFixes + 1)
         val s = session
         val sharp = fix.acc != null && fix.acc <= t.goodFixAccuracyM
         val spot = s.ref ?: s.lastFix
@@ -472,7 +476,11 @@ class TrackerMachine(
             return
         }
         session = s.copy(beyond = k)
-        if (sharp) endCheck(now) else persistThrottled(now)
+        // After a motion signal the rider may just be starting off (a car pulling out of its
+        // spot): don't settle on the first near fix, give the move a few seconds to show.
+        val settled = !s.checkByMotion ||
+            (now - s.checkStartedAt >= Rules.MOTION_CHECK_MIN_MS && s.checkGoodFixes >= Rules.MOTION_CHECK_MIN_FIXES)
+        if (sharp && settled) endCheck(now) else persistThrottled(now)
     }
 
     /**
@@ -489,6 +497,7 @@ class TrackerMachine(
         val climbing = pNow != null && pPrev != null && abs(pNow - pPrev) >= Rules.PRESSURE_MOTION_HPA
         val doubled = min(max(s.checkGapS, t.pausedCheckMinS) * 2, t.pausedCheckMaxS)
         val (gap, why) = when {
+            s.checkByMotion -> t.pausedCheckMinS to "moved a little, looking again soon"
             s.checkSawGood -> doubled to "still in the same spot"
             climbing -> t.pausedCheckMinS to "no fix, but the barometer moved"
             s.pausedNoFix && (pNow == null || pPrev == null) -> t.pausedCheckMinS to "no fix yet"
@@ -497,6 +506,7 @@ class TrackerMachine(
         session = s.copy(
             checking = false,
             checkSawGood = false,
+            checkByMotion = false,
             beyond = 0,
             checkGapS = gap,
             nextCheckAt = now + gap * 1000,

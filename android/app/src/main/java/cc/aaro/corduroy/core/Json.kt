@@ -135,6 +135,8 @@ object Json {
         put("checking", s.checking)
         put("checkStartedAt", s.checkStartedAt)
         put("checkSawGood", s.checkSawGood)
+        put("checkGoodFixes", s.checkGoodFixes)
+        put("checkByMotion", s.checkByMotion)
         put("nextCheckAt", s.nextCheckAt)
         put("checkGapS", s.checkGapS)
         put("lastCheckEndAt", s.lastCheckEndAt)
@@ -167,6 +169,8 @@ object Json {
             checking = o.optBoolean("checking"),
             checkStartedAt = o.optLong("checkStartedAt"),
             checkSawGood = o.optBoolean("checkSawGood"),
+            checkGoodFixes = o.optInt("checkGoodFixes"),
+            checkByMotion = o.optBoolean("checkByMotion"),
             nextCheckAt = o.optLong("nextCheckAt"),
             checkGapS = o.optLong("checkGapS"),
             lastCheckEndAt = o.optLong("lastCheckEndAt"),

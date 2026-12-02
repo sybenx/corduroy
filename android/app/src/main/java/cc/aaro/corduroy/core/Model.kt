@@ -96,6 +96,12 @@ object Rules {
     /** A barometer change this big between paused checks counts as a motion signal (lifts and gondolas climb). */
     const val PRESSURE_MOTION_HPA = 0.4
 
+    /** A check started by a motion signal ends on a near fix only after this long... */
+    const val MOTION_CHECK_MIN_MS = 10_000L
+
+    /** ...and this many good fixes, so a car pulling out of its spot shows its move. */
+    const val MOTION_CHECK_MIN_FIXES = 3
+
     /** An outside timer stops tracking only after a second good outside fix this long after the first (capped at half of outside_stop_s). */
     const val OUTSIDE_CONFIRM_MS = 60_000L
 }
