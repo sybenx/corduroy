@@ -114,6 +114,35 @@ struct MachineState: Codable, Equatable {
     var lastProbeEndedAt: Int64?
     var battery: BatteryReading?
     var lastSeenNow: Int64?
+
+    init() {}
+
+    /// Tolerant decoding: a state file written by an older or newer build (the weekly reinstall)
+    /// keeps whatever it can instead of failing and dropping a running session.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = (try? c.decodeIfPresent(TrackerState.self, forKey: .state)) ?? .off
+        stopReason = try? c.decodeIfPresent(StopReason.self, forKey: .stopReason)
+        note = try? c.decodeIfPresent(TransitionNote.self, forKey: .note)
+        sessionStart = try? c.decodeIfPresent(Int64.self, forKey: .sessionStart)
+        dayOverAt = try? c.decodeIfPresent(Int64.self, forKey: .dayOverAt)
+        lastMovementAt = try? c.decodeIfPresent(Int64.self, forKey: .lastMovementAt)
+        anchor = try? c.decodeIfPresent(Fix.self, forKey: .anchor)
+        lastUsable = try? c.decodeIfPresent(Fix.self, forKey: .lastUsable)
+        outsideSince = try? c.decodeIfPresent(Int64.self, forKey: .outsideSince)
+        lastInside = try? c.decodeIfPresent(Fix.self, forKey: .lastInside)
+        lastRecordedT = try? c.decodeIfPresent(Int64.self, forKey: .lastRecordedT)
+        lastFixT = try? c.decodeIfPresent(Int64.self, forKey: .lastFixT)
+        lastPingAt = try? c.decodeIfPresent(Int64.self, forKey: .lastPingAt)
+        pingPending = (try? c.decodeIfPresent(Bool.self, forKey: .pingPending)) ?? false
+        lowPower = (try? c.decodeIfPresent(Bool.self, forKey: .lowPower)) ?? false
+        window = try? c.decodeIfPresent(GPSWindow.self, forKey: .window)
+        nextWindowAt = try? c.decodeIfPresent(Int64.self, forKey: .nextWindowAt)
+        probeIntervalS = try? c.decodeIfPresent(Int.self, forKey: .probeIntervalS)
+        lastProbeEndedAt = try? c.decodeIfPresent(Int64.self, forKey: .lastProbeEndedAt)
+        battery = try? c.decodeIfPresent(BatteryReading.self, forKey: .battery)
+        lastSeenNow = try? c.decodeIfPresent(Int64.self, forKey: .lastSeenNow)
+    }
 }
 
 struct TrackerMachine {

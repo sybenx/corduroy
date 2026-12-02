@@ -810,6 +810,19 @@ final class TrackerMachineTests: XCTestCase {
         let back = try JSONDecoder().decode(MachineState.self, from: data)
         XCTAssertEqual(back, h.m.s)
     }
+
+    func testStateFileFromAnotherBuildStillLoads() throws {
+        // Missing fields (older build) and unknown ones (newer build) keep the session running.
+        let json = #"{"state":"paused","sessionStart":1,"dayOverAt":99999999999999,"futureField":42}"#
+        let s = try JSONDecoder().decode(MachineState.self, from: Data(json.utf8))
+        XCTAssertEqual(s.state, .paused)
+        XCTAssertFalse(s.pingPending)
+        XCTAssertNil(s.anchor)
+        let h = Harness(state: s)
+        h.m.restore(now: h.now)
+        XCTAssertEqual(h.m.state, .paused)
+        XCTAssertEqual(h.m.gpsMode, .high, "checks right away")
+    }
 }
 
 extension TestResort {
