@@ -1,9 +1,9 @@
 // Edge cases, contract shape, determinism and speed.
 import { describe, expect, it } from 'vitest';
-import { baroAltitude } from '../altitude.js';
-import { despike, sanitize, type CleanStats } from '../clean.js';
-import { explainRiderDay, processRiderDay, type ProcPoint, type ProcResult, type ResortFeatures } from '../index.js';
-import { topSpeed } from '../stats.js';
+import { baroAltitude } from '../../src/processing/altitude.js';
+import { despike, sanitize, type CleanStats } from '../../src/processing/clean.js';
+import { explainRiderDay, processRiderDay, type ProcPoint, type ProcResult, type ResortFeatures } from '../../src/processing/index.js';
+import { topSpeed } from '../../src/processing/stats.js';
 import { Rng } from './synth/rider.js';
 import { marathonDay, scenarios } from './synth/scenarios.js';
 import { featureCollections, toLatLon } from './synth/world.js';

@@ -4,7 +4,7 @@
 // occasional teleport spikes; GPS altitude off by tens of meters with its
 // own slow wander; Doppler speed good to a few tenths; barometer precise but
 // riding the weather. The tracker pauses GPS after 2 minutes still.
-import type { ProcEvent, ProcPoint } from '../../index.js';
+import type { ProcEvent, ProcPoint } from '../../../src/processing/index.js';
 import { Rng, type Env, type Rider, type Sample } from './rider.js';
 import { toLatLon } from './world.js';
 

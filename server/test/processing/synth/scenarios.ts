@@ -1,6 +1,6 @@
 // Scripted ski days on Test Peak, one per behaviour the processing must get
 // right, each with the segments a person would say happened.
-import type { ProcEvent, ProcPoint, ResortFeatures } from '../../index.js';
+import type { ProcEvent, ProcPoint, ResortFeatures } from '../../../src/processing/index.js';
 import { Rider, type Sample, type TruthSeg } from './rider.js';
 import { garmin, owntracks, phone, type PhoneOpts } from './sensors.js';
 import { along, BOWL_LINE, featureCollections, LIFTS, OFFPISTE, pathLength, PISTES, RIDGE_WALK, ROADS, TO_EAGLE, type XY } from './world.js';

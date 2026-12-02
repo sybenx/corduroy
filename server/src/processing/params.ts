@@ -1,7 +1,7 @@
 // Every threshold track processing uses, in one place, with the reason for
 // its value. Times are seconds, distances meters, speeds m/s unless the name
-// says otherwise. Tune here, then rerun `npm test` in this folder: the
-// precision report shows what moved.
+// says otherwise. Tune here, then rerun the tests in server/test/processing
+// (SEEDS=30 for the wide sweep): the precision tables show what moved.
 
 export const P = {
   // ---------------------------------------------------------------- input

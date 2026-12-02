@@ -1,5 +1,5 @@
 // Compares processing output against a scenario's ground truth.
-import type { ProcResult, ProcSegment } from '../index.js';
+import type { ProcResult, ProcSegment } from '../../src/processing/index.js';
 import type { TruthSeg } from './synth/rider.js';
 import type { Scenario } from './synth/scenarios.js';
 

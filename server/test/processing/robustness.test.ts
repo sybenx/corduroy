@@ -2,7 +2,7 @@
 // default 6), aggregated. The single-seed scenario test can be tuned into
 // passing; this one shows how often things go wrong.
 import { describe, expect, it } from 'vitest';
-import { processRiderDay } from '../index.js';
+import { processRiderDay } from '../../src/processing/index.js';
 import { MIN_IDLE_S, score } from './score.js';
 import { scenarios } from './synth/scenarios.js';
 

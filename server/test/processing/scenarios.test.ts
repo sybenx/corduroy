@@ -2,7 +2,7 @@
 // precision table; set DETAIL=1 for per-segment lines, or
 // DETAIL=<scenario> for one scenario with the lift candidates considered.
 import { afterAll, describe, expect, it } from 'vitest';
-import { explainRiderDay, processRiderDay } from '../index.js';
+import { explainRiderDay, processRiderDay } from '../../src/processing/index.js';
 import { formatChecks, formatTable, score, type Score } from './score.js';
 import { scenarios } from './synth/scenarios.js';
 
