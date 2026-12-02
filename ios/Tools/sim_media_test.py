@@ -18,7 +18,7 @@ What it does:
   5. Kills the app while a full-size file is half sent, opens it again, and waits for everything.
   6. Checks: the old photo, the chat save and the parking-lot photo never went up; the new photo
      carries its camera position; the video carries its length; every preview before its original;
-     every piece within the limit; the interrupted file went on from
+     one full-size file at a time; every piece within the limit; the interrupted file went on from
      where it stopped, not from the start; all files complete with matching checksums; no contract
      violations. Removes the app again.
 """
@@ -220,6 +220,21 @@ def main():
     return report(read_jsonl(mock_log), notes, app_text)
 
 
+def one_original_at_a_time(entries):
+    """Full-size pieces of one item are never interleaved with another's."""
+    order = [e["media"] for e in entries if e.get("method") == "PATCH" and e.get("variant") == "original"
+             and e.get("status") == 200]
+    finished, current = set(), None
+    for m in order:
+        if m != current:
+            if m in finished:
+                return False
+            if current is not None:
+                finished.add(current)
+            current = m
+    return True
+
+
 def report(entries, notes, app_text=""):
     regs = [e for e in entries if e.get("path") == "/api/media" and e.get("status") == 200]
     items = {e["media"]: e for e in regs if e.get("first")}
@@ -244,6 +259,7 @@ def report(entries, notes, app_text=""):
         ("the chat save was left out as not taken with this phone's camera",
          "not shared: not taken with this phone's camera" in app_text),
         ("the parking-lot photo was left out as outside the resort", "not shared: taken outside the resort" in app_text),
+        ("one full-size file at a time", one_original_at_a_time(entries)),
         ("nothing older than START", all(newest - m["taken_at"] < early_cut for m in items.values())),
         ("the photo carries its camera position",
          len(photos) == 1 and abs((photos[0].get("lat") or 0) - 30.0005) < 1e-4 and abs((photos[0].get("lon") or 0) + 140.0005) < 1e-4),

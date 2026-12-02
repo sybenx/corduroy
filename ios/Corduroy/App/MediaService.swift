@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 ///
 /// Only items taken with this phone's camera between START and the stop, and not outside the
 /// resort, count (contract 0.3.4). Uploads use the contract's chunked, resumable upload, so a
-/// restart picks up where it stopped.
+/// restart picks up where it stopped. Full-size files go one at a time and only when they may be
+/// sent: a photo is copied out of the library (never filling the phone), a video is read where it lies.
 @MainActor
 final class MediaService: NSObject, ObservableObject {
     @Published private(set) var access: PHAuthorizationStatus
@@ -36,8 +37,11 @@ final class MediaService: NSObject, ObservableObject {
     private var nextTry = Date.distantPast
     private var failures = 0
     private var chunkCap = Int.max
+    /// Videos being sent, read in place from the photo library (kept so the file stays readable).
+    private var videoAssets: [String: AVURLAsset] = [:]
     /// This phone's camera model(s), learned from photos that reached the library as they were taken.
     private var knownModels: Set<String>
+    private var roomWaitLogged = false
     static let cameraModelsKey = "corduroy.cameraModels"
 
     /// Tracking windows are kept this long, so photos from the last few days still find their way.
@@ -255,7 +259,7 @@ final class MediaService: NSObject, ObservableObject {
                 case .makePreview: r = await makePreview(job)
                 case .register: r = await register(job, declaringOriginal: false, api: api)
                 case .sendPreview: r = await send(job, .preview, api: api)
-                case .exportOriginal: r = await exportOriginal(job, allowDownload: network.allowsBulk(cell: model.cellUpload))
+                case .exportOriginal: r = await exportOriginal(job)
                 case .declareOriginal: r = await register(job, declaringOriginal: true, api: api)
                 case .sendOriginal: r = await send(job, .original, api: api)
                 }
@@ -423,52 +427,119 @@ final class MediaService: NSObject, ObservableObject {
         }
     }
 
-    private enum CopyResult {
-        case copied(VariantSpec)
+    private enum PrepareResult {
+        case ready(VariantSpec)
         case gone
+        case tooBig
+        case noRoom
         case failed(String)
     }
 
-    /// Copies the original out of the photo library into the media folder and measures it. Only
-    /// downloads from iCloud when `allowDownload` (on Wi-Fi, or cell data with the toggle on).
-    private func copyOriginal(_ j: MediaJob, allowDownload: Bool) async -> CopyResult {
-        guard let a = asset(j.asset), let res = MediaService.originalResource(a) else { return .gone }
+    /// Gets an original ready to send: a photo is copied out of the library (only with room to
+    /// spare, and the only copy on the phone); a video is measured where it lies.
+    private func prepareOriginal(_ j: MediaJob) async -> PrepareResult {
+        guard let a = asset(j.asset) else { return .gone }
+        if j.kind == .video {
+            guard let video = await videoAsset(a, allowDownload: true) else { return .failed("could not open the video") }
+            let url = video.url
+            let size = MediaService.fileSize(url)
+            guard size > 0 else { return .failed("the video came out empty") }
+            let sha: String
+            do {
+                sha = try await Task.detached(priority: .utility) { try FileDigest.sha256(of: url) }.value
+            } catch {
+                return .failed("could not read the video: \(error.localizedDescription)")
+            }
+            videoAssets[j.id] = video
+            let type = MediaService.originalResource(a).flatMap { UTType($0.uniformTypeIdentifier) } ?? UTType(filenameExtension: url.pathExtension)
+            return .ready(VariantSpec(bytes: size, mime: type?.preferredMIMEType ?? "video/quicktime", sha256: sha))
+        }
+        guard let res = MediaService.originalResource(a) else { return .gone }
+        switch OriginalRoom.check(estimate: OriginalRoom.photoEstimate(pixels: a.pixelWidth * a.pixelHeight), free: freeSpace()) {
+        case .tooBig: return .tooBig
+        case .wait: return .noRoom
+        case .ok: break
+        }
+        clearCopies(keeping: nil)  // one copy on the phone at a time
         let url = originalsDir.appendingPathComponent("\(j.id).original")
-        try? FileManager.default.removeItem(at: url)
         let opts = PHAssetResourceRequestOptions()
-        opts.isNetworkAccessAllowed = allowDownload
+        opts.isNetworkAccessAllowed = true
         do {
             try await PHAssetResourceManager.default().writeData(for: res, toFile: url, options: opts)
         } catch {
+            try? FileManager.default.removeItem(at: url)
             return .failed("could not copy the full size: \(error.localizedDescription)")
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let size = MediaService.fileSize(url)
         guard size > 0 else { return .failed("the full size came out empty") }
+        guard size <= OriginalRoom.budgetBytes else {
+            try? FileManager.default.removeItem(at: url)
+            return .tooBig
+        }
         let sha: String
         do {
             sha = try await Task.detached(priority: .utility) { try FileDigest.sha256(of: url) }.value
         } catch {
             return .failed("could not read the full size: \(error.localizedDescription)")
         }
-        let mime = UTType(res.uniformTypeIdentifier)?.preferredMIMEType ?? (j.kind == .video ? "video/quicktime" : "image/jpeg")
-        return .copied(VariantSpec(bytes: size, mime: mime, sha256: sha))
+        let mime = UTType(res.uniformTypeIdentifier)?.preferredMIMEType ?? "image/jpeg"
+        return .ready(VariantSpec(bytes: size, mime: mime, sha256: sha))
     }
 
-    private func exportOriginal(_ job: MediaJob, allowDownload: Bool) async -> StepResult {
+    private func exportOriginal(_ job: MediaJob) async -> StepResult {
         var j = job
-        switch await copyOriginal(j, allowDownload: allowDownload) {
-        case .copied(let spec):
+        switch await prepareOriginal(j) {
+        case .ready(let spec):
             j.original = spec
+            j.originalFailingSince = nil
             j.lastError = nil
+            roomWaitLogged = false
             save(j)
             return .progress
         case .gone:
             return keepPreviewOnly(j, "deleted before the full size went up")
+        case .tooBig:
+            return keepPreviewOnly(j, "too big to copy on the phone")
+        case .noRoom:
+            if !roomWaitLogged {
+                roomWaitLogged = true
+                log.add("media", "the phone is nearly full: full-size uploads wait until there is room")
+            }
+            return .skip
         case .failed(let why):
+            let now = nowMs()
+            if j.originalFailingSince == nil { j.originalFailingSince = now }
+            if MediaPlan.givesUpOnOriginal(failingSince: j.originalFailingSince, now: now) {
+                return keepPreviewOnly(j, "the full size could not be read for a day (\(why))")
+            }
             if j.lastError != why { log.add("media", "\(label(j)): \(why)") }
             j.lastError = why
             save(j)
             return .skip
+        }
+    }
+
+    /// Where an original's bytes are read from: the copy for a photo, the library file for a video.
+    private func originalFile(_ j: MediaJob) -> URL? {
+        if j.kind == .video { return videoAssets[j.id]?.url }
+        let url = originalsDir.appendingPathComponent("\(j.id).original")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    private static func fileSize(_ url: URL) -> Int64 {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
+    }
+
+    /// Free space for important data on the phone, if iOS says.
+    private func freeSpace() -> Int64? {
+        try? originalsDir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+    }
+
+    /// Removes full-size copies, except the one for `keeping`.
+    private func clearCopies(keeping id: String?) {
+        for url in (try? FileManager.default.contentsOfDirectory(at: originalsDir, includingPropertiesForKeys: nil)) ?? [] {
+            if let id, url.lastPathComponent == "\(id).original" { continue }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -478,8 +549,9 @@ final class MediaService: NSObject, ObservableObject {
         j.originalDone = true
         j.lastError = why
         save(j)
+        videoAssets[j.id] = nil
         try? FileManager.default.removeItem(at: originalsDir.appendingPathComponent("\(j.id).original"))
-        try? FileManager.default.removeItem(at: previewsDir.appendingPathComponent("\(j.id).jpg"))
+        if j.previewDone { try? FileManager.default.removeItem(at: previewsDir.appendingPathComponent("\(j.id).jpg")) }
         log.add("media", "\(label(j)): \(why); the preview stays on the map")
         return .progress
     }
@@ -531,25 +603,32 @@ final class MediaService: NSObject, ObservableObject {
         var j = job
         guard let spec = v == .preview ? j.preview : j.original else { return .skip }
         guard let maxChunk = model.config?.tunables.maxChunkBytes, maxChunk > 0 else { return .stop }
-        let file = v == .preview ? previewsDir.appendingPathComponent("\(j.id).jpg")
-                                 : originalsDir.appendingPathComponent("\(j.id).original")
-        if !FileManager.default.fileExists(atPath: file.path) {
-            guard v == .original else {
+        var file: URL
+        if v == .preview {
+            file = previewsDir.appendingPathComponent("\(j.id).jpg")
+            guard FileManager.default.fileExists(atPath: file.path) else {
                 restart(j, why: "its preview file was missing")
                 return .progress
             }
-            // iOS clears caches when space runs low: copy it out again; it must match what was announced.
-            switch await copyOriginal(j, allowDownload: true) {
-            case .copied(let fresh) where fresh == spec:
-                break
-            case .copied:
+        } else if let known = originalFile(j) {
+            file = known
+        } else {
+            // After a relaunch (video) or when iOS cleared caches (photo copy): get it again. It must
+            // match what was announced.
+            switch await prepareOriginal(j) {
+            case .ready(let fresh) where fresh == spec:
+                guard let again = originalFile(j) else { return .skip }
+                file = again
+            case .ready:
                 return keepPreviewOnly(j, "the full size changed since it was announced")
             case .gone:
                 return keepPreviewOnly(j, "deleted before the full size went up")
-            case .failed(let why):
-                j.lastError = why
-                save(j)
+            case .tooBig:
+                return keepPreviewOnly(j, "too big to copy on the phone")
+            case .noRoom:
                 return .skip
+            case .failed(let why):
+                return notReady(j, why)
             }
         }
         var offset = v == .preview ? j.previewSent : j.originalSent
@@ -666,9 +745,8 @@ final class MediaService: NSObject, ObservableObject {
         }
         guard let spec = v == .preview ? j.preview : j.original else { return false }
         let offset = v == .preview ? j.previewSent : j.originalSent
-        let file = v == .preview ? previewsDir.appendingPathComponent("\(j.id).jpg")
-                                 : originalsDir.appendingPathComponent("\(j.id).original")
-        guard let range = MediaPlan.chunk(offset: offset, total: spec.bytes, maxChunk: min(maxChunk, chunkCap)),
+        let file = v == .preview ? previewsDir.appendingPathComponent("\(j.id).jpg") : originalFile(j)
+        guard let file, let range = MediaPlan.chunk(offset: offset, total: spec.bytes, maxChunk: min(maxChunk, chunkCap)),
               let data = try? FileDigest.read(file, range) else { return false }
         let piece = piecesDir.appendingPathComponent("\(j.id).\(v.rawValue).\(offset)")
         do {
@@ -755,6 +833,7 @@ final class MediaService: NSObject, ObservableObject {
             log.add("media", "\(label(j)) is on the map")
         } else {
             j.originalDone = true
+            videoAssets[j.id] = nil
             try? FileManager.default.removeItem(at: originalsDir.appendingPathComponent("\(j.id).original"))
             log.add("media", "\(label(j)): full size uploaded")
         }
@@ -833,21 +912,23 @@ final class MediaService: NSObject, ObservableObject {
 
     /// Files whose item is finished or forgotten.
     private func removeStrayFiles() {
-        let jobs = Dictionary((store?.mediaJobs() ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        for dir in [previewsDir, originalsDir] {
-            for url in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
-                let id = url.deletingPathExtension().lastPathComponent
-                guard let j = jobs[id] else {
-                    try? FileManager.default.removeItem(at: url)
-                    continue
-                }
-                let previewFile = dir == previewsDir
-                if j.dropped != nil || (previewFile ? (j.previewDone && j.originalDone) : j.originalDone) {
-                    try? FileManager.default.removeItem(at: url)
-                }
+        let all = store?.mediaJobs() ?? []
+        let jobs = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for url in (try? FileManager.default.contentsOfDirectory(at: previewsDir, includingPropertiesForKeys: nil)) ?? [] {
+            let id = url.deletingPathExtension().lastPathComponent
+            guard let j = jobs[id], j.dropped == nil, !(j.previewDone && j.originalDone) else {
+                try? FileManager.default.removeItem(at: url)
+                continue
             }
         }
+        // At most one full-size copy: the one under way.
+        clearCopies(keeping: all.first(where: { MediaPlan.originalUnderWay($0) && $0.kind == .photo })?.id)
     }
+}
+
+/// Carries a result that is not Sendable out of a PhotoKit callback.
+final class AssetBox: @unchecked Sendable {
+    var asset: AVURLAsset?
 }
 
 extension MediaService: PHPhotoLibraryChangeObserver {
@@ -868,9 +949,4 @@ final class Once: @unchecked Sendable {
         fired = true
         return true
     }
-}
-
-/// Carries a result that is not Sendable out of a PhotoKit callback.
-final class AssetBox: @unchecked Sendable {
-    var asset: AVURLAsset?
 }

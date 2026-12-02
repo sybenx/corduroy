@@ -21,10 +21,11 @@ final class MediaPlanTests: XCTestCase {
         j.registered = true
         XCTAssertEqual(MediaPlan.next(j, online: true, bulk: false), .sendPreview)
         j.previewDone = true
-        XCTAssertEqual(MediaPlan.next(j, online: false, bulk: false), .exportOriginal, "copying it out is local work")
-        j.original = VariantSpec(bytes: 5_000_000, mime: "image/heic", sha256: String(repeating: "b", count: 64))
+        XCTAssertNil(MediaPlan.next(j, online: true, bulk: false), "no full-size copy on cell (0.3.4)")
         XCTAssertNil(MediaPlan.next(j, online: false, bulk: false))
-        XCTAssertEqual(MediaPlan.next(j, online: true, bulk: false), .declareOriginal, "announcing it is a small request")
+        XCTAssertEqual(MediaPlan.next(j, online: true, bulk: true), .exportOriginal)
+        j.original = VariantSpec(bytes: 5_000_000, mime: "image/heic", sha256: String(repeating: "b", count: 64))
+        XCTAssertEqual(MediaPlan.next(j, online: true, bulk: true), .declareOriginal)
         j.originalDeclared = true
         XCTAssertNil(MediaPlan.next(j, online: true, bulk: false), "the bytes wait for Wi-Fi (or the cell toggle)")
         XCTAssertEqual(MediaPlan.next(j, online: true, bulk: true), .sendOriginal)
@@ -60,11 +61,51 @@ final class MediaPlanTests: XCTestCase {
         XCTAssertEqual(next?.job.id, "old")
         XCTAssertEqual(next?.step, .exportOriginal)
         XCTAssertEqual(MediaPlan.pick([old, new], online: true, bulk: true, skip: ["old"])?.job.id, "new")
-        old.original = spec
-        old.originalDeclared = true
-        new.original = spec
-        new.originalDeclared = true
-        XCTAssertNil(MediaPlan.pick([old, new], online: true, bulk: false), "no full-size bytes on cell")
+        XCTAssertNil(MediaPlan.pick([old, new], online: true, bulk: false), "nothing full size on cell")
+    }
+
+    func testOneOriginalAtATimeFromStartToFinish() {
+        var a = job("a", t: 1)
+        var b = job("b", t: 2)
+        var c = job("c", t: 3)
+        for i in [0, 1, 2] {
+            var j = [a, b, c][i]
+            j.preview = spec
+            j.registered = true
+            j.previewDone = true
+            if i == 0 { a = j } else if i == 1 { b = j } else { c = j }
+        }
+        // b is under way (copied and announced); a is older but must wait.
+        b.original = spec
+        b.originalDeclared = true
+        XCTAssertEqual(MediaPlan.pick([a, b, c], online: true, bulk: true)?.job.id, "b")
+        XCTAssertEqual(MediaPlan.pick([a, b, c], online: true, bulk: true)?.step, .sendOriginal)
+        b.backgroundPiece = "original:0"
+        XCTAssertNil(MediaPlan.pick([a, b, c], online: true, bulk: true), "no second copy while one piece is with iOS")
+        XCTAssertNil(MediaPlan.pick([a, b, c], online: true, bulk: true, skip: ["b"]), "nor when it failed this round")
+        b.backgroundPiece = nil
+        b.originalDone = true
+        let next = MediaPlan.pick([a, b, c], online: true, bulk: true)
+        XCTAssertEqual(next?.job.id, "a")
+        XCTAssertEqual(next?.step, .exportOriginal)
+        XCTAssertTrue(MediaPlan.originalUnderWay({ var x = a; x.original = spec; return x }()))
+        XCTAssertFalse(MediaPlan.originalUnderWay(b), "done")
+    }
+
+    func testGivesUpOnAnOriginalAfterADay() {
+        XCTAssertFalse(MediaPlan.givesUpOnOriginal(failingSince: nil, now: 10))
+        XCTAssertFalse(MediaPlan.givesUpOnOriginal(failingSince: 0, now: 86_399_000))
+        XCTAssertTrue(MediaPlan.givesUpOnOriginal(failingSince: 0, now: 86_400_000))
+    }
+
+    func testRoomForACopy() {
+        let mb: Int64 = 1 << 20
+        XCTAssertEqual(OriginalRoom.photoEstimate(pixels: 12_000_000), 24_000_000)
+        XCTAssertEqual(OriginalRoom.photoEstimate(pixels: 100), 20 * mb, "never guess tiny")
+        XCTAssertEqual(OriginalRoom.check(estimate: 24 * mb, free: 30_000 * mb), .ok)
+        XCTAssertEqual(OriginalRoom.check(estimate: 24 * mb, free: 1_030 * mb), .wait, "would leave under 1 GB free")
+        XCTAssertEqual(OriginalRoom.check(estimate: 2_000 * mb, free: 100_000 * mb), .tooBig, "over the 1 GB copy budget")
+        XCTAssertEqual(OriginalRoom.check(estimate: 24 * mb, free: nil), .ok)
     }
 
     func testChunksNeverPassTheEndOrTheLimit() {
@@ -123,6 +164,7 @@ final class MediaJobCodingTests: XCTestCase {
         var full = j
         full.backgroundPiece = "original:262144"
         full.addedAt = 7
+        full.originalFailingSince = 8
         full.original = VariantSpec(bytes: 9, mime: "video/quicktime", sha256: String(repeating: "c", count: 64))
         XCTAssertEqual(try JSONDecoder().decode(MediaJob.self, from: JSONEncoder().encode(full)), full)
     }

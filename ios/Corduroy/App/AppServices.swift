@@ -29,16 +29,14 @@ struct AppPaths {
     var batches: URL { dir.appendingPathComponent("batches", isDirectory: true) }
     /// Small JPEGs waiting to go up (kept until the item is done: the server holds us to their bytes).
     var mediaPreviews: URL { dir.appendingPathComponent("media", isDirectory: true) }
-    /// Full-size copies waiting for Wi-Fi. In Caches: iOS may clear them, and they are copied again.
+    /// The one full-size photo copy being sent. In Caches: iOS may clear it, and it is copied again.
     var mediaOriginals: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("corduroy-media", isDirectory: true)
     }
-    /// Single upload pieces handed to iOS to send with the app closed.
-    var mediaPieces: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("corduroy-pieces", isDirectory: true)
-    }
+    /// Single upload pieces (at most `max_chunk_bytes` each) handed to iOS to send with the app
+    /// closed. Not in Caches: iOS must still find them when it gets to them.
+    var mediaPieces: URL { dir.appendingPathComponent("pieces", isDirectory: true) }
 }
 
 /// The app's long-lived objects. Built once at launch, before any UI, because iOS may relaunch the

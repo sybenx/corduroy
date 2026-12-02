@@ -100,6 +100,8 @@ struct MediaJob: Codable, Equatable {
     var backgroundPiece: String?
     /// When the item entered this phone's photo library (iOS 26 and later).
     var addedAt: Int64?
+    /// Since when getting the full size keeps failing; after a day the preview stays alone.
+    var originalFailingSince: Int64?
     var added: Int64
     var lastError: String?
 
@@ -114,7 +116,7 @@ struct MediaJob: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, asset, kind, takenAt, lat, lon, durationMs, width, height, fileName, preview, original
         case registered, originalDeclared, previewSent, originalSent, previewDone, originalDone, dropped
-        case checksumRestarts, backgroundPiece, addedAt, added, lastError
+        case checksumRestarts, backgroundPiece, addedAt, originalFailingSince, added, lastError
     }
 
     /// Tolerant: a job saved by an older build still loads (a job that fails to load would never go up,
@@ -144,6 +146,7 @@ struct MediaJob: Codable, Equatable {
         checksumRestarts = try c.decodeIfPresent(Int.self, forKey: .checksumRestarts) ?? 0
         backgroundPiece = try c.decodeIfPresent(String.self, forKey: .backgroundPiece)
         addedAt = try c.decodeIfPresent(Int64.self, forKey: .addedAt)
+        originalFailingSince = try c.decodeIfPresent(Int64.self, forKey: .originalFailingSince)
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
     }
 
@@ -164,9 +167,10 @@ enum MediaStep: Equatable {
     /// `POST /api/media` with the preview declared.
     case register
     case sendPreview
-    /// Copy the original out of the photo library (local work; an iCloud download only on Wi-Fi).
+    /// Get the original ready: a photo is copied out of the photo library, a video is measured
+    /// where it lies. Only when it may be sent (contract 0.3.4).
     case exportOriginal
-    /// `POST /api/media` again with the same id, now declaring the original. Small: any network.
+    /// `POST /api/media` again with the same id, now declaring the original.
     case declareOriginal
     case sendOriginal
 
@@ -175,9 +179,9 @@ enum MediaStep: Equatable {
     var isSend: Bool { self == .sendPreview || self == .sendOriginal }
 }
 
-/// What to do next. Previews go on any network; the original's bytes only when bulk uploads are
-/// allowed (Wi-Fi, or cell data with the toggle on). Copying the original out and announcing it
-/// happen earlier, so iOS can send the bytes later even with the app closed. Every preview first.
+/// What to do next (contract 0.3.4). Previews go on any network. Originals only when they may be
+/// sent (Wi-Fi, or cell data with the toggle on), one item at a time from start to finish: get it
+/// ready, announce it, send it, delete the copy. Every preview before any original.
 enum MediaPlan {
     static func next(_ j: MediaJob, online: Bool, bulk: Bool) -> MediaStep? {
         if j.dropped != nil || j.background { return nil }
@@ -187,22 +191,40 @@ enum MediaPlan {
             return j.registered ? .sendPreview : .register
         }
         if j.originalDone { return nil }
+        guard online, bulk else { return nil }
         if j.original == nil { return .exportOriginal }
-        guard online else { return nil }
         if !j.originalDeclared { return .declareOriginal }
-        return bulk ? .sendOriginal : nil
+        return .sendOriginal
     }
 
-    /// The job to work on now: the oldest one with preview work, else the oldest with original work.
+    /// An original under way: ready (copied or measured) but not all on the server yet.
+    static func originalUnderWay(_ j: MediaJob) -> Bool {
+        j.dropped == nil && j.previewDone && !j.originalDone && j.original != nil
+    }
+
+    /// The job to work on now: the oldest one with preview work; else the original under way (only
+    /// one at a time: none other starts while it waits); else the oldest original to start.
     static func pick(_ jobs: [MediaJob], online: Bool, bulk: Bool, skip: Set<String> = []) -> (job: MediaJob, step: MediaStep)? {
         let sorted = jobs.sorted { ($0.takenAt, $0.id) < ($1.takenAt, $1.id) }
-        var originalWork: (job: MediaJob, step: MediaStep)?
         for j in sorted where !skip.contains(j.id) {
-            guard let s = next(j, online: online, bulk: bulk) else { continue }
-            if s.isPreviewStep { return (j, s) }
-            if originalWork == nil { originalWork = (j, s) }
+            if let s = next(j, online: online, bulk: bulk), s.isPreviewStep { return (j, s) }
         }
-        return originalWork
+        if let current = sorted.first(where: originalUnderWay) {
+            guard !skip.contains(current.id), let s = next(current, online: online, bulk: bulk) else { return nil }
+            return (current, s)
+        }
+        for j in sorted where !skip.contains(j.id) {
+            if let s = next(j, online: online, bulk: bulk) { return (j, s) }
+        }
+        return nil
+    }
+
+    /// Getting the full size failed for this long: stop trying, the preview stays alone.
+    static let giveUpOriginalAfterMs: Int64 = 86_400_000
+
+    static func givesUpOnOriginal(failingSince: Int64?, now: Int64) -> Bool {
+        guard let failingSince else { return false }
+        return now - failingSince >= giveUpOriginalAfterMs
     }
 
     /// The bytes to send next: from `offset`, at most `maxChunk`, never past `total`.
@@ -214,6 +236,33 @@ enum MediaPlan {
     /// Whether a photo taken at `t` falls inside a tracking window (`end` nil: still tracking).
     static func inWindows(_ t: Int64, _ windows: [(start: Int64, end: Int64?)], now: Int64) -> Bool {
         windows.contains { t >= $0.start && t <= ($0.end ?? now) }
+    }
+}
+
+/// Room for a full-size copy (contract 0.3.4: never filling the phone). Photos are copied out of
+/// the library one at a time; videos are read where they lie, so they need no room.
+enum OriginalRoom {
+    /// Always leave at least this much free.
+    static let reserveBytes: Int64 = 1 << 30
+    /// Never hold a copy bigger than this.
+    static let budgetBytes: Int64 = 1 << 30
+
+    /// A generous guess at a photo's file before copying it (HEIC is well under a byte a pixel,
+    /// RAW about 1.5).
+    static func photoEstimate(pixels: Int) -> Int64 { max(20 << 20, Int64(max(0, pixels)) * 2) }
+
+    enum Verdict: Equatable {
+        case ok
+        /// Not enough free space right now: try again later.
+        case wait
+        /// Bigger than any copy the phone should hold: the preview stays alone.
+        case tooBig
+    }
+
+    static func check(estimate: Int64, free: Int64?) -> Verdict {
+        if estimate > budgetBytes { return .tooBig }
+        guard let free else { return .ok }
+        return free - estimate >= reserveBytes ? .ok : .wait
     }
 }
 
