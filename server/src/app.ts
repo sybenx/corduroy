@@ -82,7 +82,17 @@ export function createContext(cfg: Config, log: { error: (o: object, m: string) 
 
 export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx: Ctx }> {
   const app = Fastify({
-    logger: cfg.logLevel === 'silent' ? false : { level: cfg.logLevel },
+    logger: cfg.logLevel === 'silent' ? false : {
+      level: cfg.logLevel,
+      // Keep group codes out of the logs.
+      serializers: {
+        req: (req: { method: string; url: string; ip?: string }) => ({
+          method: req.method,
+          url: req.url.replace(/([?&]code=)[^&]*/i, '$1(hidden)'),
+          ip: req.ip,
+        }),
+      },
+    },
     trustProxy: cfg.trustProxy,
     bodyLimit: 1024 * 1024,
   });

@@ -1,0 +1,19 @@
+# Corduroy server stack. From a checkout: cd server && docker compose up -d --build
+# In Dockge: see README.md (set CORDUROY_SRC to the checkout, CORDUROY_DATA to the data folder).
+services:
+  corduroy:
+    build:
+      context: ${CORDUROY_SRC:-..}
+      dockerfile: server/Dockerfile
+    image: corduroy-server:latest
+    container_name: corduroy
+    restart: unless-stopped
+    ports:
+      - "7490:8080"
+    volumes:
+      - ${CORDUROY_DATA:-./data}:/data
+    environment:
+      LOG_LEVEL: info
+      # Who may set X-Forwarded-For. Default: loopback and private networks,
+      # where the reverse proxy or tunnel container connects from.
+      # TRUST_PROXY: "172.16.0.0/12,127.0.0.1"
