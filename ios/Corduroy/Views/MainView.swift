@@ -145,8 +145,9 @@ struct MainView: View {
         var s = Texts.ago(uploader.lastUploadAt, now: now)
         s = s.prefix(1).uppercased() + s.dropFirst()
         if waiting > 0 {
-            let where_ = model.cellUpload ? "" : " for Wi-Fi"
-            s += ". \(waiting.formatted()) points waiting\(where_)."
+            let canSend = AppServices.shared.network.allowsBulk(cell: model.cellUpload)
+            let noun = waiting == 1 ? "point" : "points"
+            s += ". \(waiting.formatted()) \(noun) waiting\(canSend ? "" : " for Wi-Fi")."
         } else if uploader.lastUploadAt == nil {
             s = "Nothing to upload yet."
         } else {
