@@ -5,6 +5,8 @@
 
 export const P = {
   // ---------------------------------------------------------------- input
+  /** Fixes further than this (s) from the day's median time are invalid (a phone clock reset to 1970). */
+  DAY_SPAN_MAX_S: 36 * 3600,
   /** Fixes reporting worse horizontal accuracy are dropped (cell/wifi fixes, indoor). */
   ACC_MAX: 75,
   /** Assumed accuracy for a phone or OwnTracks fix that reports none. */

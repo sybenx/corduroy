@@ -123,6 +123,19 @@ describe('odd input', () => {
     }
   });
 
+  it('ignores fixes from a clock reset to 1970 or days away (review nit)', () => {
+    // One stray fix used to stretch the day to 56 years of 5 s cells.
+    const sc = byName('chairlift');
+    const clean = processRiderDay(sc.points, sc.events, sc.features);
+    const stray = [{ ...sc.points[0], t: 1000 }, { ...sc.points[5], t: sc.points[5].t + 40 * 3_600_000 }];
+    const t0 = performance.now();
+    const ex = explainRiderDay([...sc.points, ...stray], sc.events, sc.features);
+    expect(performance.now() - t0).toBeLessThan(5000);
+    expect(ex.clean.invalid).toBe(2);
+    expect(ex.result.segments.map((s) => `${s.type} ${s.name}`)).toEqual(clean.segments.map((s) => `${s.type} ${s.name}`));
+    expect(ex.result.stats).toEqual(clean.stats);
+  });
+
   it('handles a whole day spent indoors as one idle stretch', () => {
     const rng = new Rng(3);
     const pts: ProcPoint[] = [];

@@ -48,6 +48,14 @@ export function sanitize(points: readonly ProcPoint[], stats: CleanStats): { fix
     if (p.lat === 0 && p.lon === 0) continue;
     ok.push(p);
   }
+  // A day's fixes sit within hours of each other. One from a phone clock
+  // reset to 1970 would stretch the day to decades of empty time.
+  if (ok.length > 1) {
+    const tMid = median(ok.map((p) => p.t));
+    const near = ok.filter((p) => Math.abs(p.t - tMid) <= P.DAY_SPAN_MAX_S * 1000);
+    ok.length = 0;
+    ok.push(...near);
+  }
   stats.invalid += points.length - ok.length;
   if (!ok.length) return { fixes: [], proj: null };
 
