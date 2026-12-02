@@ -56,7 +56,7 @@ export async function defaultTransport(vapid: VapidKeys, subject: string, servic
           await messaging.send({
             token,
             notification: { title: note.title, body: note.body },
-            data: { type: 'chat', message_id: note.message_id, url: note.url },
+            data: { title: note.title, body: note.body, tag: note.tag, url: note.url, message_id: note.message_id },
             android: { priority: 'high', collapseKey: note.tag, notification: { tag: note.tag } },
           });
         } catch (err) {
