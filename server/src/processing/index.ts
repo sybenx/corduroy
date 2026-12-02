@@ -1,29 +1,46 @@
 // Track processing: one rider's day of fixes in, merged track, segments
 // (lift, run, idle) with names, and day stats out. Pure, synchronous and
-// deterministic; never throws on odd input.
+// deterministic (input order does not matter); never throws on odd input.
 //
-// Pipeline (each step in its own file; thresholds and their reasons in params.ts):
-//  1. clean.ts     Validate fixes, drop duplicates, poor accuracy and position
-//                  spikes per source; merge with Garmin over phone over
-//                  OwnTracks (a lower source only fills where higher ones are silent).
+// Pipeline (each step in its own file; every threshold and its reason in params.ts):
+//  1. clean.ts     Validate fixes; drop duplicates, poor accuracy and position
+//                  spikes per source (robust local fit, then a chain test);
+//                  merge with Garmin over phone over OwnTracks: a lower source
+//                  only fills where higher ones are silent.
 //  2. altitude.ts  Best altitude: barometer calibrated to GPS over 40 min
 //                  windows (weather drift), Garmin as is, GPS otherwise; each
 //                  source shifted onto the preferred one where they overlap.
 //  3. grid.ts      Resample onto a 5 s grid: average dense fixes, interpolate
-//                  sparse ones, mark silences over 4 min as holes. Hampel and
-//                  smoothing on altitude; speed and vertical speed per cell.
+//                  sparse ones, mark silences over 4 min as holes. Outlier
+//                  check and local line fits on altitude; speeds per cell.
 //  4. lifts.ts     Lift rides: candidates from altitude climbs and from
 //                  following OSM lift lines; ends found by walking out while
 //                  the rider keeps moving along the line at ride speed
-//                  (crossing stalls); judged on climb, speed, steadiness,
-//                  straightness; pieces joined across stalls.
+//                  (crossing stalls, mid-stations, gaps); judged on climb,
+//                  speed, steadiness, straightness; rides down must be flat
+//                  in reported speed and match the lift's line speed; pieces
+//                  joined across stalls.
 //  5. runs.ts      Between rides: still versus moving, lift-line shuffling,
-//                  vehicles; moving stretches joined across short stops are a
-//                  run when they descend enough; the rest is idle.
-//  6. features.ts  Names: lifts from the matched line; runs by the piste
-//                  covering the most distance (named pistes preferred).
-//  7. stats.ts     Vertical (hysteresis sums), distance (3D, jitter-free),
-//                  top speed (checked against positions and acceleration).
+//                  vehicles (power no skier makes); moving stretches joined
+//                  across stops under 4 min are a run when they descend
+//                  enough; the rest is idle.
+//  6. features.ts  Names: lifts from the matched line; runs by the piste with
+//                  the most distance plus drop (named pistes preferred).
+//  7. stats.ts     Distance (3D, jitter-free) and top speed (checked against
+//                  positions and acceleration); vertical from the grid.
+//
+// What the output means:
+//  - merged: the fixes the track uses, with the input's t and src (Garmin
+//    hides the phone where both exist; spikes are left out); alt is the best
+//    altitude, absent where there is none.
+//  - segments tile the day from the first to the last fix with no gaps;
+//    every boundary is a fix time. The last one may still be in progress.
+//  - vertical_m: descent for runs, climb for lifts (about 0 for a ride
+//    down), 0 for idle. distance_m: 3D path. top_speed_mps: best speed held
+//    across two fixes.
+//  - stats count runs only: vertical, distance and top speed skied, run
+//    count, distinct run names in the order first skied, and the longest
+//    jump that happened during a run (at most 3 s; a dropped phone is not air).
 import { alignSources, fuseSourceAltitude } from './altitude.js';
 import { bySource, despike, mergeSources, sanitize, type CleanStats, type Fix } from './clean.js';
 import { loadFeatures, matchRun, type Features } from './features.js';

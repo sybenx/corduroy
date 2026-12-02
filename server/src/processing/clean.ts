@@ -1,7 +1,6 @@
 // Input cleaning: validate fixes, drop duplicates and spikes per source, and
 // merge sources with Garmin over phone over OwnTracks.
 import { makeProjection, median, projX, projY, type Projection } from './geo.js';
-// (median is used by the local fit below)
 import type { ProcPoint, Src } from './index.js';
 import { P, type AltQ } from './params.js';
 

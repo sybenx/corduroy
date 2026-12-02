@@ -459,7 +459,7 @@ export function marathonDay(seed = 50): Scenario {
   return finish('marathon', 'Eagle Express laps from 9:00 to 17:30 with short lines.', r, { phone: { seed: seed + 1, pauseAfterS: 10_000 } });
 }
 
-/** A whole day: bus in, 7 lifts of 5 kinds, lunch, off-piste, cat track, bus out. */
+/** A whole day: bus in, 9 rides on 5 lifts, a stall, lunch, a bowl, off-piste, a cat track, bus out. */
 export function fullDay(seed = 40, phoneOpts: Partial<PhoneOpts> = {}): Scenario {
   const r = new Rider(DAY0 - 10 * 60_000, ROADS.valley[0], seed);
   r.drive(ROADS.valley, { speed: 11, stops: [0.3, 0.65] });
