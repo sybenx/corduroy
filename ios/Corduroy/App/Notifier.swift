@@ -11,6 +11,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         static let closed = "app-closed"
         static let resumed = "tracking-again"
         static let permission = "permission"
+        static let install = "install-ends"
     }
 
     enum PermissionProblem {
@@ -115,6 +116,23 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         case .approximate:
             post(ID.permission, title: "Precise Location is off",
                  body: "Your runs won't show up. Turn on Precise Location for Corduroy in Settings.")
+        }
+    }
+
+    /// A reminder a day before this install stops opening. Set at every launch and return to the
+    /// screen; a new one replaces the old.
+    func scheduleInstallReminder(expires: Date?) {
+        guard let expires, let fire = InstallInfo.reminderDate(expires: expires, now: Date()) else {
+            center.removePendingNotificationRequests(withIdentifiers: [ID.install])
+            return
+        }
+        let c = UNMutableNotificationContent()
+        c.title = "Corduroy needs a reinstall"
+        c.body = InstallInfo.warningText(expires, now: fire)
+        c.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: fire.timeIntervalSinceNow, repeats: false)
+        center.add(UNNotificationRequest(identifier: ID.install, content: c, trigger: trigger)) { [log] err in
+            if let err { log.add("notify", "could not set the reinstall reminder: \(err.localizedDescription)") }
         }
     }
 

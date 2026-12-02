@@ -41,6 +41,9 @@ final class AppServices {
     let notifier: Notifier
     let uploader: Uploader
     let tracker: TrackerController
+    /// When this install stops opening (free signing lasts 7 days), nil when there is no profile.
+    let installExpires: Date?
+    private var foregroundObserver: NSObjectProtocol?
 
     private init() {
         paths = AppPaths()
@@ -58,10 +61,30 @@ final class AppServices {
         uploader = Uploader(store: store, model: model, network: network, paths: paths, log: log)
         tracker = TrackerController(paths: paths, log: log, store: store, model: model,
                                     uploader: uploader, notifier: notifier, network: network)
+        #if DEBUG
+        // Simulator builds have no profile; `-CorduroyTestInstallHours 30` pretends one ends then.
+        let testHours = UserDefaults.standard.double(forKey: "CorduroyTestInstallHours")
+        installExpires = testHours > 0 ? Date().addingTimeInterval(testHours * 3600) : InstallInfo.expirationDate()
+        #else
+        installExpires = InstallInfo.expirationDate()
+        #endif
+        if let d = installExpires {
+            let reminder = InstallInfo.reminderDate(expires: d, now: Date())
+            log.add("app", "install works until \(ISO8601DateFormatter().string(from: d))"
+                    + (reminder.map { ", reminder at \(ISO8601DateFormatter().string(from: $0))" } ?? ", too late for a reminder"))
+        } else {
+            log.add("app", "install has no end date (no provisioning profile)")
+        }
         wire()
     }
 
     private func wire() {
+        notifier.scheduleInstallReminder(expires: installExpires)
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            // Notifications may have been allowed since: set the reminder again (it replaces itself).
+            onMain { AppServices.shared.notifier.scheduleInstallReminder(expires: AppServices.shared.installExpires) }
+        }
         model.onConfig = { [weak tracker] c in tracker?.configUpdated(c) }
         model.onCellChanged = { [weak uploader] in uploader?.cellSettingChanged() }
         network.onChange = { [weak self] in

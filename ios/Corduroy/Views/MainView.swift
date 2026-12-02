@@ -128,6 +128,11 @@ struct MainView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if let d = AppServices.shared.installExpires, !InstallInfo.needsWarning(expires: d, now: context.date) {
+                    Text(InstallInfo.untilText(d))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -230,6 +235,9 @@ struct MainView: View {
         if let off = model.clockOffsetS, abs(off) > 120 {
             w.append(Warning(text: "Your phone's clock is off by \(Int(abs(off) / 60)) min. Set it to automatic in Settings.",
                              fix: "Settings", action: settings))
+        }
+        if let d = AppServices.shared.installExpires, InstallInfo.needsWarning(expires: d, now: Date()) {
+            w.append(Warning(text: InstallInfo.warningText(d, now: Date()), fix: nil, action: nil))
         }
         if let p = model.configProblem {
             w.append(Warning(text: p, fix: nil, action: nil))

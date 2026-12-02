@@ -96,6 +96,7 @@ struct SettingsView: View {
         var header = "Corduroy tracking log\n"
         header += "\(DeviceInfo.summary)\n"
         header += "Exported \(ISO8601DateFormatter().string(from: Date())) (phone zone \(TimeZone.current.identifier))\n"
+        header += "Install works until \(services.installExpires.map { ISO8601DateFormatter().string(from: $0) } ?? "no end date (no provisioning profile)")\n"
         header += "State \(s.state.rawValue)\(s.stopReason.map { " (\($0.rawValue))" } ?? ""), GPS \(tracker.gpsMode.rawValue), "
         header += "low power \(s.lowPower), location \(Texts.authName(tracker.authStatus)), precise \(tracker.preciseLocation), "
         header += "motion \(Texts.motionName(tracker.motionStatus)), refresh \(Texts.refreshName(tracker.backgroundRefresh)), "
