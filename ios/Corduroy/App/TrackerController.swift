@@ -47,6 +47,7 @@ final class TrackerController: NSObject, ObservableObject {
 
     // Hardware state
     private var updating = false
+    private var backgroundUpdates = false
     private var currentAccuracy: CLLocationAccuracy = -1
     private var slcOn = false
     private var regionCenter: CLLocationCoordinate2D?
@@ -460,9 +461,15 @@ final class TrackerController: NSObject, ObservableObject {
                 updating = false
                 currentAccuracy = -1
             }
-            if manager.allowsBackgroundLocationUpdates { manager.allowsBackgroundLocationUpdates = false }
+            if backgroundUpdates {
+                manager.allowsBackgroundLocationUpdates = false
+                backgroundUpdates = false
+            }
         case .keepAlive, .high:
-            if !manager.allowsBackgroundLocationUpdates { manager.allowsBackgroundLocationUpdates = true }
+            if !backgroundUpdates {
+                manager.allowsBackgroundLocationUpdates = true
+                backgroundUpdates = true
+            }
             let acc = mode == .high ? kCLLocationAccuracyBest : kCLLocationAccuracyThreeKilometers
             if !updating || currentAccuracy != acc {
                 manager.desiredAccuracy = acc
