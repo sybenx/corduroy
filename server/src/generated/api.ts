@@ -785,7 +785,7 @@ export interface components {
          *     - **Movement:** a good fix farther than max(`move_radius_m`, reference
          *       accuracy + fix accuracy) from the reference fix, or a reported speed
          *       of at least `move_speed_mps` with speed accuracy no worse than half
-         *       the speed. A moved fix becomes the new reference. Platform motion
+         *       the speed, on a fix no worse than `good_fix_accuracy_m`. A moved fix becomes the new reference. Platform motion
          *       signals (motion coprocessor activity, significant-motion sensor) may
          *       also count while Riding and trigger a check while Paused.
          *     - **Pause:** Riding becomes Paused when nothing counted as movement for
@@ -804,10 +804,12 @@ export interface components {
          *       the day-over moment; the ping's `t` is when it is sent.
          *     - **START:** refused outside boundary plus buffer (a rough fix refuses
          *       only if it is outside by more than its own accuracy), with no
-         *       current trip, after day over, or under `battery_stop_pct`. START
+         *       current trip, after day over, at or below `battery_stop_pct`, or
+         *       when the config's timezone or `lifts_close` cannot be read. START
          *       waits up to `start_fix_timeout_s` for a fix.
-         *     - **Battery:** while the phone is charging, neither battery rule
-         *       applies. When `low_power` turns on or off the tracker sends a `state`
+         *     - **Battery:** a rule applies at or below its percent (phones may
+         *       report battery in 5% steps). While the phone is charging, neither
+         *       battery rule applies. When `low_power` turns on or off the tracker sends a `state`
          *       event with the same state and a live ping.
          *     - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
          *       tells the rider tracking stopped.
@@ -988,6 +990,7 @@ export interface components {
             state?: components["schemas"]["TrackerState"];
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
+            fault?: components["schemas"]["TrackerFault"];
         };
         /** @enum {string} */
         MediaKind: "photo" | "video";
