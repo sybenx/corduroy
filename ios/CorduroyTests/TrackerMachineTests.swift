@@ -758,6 +758,28 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.nextWake(now: h.now), h.now + 30_000, "first GPS check")
     }
 
+    func testOwedPingNeverMakesTheTimerSpin() {
+        let h = Harness()
+        XCTAssertNil(h.start(east: 1700, acc: 300))  // started, but no inside fix to ping with yet
+        XCTAssertTrue(h.m.s.pingPending)
+        for _ in 0..<100 {
+            h.advance(1)
+            h.tick()
+            XCTAssertGreaterThan(h.m.nextWake(now: h.now) ?? .max, h.now, "a wake-up always lies ahead")
+        }
+    }
+
+    func testSamplingWindowEndsOnAGoodFixEvenOutside() {
+        let h = Harness()
+        h.start()
+        h.battery(19)
+        XCTAssertEqual(h.m.gpsMode, .high)
+        h.advance(2); h.feedHere(east: 2000)  // good, but outside: nothing recorded, GPS can rest
+        XCTAssertNil(h.m.s.window)
+        XCTAssertEqual(h.m.gpsMode, .keepAlive)
+        XCTAssertNotNil(h.m.s.outsideSince)
+    }
+
     func testMachineStateSurvivesDisk() throws {
         let h = Harness()
         h.startAndPause()

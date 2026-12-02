@@ -603,7 +603,9 @@ struct TrackerMachine {
     private mutating func sendPing(_ now: Int64) {
         let p = makePing(now: now)
         if p.state == .riding && p.fix == nil {
+            // Owed until the first inside fix. Counts as an attempt so the timer never spins on it.
             s.pingPending = true
+            s.lastPingAt = now
             return
         }
         s.pingPending = false

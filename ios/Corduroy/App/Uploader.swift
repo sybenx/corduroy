@@ -25,6 +25,7 @@ final class Uploader: ObservableObject {
     private let paths: AppPaths
     private let log: DebugLog
     private var pumping = false
+    private var flushAgain = false
     private var nextTry = Date.distantPast
     private var failures = 0
     private var lastFlush = Date.distantPast
@@ -114,19 +115,26 @@ final class Uploader: ObservableObject {
     }
 
     func flush(reason: String, force: Bool = false) {
-        guard !pumping, store != nil, model.identity != nil, !model.needsRejoin, network.isOnline else { return }
+        guard store != nil, model.identity != nil, !model.needsRejoin, network.isOnline else { return }
+        if pumping {
+            // Asked again mid-upload (a state change, say): go once more right after.
+            flushAgain = flushAgain || force
+            return
+        }
         if !force && Date() < nextTry { return }
         pumping = true
         lastFlush = Date()
         let task = BackgroundTask.begin("upload")
         Task {
-            defer {
-                pumping = false
-                refreshCounts()
-                task.end()
-            }
             await sendEvents()
             if network.allowsBulk(cell: model.cellUpload) { await sendBatches() }
+            pumping = false
+            refreshCounts()
+            task.end()
+            if flushAgain {
+                flushAgain = false
+                flush(reason: "again", force: true)
+            }
         }
     }
 

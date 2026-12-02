@@ -397,8 +397,8 @@ final class TrackerController: NSObject, ObservableObject {
             return
         }
         let now = nowMs()
-        // At least once a minute: battery check, safety-net notification, uploads.
-        let target = min(machine.nextWake(now: now) ?? now + 60_000, now + 60_000)
+        // At least once a minute (battery check, safety-net notification, uploads), at most once a second.
+        let target = max(now + 1_000, min(machine.nextWake(now: now) ?? now + 60_000, now + 60_000))
         let fire = Date(timeIntervalSince1970: Double(target) / 1000 + 0.05)
         if let t = wakeTimer, t.isValid, abs(t.fireDate.timeIntervalSince(fire)) < 0.5 { return }
         wakeTimer?.invalidate()
