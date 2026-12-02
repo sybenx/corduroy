@@ -26,6 +26,7 @@ final class Uploader: ObservableObject {
     private let log: DebugLog
     private var pumping = false
     private var flushAgain = false
+    private var flushAgainBatches = false
     private var nextTry = Date.distantPast
     private var failures = 0
     private var lastFlush = Date.distantPast
@@ -93,7 +94,7 @@ final class Uploader: ObservableObject {
         } catch {
             log.add("upload", "could not save a state event: \(error)")
         }
-        flush(reason: "event", force: true)
+        flush(reason: "event", force: true, batches: false)
     }
 
     // MARK: - Batches
@@ -114,26 +115,33 @@ final class Uploader: ObservableObject {
         if full || Date().timeIntervalSince(lastFlush) > 300 { flush(reason: full ? "full batch" : "periodic") }
     }
 
-    func flush(reason: String, force: Bool = false) {
+    /// Events always; track batches too unless `batches` is false (a state event alone should not
+    /// cut a one-point batch).
+    func flush(reason: String, force: Bool = false, batches: Bool = true) {
         guard store != nil, model.identity != nil, !model.needsRejoin, network.isOnline else { return }
         if pumping {
             // Asked again mid-upload (a state change, say): go once more right after.
-            flushAgain = flushAgain || force
+            if force {
+                flushAgain = true
+                flushAgainBatches = flushAgainBatches || batches
+            }
             return
         }
         if !force && Date() < nextTry { return }
         pumping = true
-        lastFlush = Date()
+        if batches { lastFlush = Date() }
         let task = BackgroundTask.begin("upload")
         Task {
             await sendEvents()
-            if network.allowsBulk(cell: model.cellUpload) { await sendBatches() }
+            if batches && network.allowsBulk(cell: model.cellUpload) { await sendBatches() }
             pumping = false
             refreshCounts()
             task.end()
             if flushAgain {
+                let again = flushAgainBatches
                 flushAgain = false
-                flush(reason: "again", force: true)
+                flushAgainBatches = false
+                flush(reason: "again", force: true, batches: again)
             }
         }
     }
@@ -357,7 +365,10 @@ final class BackgroundUploadDelegate: NSObject, URLSessionDataDelegate {
         let status = (task.response as? HTTPURLResponse)?.statusCode
         let description = task.taskDescription ?? ""
         let body = bodies.removeValue(forKey: task.taskIdentifier)
-        let message = error?.localizedDescription
+        let message = error.map { e -> String in
+            let ns = e as NSError
+            return "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
+        }
         DispatchQueue.main.async { [weak self] in
             self?.owner?.backgroundTaskFinished(description: description, status: status, error: message, body: body)
         }

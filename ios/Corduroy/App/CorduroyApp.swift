@@ -19,9 +19,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let services = AppServices.shared
         let byLocation = launchOptions?[.location] != nil
-        let state = application.applicationState
-        let how = state == .background ? "in the background" : "on screen"
-        services.log.add("app", "launch \(how)\(byLocation ? " by a location event" : "") (\(DeviceInfo.summary))")
+        services.log.add("app", "launch\(byLocation ? " by iOS for a location event" : "") (\(DeviceInfo.summary))")
         // Location work first: a background launch must re-take its location sessions right away.
         services.tracker.launched(byLocationEvent: byLocation)
         services.uploader.reconcileBackgroundTasks()
