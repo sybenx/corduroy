@@ -29,10 +29,12 @@ export interface Ctx {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Largest gzipped batch body; well under the proxy's 100 MB cap. */
-const BATCH_BODY_LIMIT = 32 * 1024 * 1024;
+/** Largest gzipped batch body. A 3600-point batch is about 300 KB. */
+const BATCH_BODY_LIMIT = 4 * 1024 * 1024;
 /** Largest batch once unzipped. */
-const BATCH_TEXT_LIMIT = 128 * 1024 * 1024;
+const BATCH_TEXT_LIMIT = 16 * 1024 * 1024;
+/** Largest OwnTracks body (one location is a few hundred bytes). */
+const OWNTRACKS_BODY_LIMIT = 1024 * 1024;
 
 export class ApiError extends Error {
   constructor(public status: number, public code: ErrorCode, message: string, public details?: Record<string, string>, public headers?: Record<string, string>) {
@@ -367,9 +369,13 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
   // Outside the compress context so request bodies arrive exactly as sent.
   await app.register(async (raw) => {
     raw.removeAllContentTypeParsers();
-    raw.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: BATCH_BODY_LIMIT }, (_req, body, done) => done(null, body));
+    raw.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    // Check the token before any body is read.
+    raw.addHook('onRequest', async (req) => {
+      auth(req);
+    });
 
-    raw.post('/api/points/batch', async (req) => {
+    raw.post('/api/points/batch', { bodyLimit: BATCH_BODY_LIMIT }, async (req) => {
       const a = auth(req);
       const batchId = String(req.headers['x-batch-id'] ?? '');
       if (!UUID.test(batchId)) throw new ApiError(422, 'invalid', 'X-Batch-Id must be a UUID.', { 'X-Batch-Id': 'must be a UUID' });
@@ -392,7 +398,7 @@ export async function buildApp(cfg: Config): Promise<{ app: FastifyInstance; ctx
       return ingest.storeBatch(a.rider, batchId.toLowerCase(), buf.toString('utf8'));
     });
 
-    raw.post('/api/owntracks', async (req, reply) => {
+    raw.post('/api/owntracks', { bodyLimit: OWNTRACKS_BODY_LIMIT }, async (req, reply) => {
       const a = auth(req);
       const body = req.body as Buffer | undefined;
       try {

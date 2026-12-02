@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE } from '../src/store.js';
@@ -291,10 +291,23 @@ describe('points batch', () => {
 
   it('refuses a batch that unzips past the limit', async () => {
     const a = await join(t, 'Ann', red);
-    const huge = gzipSync(Buffer.alloc(130 * 1024 * 1024, 0x20));
+    const huge = gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20));
     const res = await batch(a.auth, huge);
     expect(res.statusCode).toBe(413);
     expect(res.json().error).toBe('too_large');
+  });
+
+  it('refuses big bodies, and checks the token before reading any body', async () => {
+    const a = await join(t, 'Ann', red);
+    const big = randomBytes(5 * 1024 * 1024);
+    let res = await batch(a.auth, big);
+    expect(res.statusCode).toBe(413);
+    res = await batch({}, big);
+    expect(res.statusCode).toBe(401);
+    res = await t.app.inject({ method: 'POST', url: '/api/owntracks', headers: { ...a.auth, 'content-type': 'application/json' }, payload: Buffer.alloc(2 * 1024 * 1024, 0x20) });
+    expect(res.statusCode).toBe(413);
+    res = await t.app.inject({ method: 'POST', url: '/api/owntracks', headers: { 'content-type': 'application/json' }, payload: Buffer.alloc(2 * 1024 * 1024, 0x20) });
+    expect(res.statusCode).toBe(401);
   });
 });
 
