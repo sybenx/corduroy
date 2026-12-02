@@ -245,11 +245,14 @@ cd ios
 swift test                                   # the tracker rules on the Mac, no simulator
 
 xcodebuild -project Corduroy.xcodeproj -scheme Corduroy -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  -destination 'generic/platform=iOS Simulator' CODE_SIGN_IDENTITY=- build
 
 xcodebuild -project Corduroy.xcodeproj -scheme Corduroy \
   -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:CorduroyTests test
 ```
+
+Keep simulator builds signed ("Sign to Run Locally", as above): with `CODE_SIGNING_ALLOWED=NO` the
+simulator fails background uploads at once, which the tests below rely on.
 
 `CorduroyUITests` holds one UI test, `PhotosAccessUITests`, which opens the app and answers the
 Photos question with "Allow Full Access" (recent simulators ignore `simctl privacy grant photos`).
