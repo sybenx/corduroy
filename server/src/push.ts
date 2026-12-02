@@ -8,6 +8,8 @@ import type { DB } from './db.js';
 import type { Hub } from './hub.js';
 import type { Message } from './messages.js';
 import type { Store } from './store.js';
+import { isStale } from './ingest.js';
+import { TUNABLE_DEFAULTS } from './contract.js';
 
 export interface Note { title: string; body: string; tag: string; url: string; message_id: string }
 
@@ -110,8 +112,7 @@ export class Push {
     const row = this.db.prepare('SELECT l.t, l.state, r.group_id FROM last_seen l JOIN riders r ON r.id = l.rider_id WHERE l.rider_id = ?').get(riderId) as { t: number; state: string; group_id: string } | undefined;
     if (!row || row.state !== 'riding') return false;
     const g = this.store.getGroup(row.group_id);
-    const staleS = g ? this.store.tunables(g).stale_after_s : 180;
-    return now - row.t <= staleS * 1000;
+    return !isStale(row, g ? this.store.tunables(g) : TUNABLE_DEFAULTS, now);
   }
 
   private targets(riderId: string): DeviceTarget[] {

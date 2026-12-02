@@ -219,6 +219,9 @@ describe('tracker config', () => {
       day_over_after_min: 90, live_interval_s: 45, stale_after_s: 180, battery_low_pct: 20,
       battery_low_fix_interval_ms: 30000, battery_stop_pct: 10, jump_min_airtime_ms: 250,
       batch_max_points: 3600, max_chunk_bytes: 8388608,
+      paused_stale_after_s: 900, move_radius_m: 30, move_speed_mps: 1.5, good_fix_accuracy_m: 20,
+      record_max_accuracy_m: 100, paused_check_min_s: 30, paused_check_max_s: 300, gps_window_s: 30,
+      start_fix_timeout_s: 20, watchdog_s: 600,
     });
   });
 
@@ -302,11 +305,62 @@ describe('live pings', () => {
 
   it('marks riders stale after stale_after_s', async () => {
     const a = await join(t, 'Ann', red);
-    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused' } });
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'riding', fix: { t: Date.now() - 100, lat: IN.lat, lon: IN.lon } } });
+    t.ctx.ingest.checkStale(Date.now() + 170_000);
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(0);
     t.ctx.ingest.checkStale(Date.now() + 181_000);
     expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(1);
-    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused' } });
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'stopped', reason: 'user' } });
     expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(0);
+    t.ctx.ingest.checkStale(Date.now() + 181_000);
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(1);
+  });
+
+  it('gives paused riders paused_stale_after_s before they go stale', async () => {
+    const a = await join(t, 'Ann', red);
+    const paused = () => t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused' } });
+    await paused();
+    t.ctx.ingest.checkStale(Date.now() + 181_000);
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(0);
+    let day = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json();
+    expect(day.last_seen[0].stale).toBe(false);
+    t.ctx.ingest.checkStale(Date.now() + 901_000);
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(1);
+    // Overridable per group.
+    t.ctx.store.setTunables(t.group.id, { paused_stale_after_s: 60 });
+    await paused();
+    t.ctx.ingest.checkStale(Date.now() + 61_000);
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.stale).toBe(1);
+    const cfg = (await t.app.inject({ url: '/api/tracker/config', headers: a.auth })).json();
+    expect(cfg.tunables.paused_stale_after_s).toBe(60);
+  });
+
+  it('carries a tracker fault on last seen until a ping without one', async () => {
+    const a = await join(t, 'Ann', red);
+    const frames: Array<{ type: string; ping?: { fault?: string } }> = [];
+    const res0 = { writableEnded: false, write: (s: string) => { const d = s.split('\n').find((l) => l.startsWith('data: ')); if (d) frames.push(JSON.parse(d.slice(6))); return true; }, end: () => {} };
+    t.ctx.hub.add({ res: res0 as never, groupId: t.group.id, riderId: null });
+    const send = (extra: object) => t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused', ...extra } });
+    expect((await send({ fault: 'location_off' })).statusCode).toBe(204);
+    let ls = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json().last_seen[0];
+    expect(ls.fault).toBe('location_off');
+    expect(frames.at(-1)?.ping?.fault).toBe('location_off');
+    expect((await send({ fault: 'gps_sad' })).statusCode).toBe(422);
+    await send({});
+    ls = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json().last_seen[0];
+    expect(ls.fault).toBeUndefined();
+    expect(frames.at(-1)?.ping?.fault).toBeUndefined();
+
+    // State events carry it too.
+    const id = randomUUID();
+    const r = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [
+      { id, t: Date.now() - 1000, type: 'state', state: 'paused', fault: 'background_restricted' },
+      { id: randomUUID(), t: Date.now() - 1000, type: 'state', state: 'paused', fault: 'nope' },
+    ] } });
+    expect(r.json()).toEqual({ accepted: 1, duplicates: 0, dropped: 0, rejected: 1 });
+    expect(frames.find((f) => f.type === 'event')).toMatchObject({ event: { id, fault: 'background_restricted' } });
+    const ev = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json().events[0];
+    expect(ev).toMatchObject({ id, state: 'paused', fault: 'background_restricted' });
   });
 });
 
@@ -386,6 +440,27 @@ describe('points batch', () => {
     expect(res.statusCode).toBe(413);
     res = await t.app.inject({ method: 'POST', url: '/api/owntracks', headers: { 'content-type': 'application/json' }, payload: Buffer.alloc(2 * 1024 * 1024, 0x20) });
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('record quality gate', () => {
+  it('rejects fixes rougher than record_max_accuracy_m from every source', async () => {
+    const a = await join(t, 'Ann', red);
+    const now = Date.now();
+    const ok = { t: now - 5000, lat: IN.lat, lon: IN.lon, acc: 100 };
+    const rough = { t: now - 4000, lat: IN.lat, lon: IN.lon, acc: 150 };
+    let res = await batch(a.auth, ndjson([ok, rough]));
+    expect(res.json()).toEqual({ accepted: 1, duplicates: 0, dropped: 0, rejected: 1 });
+    // A rough live fix is neither stored nor shown.
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: now, batt: 50, state: 'riding', fix: { t: now - 3000, lat: IN.lat, lon: IN.lon, acc: 500 } } });
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.fix ?? null).toBeNull();
+    // OwnTracks too.
+    await t.app.inject({ method: 'POST', url: '/api/owntracks', headers: { ...a.auth, 'content-type': 'application/json' }, payload: { _type: 'location', lat: IN.lat, lon: IN.lon, tst: Math.floor((now - 2000) / 1000), acc: 300 } });
+    expect((t.ctx.db.prepare('SELECT COUNT(*) AS n FROM points').get() as { n: number }).n).toBe(1);
+    // Overridable per group.
+    t.ctx.store.setTunables(t.group.id, { record_max_accuracy_m: 200 });
+    res = await batch(a.auth, ndjson([rough]));
+    expect(res.json()).toEqual({ accepted: 1, duplicates: 0, dropped: 0, rejected: 0 });
   });
 });
 

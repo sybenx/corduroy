@@ -767,7 +767,51 @@ export interface components {
             boundary?: components["schemas"]["GeoJsonPolygon"];
             tunables: components["schemas"]["Tunables"];
         };
-        /** @description Starting values, retuned after the test day. Trackers must not hardcode these. */
+        /**
+         * @description Starting values, retuned after the test day. Trackers must not
+         *     hardcode these. Fields not listed under `required` are optional: a
+         *     tracker uses the `default` shown when the server leaves one out.
+         *
+         *     Rules both trackers follow (Android and iPhone must match):
+         *
+         *     - **Good fix:** accuracy no worse than `outside_min_accuracy_m`. Only
+         *       good fixes count for the outside rule and for movement. Fixes worse
+         *       than `record_max_accuracy_m` are not stored or sent.
+         *     - **Outside:** a good fix outside boundary plus buffer starts the
+         *       outside timer, a good fix inside clears it, rough fixes do neither.
+         *       Stop with `boundary` when the timer reaches `outside_stop_s`, also
+         *       while Paused. Points and the live ping `fix` are only ever positions
+         *       inside boundary plus buffer.
+         *     - **Movement:** a good fix farther than max(`move_radius_m`, reference
+         *       accuracy + fix accuracy) from the reference fix, or a reported speed
+         *       of at least `move_speed_mps` with speed accuracy no worse than half
+         *       the speed. A moved fix becomes the new reference. Platform motion
+         *       signals (motion coprocessor activity, significant-motion sensor) may
+         *       also count while Riding and trigger a check while Paused.
+         *     - **Pause:** Riding becomes Paused when nothing counted as movement for
+         *       `pause_after_still_s`, including when no fixes arrive at all
+         *       (indoors).
+         *     - **Paused checks:** the first GPS check comes `paused_check_min_s`
+         *       after pausing; the gap doubles while the rider stays put, up to
+         *       `paused_check_max_s`, and resets to the minimum on a motion signal.
+         *       A check keeps GPS on at most `gps_window_s` (ending early at a fix no
+         *       worse than `good_fix_accuracy_m`) and resumes Riding if it sees
+         *       movement against the pause spot. After each check the tracker sends
+         *       a live ping (state `paused`), so the map knows the phone is alive.
+         *     - **Day over:** lifts-close plus `day_over_after_min` on the
+         *       resort-local date, in the resort's timezone. START after that is
+         *       refused. If a phone only notices later, the `state` event's `t` is
+         *       the day-over moment; the ping's `t` is when it is sent.
+         *     - **START:** refused outside boundary plus buffer (a rough fix refuses
+         *       only if it is outside by more than its own accuracy), with no
+         *       current trip, after day over, or under `battery_stop_pct`. START
+         *       waits up to `start_fix_timeout_s` for a fix.
+         *     - **Battery:** while the phone is charging, neither battery rule
+         *       applies. When `low_power` turns on or off the tracker sends a `state`
+         *       event with the same state and a live ping.
+         *     - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
+         *       tells the rider tracking stopped.
+         */
         Tunables: {
             /**
              * @description GPS rate while Riding.
@@ -800,11 +844,52 @@ export interface components {
              */
             live_interval_s: number;
             /**
-             * @description Server side. A rider with no ping for this long is `stale`: not
-             *     counted as riding now, and their held chat pushes are released.
+             * @description Server side. A riding rider with no ping for this long is
+             *     `stale`: not counted as riding now, and their held chat pushes
+             *     are released.
              * @default 180
              */
             stale_after_s: number;
+            /**
+             * @description Server side. A rider whose last ping said `paused` becomes `stale`
+             *     only after this long (they ping after each paused check, at most
+             *     every `paused_check_max_s`).
+             * @default 900
+             */
+            paused_stale_after_s: number;
+            /**
+             * @description See Movement above.
+             * @default 30
+             */
+            move_radius_m: number;
+            /**
+             * @description See Movement above.
+             * @default 1.5
+             */
+            move_speed_mps: number;
+            /**
+             * @description A GPS check or low-battery sample ends early at a fix this good.
+             * @default 20
+             */
+            good_fix_accuracy_m: number;
+            /**
+             * @description Fixes worse than this are not stored or sent.
+             * @default 100
+             */
+            record_max_accuracy_m: number;
+            /** @default 30 */
+            paused_check_min_s: number;
+            /** @default 300 */
+            paused_check_max_s: number;
+            /**
+             * @description Longest one paused check or low-battery sample keeps GPS on.
+             * @default 30
+             */
+            gps_window_s: number;
+            /** @default 20 */
+            start_fix_timeout_s: number;
+            /** @default 600 */
+            watchdog_s: number;
             /** @default 20 */
             battery_low_pct: number;
             /** @default 30000 */
@@ -851,10 +936,11 @@ export interface components {
             reason?: components["schemas"]["StopReason"];
             /** @description True while the battery guardrail has dropped the fix rate. */
             low_power?: boolean;
+            fault?: components["schemas"]["TrackerFault"];
             /**
              * @description Latest fix inside boundary plus buffer. Required while `riding`.
-             *     Otherwise send it only if it is recent and inside; never send a
-             *     fix from outside.
+             *     Otherwise send it only if it is younger than `stale_after_s` and
+             *     inside; never send a fix from outside.
              */
             fix?: components["schemas"]["Point"];
         };
@@ -881,7 +967,16 @@ export interface components {
             state?: components["schemas"]["TrackerState"];
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
+            fault?: components["schemas"]["TrackerFault"];
         };
+        /**
+         * @description Optional, sent once when it starts (on a live ping and a `state`
+         *     event, same state): the phone cannot record right now even though the
+         *     rider did not stop. Cleared by the next ping without `fault`. The map
+         *     may say "can't record" instead of showing an old dot.
+         * @enum {string}
+         */
+        TrackerFault: "location_off" | "no_permission" | "approximate_location" | "background_restricted" | "restart_blocked" | "app_closed";
         /** @description An event as the server returns it. Same rules as `EventIn`. */
         Event: {
             id: components["schemas"]["Id"];
@@ -1050,10 +1145,13 @@ export interface components {
             state_since?: components["schemas"]["TimeMs"];
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
+            /** @description The last ping's fault, if any. The map says the phone can't record. */
+            fault?: components["schemas"]["TrackerFault"];
             /** @description Battery percent; null when the source did not send it (OwnTracks may not). */
             batt?: number | null;
             /**
-             * @description No ping for `stale_after_s`. A stale rider is not riding now,
+             * @description No ping for `stale_after_s` (`paused_stale_after_s` when the last
+             *     ping said `paused`). A stale rider is not riding now,
              *     whatever `state` says. OwnTracks riders get `state` from the server:
              *     `riding` while moving, `paused` after `pause_after_still_s` still.
              */
