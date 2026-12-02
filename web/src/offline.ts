@@ -17,12 +17,25 @@ export function registerServiceWorker() {
     if (e.data?.type === 'open-chat') update({ panel: 'chat' });
   });
   // Hand over what this first visit already loaded, so the next open works offline.
-  void navigator.serviceWorker.ready.then((reg) => {
-    setTimeout(() => {
-      const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => /\/(assets|glyphs|icons)\//.test(u));
-      const isMap = !document.documentElement.classList.contains('page');
-      reg.active?.postMessage({ type: 'cache-urls', urls, prune: isMap });
-    }, 4000);
+  void navigator.serviceWorker.ready.then(() => setTimeout(() => void saveShell(), 4000));
+}
+
+/**
+ * Ask the worker to keep the scripts, styles and font this page loaded
+ * before it was in charge (the map code is loaded on demand, so the worker's
+ * install can't see it). Resolves once they are saved.
+ */
+async function saveShell(): Promise<boolean> {
+  const reg = await swRegistration();
+  const sw = reg?.active;
+  if (!sw) return false;
+  const urls = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => /\/(assets|glyphs|icons)\//.test(u));
+  const prune = !document.documentElement.classList.contains('page');
+  return new Promise((resolve) => {
+    const ch = new MessageChannel();
+    const t = setTimeout(() => resolve(false), 20_000);
+    ch.port1.onmessage = () => { clearTimeout(t); resolve(true); };
+    sw.postMessage({ type: 'cache-urls', urls, prune }, [ch.port2]);
   });
 }
 
@@ -83,6 +96,7 @@ export function cachePackage(pkg: ResortPackage) {
     // fetch them again through it so a reload with no signal has them too.
     if (!(await whenControlled())) return;
     try { await primer?.(); } catch { return; }
+    if (!(await saveShell())) return;
     if (fetched > 0) toast('Map saved. It works without signal now.');
   })();
 }

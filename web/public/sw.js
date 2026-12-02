@@ -101,7 +101,7 @@ self.addEventListener('message', (event) => {
         const path = new URL(r.url).pathname;
         if (path.startsWith('/assets/') && !keep.has(path)) await cache.delete(r);
       }
-    }));
+    }).finally(() => event.ports?.[0]?.postMessage('saved')));
   }
 });
 
