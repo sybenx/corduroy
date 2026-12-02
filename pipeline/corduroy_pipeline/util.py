@@ -70,6 +70,28 @@ def download(url: str, dest: Path, max_age_s: float | None = None) -> Path:
     return dest
 
 
+def cache_file(folder: Path, name: str) -> Path:
+    """folder/name, taking over a file of that name from the older flat
+    layout (folder's parent) so an existing cache keeps working."""
+    path = folder / name
+    old = folder.parent / name
+    if not path.exists() and old.is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        old.replace(path)
+    return path
+
+
+def prune(folder: Path, keep: list[Path]) -> None:
+    """Delete files in folder that this build did not use (older generations)."""
+    names = {k.name for k in keep}
+    if not folder.is_dir():
+        return
+    for f in folder.iterdir():
+        if f.is_file() and f.name not in names:
+            log(f"cache: removing old {f.name}")
+            f.unlink()
+
+
 def cached_answer(cache: Path, kind: str, key, fetch):
     """Ask a catalog (fetch() returns JSON-able data, raising on a bad answer)
     and keep the answer. When the catalog is down, use the last good answer

@@ -196,7 +196,7 @@ def build(args) -> None:
     if cfg["terrain"].get("enabled"):
         t = time.time()
         from . import terrain
-        info["steps"]["terrain"] = terrain.build(boundary, extent, cache, work, stage / "terrain.pmtiles", cfg["terrain"])
+        info["steps"]["terrain"] = terrain.build(boundary, extent, cache, work, stage / "terrain.pmtiles", cfg["terrain"], slug)
         attribution.append(ATTR_USGS)
         timings["terrain_s"] = round(time.time() - t, 1)
 
@@ -204,7 +204,7 @@ def build(args) -> None:
     if cfg["imagery"].get("enabled"):
         t = time.time()
         from . import imagery
-        im = imagery.build(boundary, extent, cache, work, stage / "imagery.pmtiles", cfg["imagery"])
+        im = imagery.build(boundary, extent, cache, work, stage / "imagery.pmtiles", cfg["imagery"], slug)
         info["steps"]["imagery"] = im
         attribution.append(ATTR_NAIP.format(years=", ".join(str(y) for y in im["years"])))
         timings["imagery_s"] = round(time.time() - t, 1)

@@ -20,8 +20,8 @@ from osgeo import gdal, ogr, osr
 
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
-from .util import (aligned_bounds, bbox_to_merc, cached_answer, env_threads, ground_res, http_json,
-                   log, pixel_size, short_hash)
+from .util import (aligned_bounds, bbox_to_merc, cache_file, cached_answer, env_threads, ground_res, http_json,
+                   log, pixel_size, prune, short_hash)
 
 gdal.UseExceptions()
 
@@ -85,16 +85,16 @@ def pick_year(items: list[dict], area: ogr.Geometry) -> tuple[list[dict], dict]:
     return chosen, info
 
 
-def mosaic(cache: Path, extent: list[float], zmax: int, items: list[dict]) -> Path:
+def mosaic(folder: Path, extent: list[float], zmax: int, items: list[dict]) -> Path:
     merc = aligned_bounds(zmax, bbox_to_merc(extent))
     res = pixel_size(zmax, TILE_PX)
     key = short_hash({"b": [round(v, 2) for v in merc], "r": res, "i": [i["id"] for i in items]})
-    out = cache / "imagery" / f"naip_{key}.tif"
+    out = cache_file(folder, f"naip_{key}.tif")
     if out.exists():
         log(f"cached: {out.name}")
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    srcs = fetch_windows(cache / "imagery" / "naip-src", extent, res, items)
+    srcs = fetch_windows(folder / "naip-src", extent, res, items)
     log(f"imagery: mosaicking {len(srcs)} pieces at {res:.2f} m (EPSG:3857)")
     tmp = out.with_suffix(".part.tif")
     gdal.Warp(str(tmp), srcs, format="GTiff", dstSRS="EPSG:3857", outputBounds=merc,
@@ -112,7 +112,7 @@ def mosaic(cache: Path, extent: list[float], zmax: int, items: list[dict]) -> Pa
     ds.BuildOverviews("AVERAGE", levels)
     ds = None
     tmp.replace(out)
-    shutil.rmtree(cache / "imagery" / "naip-src", ignore_errors=True)  # the mosaic is the cache
+    shutil.rmtree(folder / "naip-src", ignore_errors=True)  # the mosaic is the cache
     return out
 
 
@@ -189,7 +189,8 @@ def fetch_windows(folder: Path, extent: list[float], res: float, items: list[dic
 
 
 def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
-          out: Path, cfg: dict) -> dict:
+          out: Path, cfg: dict, slug: str) -> dict:
+    folder = cache / "imagery" / slug
     lat = (extent[1] + extent[3]) / 2
     zmax = int(cfg.get("max_zoom", 16))
     zmin = int(cfg.get("min_zoom", 10))
@@ -206,7 +207,9 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     info["photo_dates"] = sorted({i["properties"]["datetime"][:10] for i in chosen})
     log(f"imagery: NAIP {info['years']} ({len(chosen)} photos, gsd {info['source_gsd_m']} m)")
 
-    src = gdal.Open(str(mosaic(cache, extent, zmax, chosen)))
+    mosaic_path = mosaic(folder, extent, zmax, chosen)
+    prune(folder, [mosaic_path])
+    src = gdal.Open(str(mosaic_path))
 
     def render(z, x, y):
         arr = warp_tile([src], z, x, y, TILE_PX, 4, "bilinear" if z >= zmax else "average")

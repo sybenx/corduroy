@@ -24,7 +24,7 @@ from osgeo import gdal, ogr, osr
 from . import geo
 from .tiles import build_pmtiles, encode, warp_tile
 from .util import (aligned_bounds, bbox_to_merc, cached_answer, env_threads, ground_res, http_json, log,
-                   merc_to_bbox, pixel_size, short_hash)
+                   cache_file, merc_to_bbox, pixel_size, prune, short_hash)
 
 gdal.UseExceptions()
 
@@ -113,7 +113,7 @@ def _boundary_mask(boundary: ogr.Geometry, ds: gdal.Dataset) -> np.ndarray:
     return mem.ReadAsArray().astype(bool)
 
 
-def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: int,
+def fine_mosaic(folder: Path, boundary: ogr.Geometry, extent: list[float], zmax: int,
                 cells: list[dict], lidar: list[dict]) -> tuple[Path, dict]:
     """10 m DEM upsampled, with 1 m lidar averaged over it where it exists,
     on the max-zoom pixel grid."""
@@ -122,8 +122,8 @@ def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: 
     key = short_hash({"b": [round(v, 2) for v in merc], "r": res,
                       "c": [c["downloadURL"] for c in cells],
                       "l": [t["downloadURL"] for t in lidar]})
-    out = cache / "terrain" / f"fine_{key}.tif"
-    info_path = out.with_suffix(".json")
+    out = cache_file(folder, f"fine_{key}.tif")
+    info_path = cache_file(folder, f"fine_{key}.json")
     if out.exists() and info_path.exists():
         log(f"cached: {out.name}")
         return out, json.loads(info_path.read_text())
@@ -169,11 +169,11 @@ def fine_mosaic(cache: Path, boundary: ogr.Geometry, extent: list[float], zmax: 
     return out, info
 
 
-def coarse_mosaic(cache: Path, bounds, cells: list[dict], res: float) -> Path:
+def coarse_mosaic(folder: Path, bounds, cells: list[dict], res: float) -> Path:
     """Low-resolution DEM over every tile of the lowest zoom (3857 bounds),
     so the low zooms show real ground to their edges."""
     key = short_hash({"b": [round(v) for v in bounds], "r": res, "c": [c["downloadURL"] for c in cells]})
-    out = cache / "terrain" / f"coarse_{key}.tif"
+    out = cache_file(folder, f"coarse_{key}.tif")
     if out.exists():
         log(f"cached: {out.name}")
         return out
@@ -196,7 +196,8 @@ def encode_terrain_rgb(h: np.ndarray) -> bytes:
 
 
 def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
-          out: Path, cfg: dict) -> dict:
+          out: Path, cfg: dict, slug: str) -> dict:
+    folder = cache / "terrain" / slug
     lat = (extent[1] + extent[3]) / 2
     zmin = int(cfg.get("min_zoom", 8))
     # The low zooms' tiles reach far past the resort: cover all of them.
@@ -213,8 +214,8 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     zmax = int(cfg.get("max_zoom") or (14 if lidar else 13))
     fine_cells = latest_13_cells(extent, cache)
 
-    fine, info = fine_mosaic(cache, boundary, extent, zmax, fine_cells, lidar)
-    coarse = coarse_mosaic(cache, wide_merc, cells, wide_res)
+    fine, info = fine_mosaic(folder, boundary, extent, zmax, fine_cells, lidar)
+    coarse = coarse_mosaic(folder, wide_merc, cells, wide_res)
     sources = [gdal.Open(str(coarse)), gdal.Open(str(fine))]
 
     def render(z, x, y):
@@ -247,6 +248,7 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     }
     log(f"terrain: tiling z{zmin}-z{zmax} (512 px, ~{ground_res(zmax, TILE_PX, lat):.1f} m/px at max zoom)")
     per_zoom = build_pmtiles(out, work, meta, range(zmin, zmax + 1), bbox_to_merc(extent), render)
+    prune(folder, [fine, fine.with_suffix(".json"), coarse])
     info["manifest"] = {"tile_size": TILE_PX, "minzoom": zmin, "maxzoom": zmax, "encoding": "mapbox"}
     info.update({
         "min_zoom": zmin, "max_zoom": zmax, "tile_px": TILE_PX,
