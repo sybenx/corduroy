@@ -1038,6 +1038,8 @@ export interface components {
             /** @description When the last ping arrived. */
             t: components["schemas"]["TimeMs"];
             state: components["schemas"]["TrackerState"];
+            /** @description When the rider entered `state` (for "On a break for 12 min"). Absent if unknown. */
+            state_since?: components["schemas"]["TimeMs"];
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
             /** @description Battery percent; null when the source did not send it (OwnTracks may not). */

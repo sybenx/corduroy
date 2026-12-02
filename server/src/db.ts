@@ -223,6 +223,10 @@ const MIGRATIONS: string[] = [
 
   CREATE INDEX media_rider ON media(rider_id);
   `,
+  // 3: contract 0.2.3, when the rider entered their current state.
+  `
+  ALTER TABLE last_seen ADD COLUMN state_since INTEGER;
+  `,
 ];
 
 export function openDb(path: string): DB {

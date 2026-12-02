@@ -22,7 +22,10 @@ describe('health and errors', () => {
   it('reports the contract version', async () => {
     const res = await t.app.inject('/api/health');
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true, version: '0.2.2' });
+    // Also catches a forgotten `npm run gen` after a contract change.
+    const { readFileSync } = await import('node:fs');
+    const contract = /^\s+version:\s*(\S+)/m.exec(readFileSync(new URL('../../schema/openapi.yaml', import.meta.url), 'utf8'))![1];
+    expect(res.json()).toEqual({ ok: true, version: contract });
   });
   it('answers unknown API paths with the error shape', async () => {
     const res = await t.app.inject('/api/nope');
@@ -271,6 +274,30 @@ describe('live pings', () => {
     await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'riding', fix: { t: old, lat: IN.lat, lon: IN.lon } } });
     expect((t.ctx.db.prepare('SELECT COUNT(*) AS n FROM points').get() as { n: number }).n).toBe(0);
     expect(t.ctx.ingest.getLastSeen(a.rider.id)?.batt).toBe(50);
+  });
+
+  it('says since when a rider is in their state, across restarts', async () => {
+    const a = await join(t, 'Ann', red);
+    const live = (state: string, at: number) => t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: at, batt: 80, state, ...(state === 'riding' ? { fix: { t: at - 100, lat: IN.lat, lon: IN.lon } } : {}) } });
+    const lastSeen = async () => (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json().last_seen[0];
+    const t1 = Date.now() - 50_000;
+    await live('riding', t1);
+    await live('riding', t1 + 20_000);
+    expect((await lastSeen()).state_since).toBe(t1);
+    await live('paused', t1 + 30_000);
+    expect((await lastSeen()).state_since).toBe(t1 + 30_000);
+    // A phone clock ahead of the server never puts it in the future.
+    await live('stopped', Date.now() + 3_600_000);
+    const s = (await lastSeen()).state_since;
+    expect(s).toBeLessThanOrEqual(Date.now());
+
+    const { buildApp } = await import('../src/app.js');
+    await t.app.close();
+    const again = await buildApp(t.cfg);
+    t.app = again.app;
+    t.ctx = again.ctx;
+    await t.app.ready();
+    expect((await lastSeen()).state_since).toBe(s);
   });
 
   it('marks riders stale after stale_after_s', async () => {
@@ -557,11 +584,11 @@ describe('owntracks', () => {
     await post(basic(a.token), { _type: 'location', lat: IN.lat, lon: IN.lon, tst, vel: 18, batt: 64, tid: 'an' });
     await post(basic(a.token), { _type: 'location', lat: IN.lat, lon: IN.lon, tst }); // repeat: stored once
     let ls = t.ctx.ingest.getLastSeen(a.rider.id)!;
-    expect(ls).toMatchObject({ state: 'riding', batt: null, src: 2 });
+    expect(ls).toMatchObject({ state: 'riding', batt: null, src: 2, state_since: tst * 1000 });
     // Still for longer than pause_after_still_s: paused.
     await post(basic(a.token), { _type: 'location', lat: IN.lat + 0.00001, lon: IN.lon, tst: tst + 200, batt: 60 });
     ls = t.ctx.ingest.getLastSeen(a.rider.id)!;
-    expect(ls).toMatchObject({ state: 'paused', batt: 60 });
+    expect(ls).toMatchObject({ state: 'paused', batt: 60, state_since: tst * 1000 + 120_000 });
     const rows = t.ctx.db.prepare('SELECT t, spd FROM points WHERE rider_id = ? AND src = 2 ORDER BY t').all(a.rider.id) as Array<{ t: number; spd: number }>;
     expect(rows).toEqual([{ t: tst * 1000, spd: 5 }, { t: (tst + 200) * 1000, spd: 0 }]);
     // Outside the boundary: no point, shown stopped at the last inside position.

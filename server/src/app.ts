@@ -353,7 +353,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
     api.post('/api/live', async (req, reply) => {
       const a = auth(req);
       const ping = check<LivePing>('LivePing', req.body);
-      ingest.live(a.rider, a.group, { batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fix: ping.fix }, SRC.phone);
+      ingest.live(a.rider, a.group, { t: ping.t, batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fix: ping.fix }, SRC.phone);
       return reply.code(204).send();
     });
 
