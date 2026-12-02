@@ -171,6 +171,16 @@ export class Store {
     return this.getRider(id)!;
   }
 
+  setAvatar(id: string, path: string | null): RiderRow {
+    const r = this.getRider(id)!;
+    this.db.prepare('UPDATE riders SET avatar_path = ?, updated_at = ? WHERE id = ?').run(path, Math.max(Date.now(), r.updated_at + 1), id);
+    return this.getRider(id)!;
+  }
+
+  setPushTarget(deviceId: string, kind: 'fcm' | 'webpush' | null, token: string | null, sub: string | null): void {
+    this.db.prepare('UPDATE devices SET push_kind = ?, push_token = ?, push_sub = ? WHERE id = ?').run(kind, token, sub, deviceId);
+  }
+
   // ------------------------------------------------------------ devices
 
   getDevice(id: string): DeviceRow | undefined {

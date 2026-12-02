@@ -45,9 +45,31 @@ export class Hub {
 
   broadcast(groupId: string, ev: StreamEvent): void {
     const set = this.groups.get(groupId);
+    if (set) {
+      const frame = Hub.frame(ev);
+      for (const c of set) if (!c.res.writableEnded) c.res.write(frame);
+    }
+    for (const l of this.listeners) {
+      try { l(groupId, ev); } catch { /* a listener never breaks the stream */ }
+    }
+  }
+
+  /** Sends each connection its own event (or nothing), e.g. media by visibility. */
+  broadcastEach(groupId: string, make: (c: Client) => StreamEvent | null): void {
+    const set = this.groups.get(groupId);
     if (!set) return;
-    const frame = Hub.frame(ev);
-    for (const c of set) if (!c.res.writableEnded) c.res.write(frame);
+    for (const c of set) {
+      if (c.res.writableEnded) continue;
+      const ev = make(c);
+      if (ev) c.res.write(Hub.frame(ev));
+    }
+  }
+
+  private listeners: Array<(groupId: string, ev: StreamEvent) => void> = [];
+
+  /** Called for every broadcast event, after it is sent (push release, media placement). */
+  listen(fn: (groupId: string, ev: StreamEvent) => void): void {
+    this.listeners.push(fn);
   }
 
   private keepalive(): void {
