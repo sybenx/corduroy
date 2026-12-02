@@ -276,6 +276,34 @@ try {
     });
   }
 
+  if (want('sw')) {
+    // Review fix 6: the saved copy wins over a hanging or failing network.
+    const control = (b) => fetch(BASE + '/dev/control', { method: 'POST', body: JSON.stringify(b) });
+    const mapUp = (page, ms) => page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge'
+      && window.corduroyMap?.querySourceFeatures('runs').length > 0, null, { timeout: ms, polling: 250 }).then(() => true, () => false);
+    await session('phone', PHONE, '/', async (page, shot, ctx) => {
+      await page.waitForSelector('.toast:has-text("Map saved")', { timeout: 40_000 });
+      try {
+        await control({ navigate_status: 502 });
+        await page.reload({ waitUntil: 'load' }).catch(() => {});
+        ok(await mapUp(page, 15_000), 'a 502 on page load shows the saved map, not the error');
+        await control({ navigate_status: 0, slow_ms: 12_000 });
+        const t0 = Date.now();
+        await page.reload({ waitUntil: 'load' }).catch(() => {});
+        const up = await mapUp(page, 9_000);
+        ok(up, `with every request hanging, the saved copy shows within seconds (${Math.round((Date.now() - t0) / 1000)} s)`);
+        await control({ slow_ms: 0 });
+        await ctx.setOffline(true);
+        await page.goto(BASE + '/api/trips/x/days/2026-01-01/media.zip').catch(() => {});
+        const html = await page.content().catch(() => '');
+        ok(!html.includes('id="map"'), 'with no signal a Save link to a file does not get the map page');
+      } finally {
+        await ctx.setOffline(false);
+        await control({ navigate_status: 0, slow_ms: 0 });
+      }
+    });
+  }
+
   if (want('offline')) {
     // Review fix 2: after one visit, "Map saved" means a reload with no signal works.
     await session('phone', PHONE, '/', async (page, shot, ctx) => {

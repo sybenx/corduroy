@@ -10,7 +10,7 @@
 // - Trips, days, chat and the group: network first, last copy when offline.
 // - The live stream is never cached.
 
-const SHELL = 'corduroy-shell-v2';
+const SHELL = 'corduroy-shell-v3';
 const DATA = 'corduroy-data-v1';
 const PKG_PREFIX = 'corduroy-pkg-';
 
@@ -87,16 +87,32 @@ self.addEventListener('message', (event) => {
 
 // ---------------------------------------------------------------- fetch
 
-async function networkFirst(request, cacheName) {
-  try {
-    const res = await fetch(request);
-    if (res.ok) (await caches.open(cacheName)).put(request, res.clone()).catch(() => {});
+// How long to wait for the network before showing the saved copy. On one
+// bar of signal a request can hang for a minute; the saved copy is better.
+const NET_WAIT_MS = 3000;
+
+/**
+ * Network first, but not at any cost: after NET_WAIT_MS, or on a 5xx (the
+ * tunnel's 502/530), serve the saved copy and let the network finish behind.
+ * Without a saved copy, whatever the network gives.
+ */
+async function networkFirst(event, request, cacheName, key = request) {
+  const cache = await caches.open(cacheName);
+  const net = fetch(request).then((res) => {
+    if (res.ok) cache.put(key, res.clone()).catch(() => {});
     return res;
-  } catch (e) {
-    const hit = await caches.match(request);
-    if (hit) return hit;
-    throw e;
+  });
+  const timeout = new Promise((r) => setTimeout(() => r('timeout'), NET_WAIT_MS));
+  const first = await Promise.race([net.then((r) => ({ r }), (e) => ({ e })), timeout]);
+  if (first !== 'timeout' && first.r && first.r.status < 500) return first.r;
+  const hit = await cache.match(key);
+  if (hit) {
+    if (first === 'timeout') event.waitUntil(net.catch(() => {}));
+    return hit;
   }
+  if (first === 'timeout') return net;
+  if (first.r) return first.r;
+  throw first.e;
 }
 
 async function cacheFirst(request) {
@@ -116,11 +132,23 @@ self.addEventListener('fetch', (event) => {
   if (p === '/api/stream' || p === '/sw.js' || p === '/corduroy.apk') return;
 
   if (req.mode === 'navigate') {
+    // Only the app's own pages fall back to the saved page; a Save link to a
+    // file must never "download" the map's HTML.
+    if (/^\/(api|packages|dev)\//.test(p)) return;
     event.respondWith((async () => {
       try {
-        const res = await fetch(req);
-        if (res.ok && p === '/') (await caches.open(SHELL)).put('/', res.clone()).catch(() => {});
-        return res;
+        const cache = await caches.open(SHELL);
+        const net = fetch(req).then((res) => {
+          if (res.ok && (res.headers.get('Content-Type') || '').includes('text/html')) cache.put('/', res.clone()).catch(() => {});
+          return res;
+        });
+        const timeout = new Promise((r) => setTimeout(() => r('timeout'), NET_WAIT_MS));
+        const first = await Promise.race([net.then((r) => ({ r }), (e) => ({ e })), timeout]);
+        if (first !== 'timeout' && first.r && first.r.status < 500) return first.r;
+        const hit = await cache.match('/');
+        if (hit) { if (first === 'timeout') event.waitUntil(net.catch(() => {})); return hit; }
+        if (first === 'timeout') return await net;
+        return first.r ?? Response.error();
       } catch {
         return (await caches.match('/')) || Response.error();
       }
@@ -152,14 +180,14 @@ self.addEventListener('fetch', (event) => {
   }
   if (/^\/api\/resorts\/[^/]+\/package$/.test(p)) {
     event.respondWith((async () => {
-      try { return await networkFirst(req, DATA); } catch {
+      try { return await networkFirst(event, req, DATA); } catch {
         return (await matchPackage(req)) || Response.error();
       }
     })());
     return;
   }
   if (p === '/api/trips' || p === '/api/group' || p === '/api/me' || p === '/api/messages' || (/^\/api\/trips\/[^/]+\/days\/[^/]+$/.test(p) && !url.searchParams.has('since'))) {
-    event.respondWith(networkFirst(req, DATA));
+    event.respondWith(networkFirst(event, req, DATA));
   }
 });
 
