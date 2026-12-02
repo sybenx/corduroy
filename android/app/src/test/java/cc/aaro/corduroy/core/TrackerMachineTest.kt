@@ -790,6 +790,32 @@ class TrackerMachineTest {
         assertEquals(List(Rules.FIXLESS_MIN_CHECKS) { 30L } + listOf(60L, 120L, 240L), gaps)
     }
 
+    /** Review fix (GO round): the boundary guard holds across a restart too. */
+    @Test fun restoreWithAnUnusableConfigRecordsNothingUntilAUsableOneArrives() {
+        started()
+        val saved = ports.saved!!
+        val ports2 = FakePorts()
+        val m2 = TrackerMachine(clock, battery, ports2)
+        m2.restore(config.copy(trip = null, area = null), saved)
+        assertEquals(TrackerState.RIDING, m2.session.state)
+        clock.advance(1000); m2.onFix(fix())
+        assertTrue(ports2.recorded.isEmpty())
+        m2.updateConfig(config)
+        clock.advance(1000); m2.onFix(fix())
+        assertEquals(1, ports2.recorded.size)
+    }
+
+    @Test fun onlyUsableConfigsAreSavedWhileTracking() {
+        assertTrue(ConfigRules.usable(config))
+        assertFalse(ConfigRules.usable(config.copy(area = null)))
+        assertFalse(ConfigRules.usable(config.copy(trip = null)))
+        assertFalse(ConfigRules.usable(config.copy(trip = trip.copy(liftsClose = "4pm"))))
+        assertFalse(ConfigRules.usable(config.copy(trip = trip.copy(timezone = "Nowhere/Else"))))
+        assertFalse(ConfigRules.mayPersist(active = true, cfg = config.copy(area = null)))
+        assertTrue(ConfigRules.mayPersist(active = true, cfg = config))
+        assertTrue("idle: saved anyway, START explains what's wrong", ConfigRules.mayPersist(active = false, cfg = config.copy(area = null)))
+    }
+
     // ---------------------------------------------------------------- nits
 
     @Test fun liveIsSkippedWhenBatteryIsUnknown() {

@@ -26,6 +26,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import cc.aaro.corduroy.core.Battery
+import cc.aaro.corduroy.core.ConfigRules
 import cc.aaro.corduroy.core.BatterySource
 import cc.aaro.corduroy.core.Fix
 import cc.aaro.corduroy.core.Json
@@ -525,7 +526,11 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             val r = Api(prefs.server, token).trackerConfig(timeoutMs)
             if (r.ok) {
                 val cfg = Json.parseConfig(r.body)
-                prefs.configJson = r.body
+                if (ConfigRules.mayPersist(prefs.session().state.active, cfg)) {
+                    prefs.configJson = r.body
+                } else {
+                    DebugLog.log("New settings have no usable trip or area; keeping today's on disk too")
+                }
                 val skew = cfg.serverTime - System.currentTimeMillis()
                 if (cfg.serverTime > 0 && kotlin.math.abs(skew) > 120_000) {
                     DebugLog.log("Phone clock is off by ${skew / 1000} s from the server")

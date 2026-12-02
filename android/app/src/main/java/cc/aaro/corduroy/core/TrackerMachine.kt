@@ -372,7 +372,7 @@ class TrackerMachine(
         val old = config
         val s = session
         val now = clock.now()
-        if (s.state.active && (cfg.area == null || dayPlan(cfg, now) == null)) {
+        if (s.state.active && !ConfigRules.usable(cfg)) {
             ports.log("New settings have no usable trip or area; keeping today's")
             config = (old ?: cfg).copy(tunables = cfg.tunables, serverTime = cfg.serverTime)
         } else {
@@ -408,6 +408,11 @@ class TrackerMachine(
         if (!saved.state.active) return
         val now = clock.now()
         ports.log("Picked up ${saved.state.wire} after a restart")
+        if (!ConfigRules.usable(cfg)) {
+            // Same guard as updateConfig: without a usable boundary nothing counts as inside,
+            // so nothing is recorded or sent until a usable config arrives.
+            ports.log("Saved settings have no usable trip or area; recording waits for new ones")
+        }
         if (checkStops(now)) return
         when (saved.state) {
             TrackerState.RIDING -> {
