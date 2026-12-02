@@ -72,8 +72,16 @@ class _AreaCollector(osmium.SimpleHandler):
 def winter_sports_boundary(pbf: Path, work: Path, names: list[str], ids: list[str]) -> tuple[ogr.Geometry, list[dict]]:
     """Union of the landuse=winter_sports areas matching any of `names` (exact,
     case-insensitive) or `ids` (way/123, relation/456)."""
-    ws = work / "winter_sports.osm.pbf"
-    run(["osmium", "tags-filter", "-O", "-o", ws, pbf, "wr/landuse=winter_sports"])
+    # Every winter-sports area in the region; kept next to the extract it came from.
+    stem = pbf.name.replace(".osm.pbf", "")
+    st = pbf.stat()
+    ws = pbf.with_name(f"{stem}.winter_sports.{int(st.st_mtime)}-{st.st_size}.osm.pbf")
+    if not ws.exists():
+        for old in pbf.parent.glob(f"{stem}.winter_sports.*.osm.pbf"):
+            old.unlink()
+        tmp = work / ws.name
+        run(["osmium", "tags-filter", "-O", "-o", tmp, pbf, "wr/landuse=winter_sports"])
+        tmp.replace(ws)
     h = _AreaCollector(names, set(ids))
     h.apply_file(str(ws), locations=True)
     if not h.found:

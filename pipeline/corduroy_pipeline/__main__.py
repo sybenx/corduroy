@@ -19,14 +19,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__, geo
-from .util import human_bytes, log, sha256_file, write_json
+from .util import human_bytes, log, sha256_file, short_hash, write_json
 
 DEFAULT_CACHE = Path(os.environ.get("CORDUROY_CACHE", Path.home() / "corduroy-data" / "pipeline-cache"))
 DEFAULT_OUT = Path(os.environ.get("CORDUROY_OUT", Path.home() / "corduroy-data" / "packages"))
 # Stable resort ids when the config gives none: uuid5(NS, "corduroy:resort:<slug>").
 ID_NAMESPACE = uuid.UUID("9a4f1c2e-5b1d-4c8e-9a51-6f0c1d2e3b4a")
 
-ATTR_OSM = "Runs, lifts and boundary: © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"
+ATTR_OSM = "Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"
 ATTR_USGS = "Elevation: U.S. Geological Survey, 3D Elevation Program (3DEP)"
 ATTR_NAIP = "Imagery: USDA Farm Production and Conservation Business Center, National Agriculture Imagery Program (NAIP) {years}"
 
@@ -99,7 +99,7 @@ def build(args) -> None:
     stage.mkdir()
 
     built = datetime.now(timezone.utc)
-    version = built.strftime("%Y%m%dT%H%M%SZ")
+    stamp = built.strftime("%Y%m%dT%H%M%SZ")
     info: dict = {"pipeline_version": __version__, "config": cfg, "steps": {}}
     attribution: list[str] = []
     timings: dict = {}
@@ -187,6 +187,9 @@ def build(args) -> None:
         p = stage / name
         if p.exists():
             files[key] = {"url": name, "bytes": p.stat().st_size, "sha256": sha256_file(p)}
+    # Build time plus a digest of the files: new on every rebuild, and two
+    # packages with the same suffix have the same contents.
+    version = f"{stamp}-{short_hash(sorted(f['sha256'] for f in files.values()))[:8]}"
     manifest = {
         "resort": {"id": cfg["id"], "name": cfg["name"], "timezone": cfg["timezone"],
                    "lifts_close": cfg["lifts_close"], "buffer_m": cfg["buffer_m"],
