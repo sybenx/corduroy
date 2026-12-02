@@ -234,7 +234,7 @@ final class Uploader: ObservableObject {
         failures += 1
         let wait = max(minimum, min(900, 30 * pow(2, Double(min(failures - 1, 5)))))
         nextTry = Date().addingTimeInterval(wait)
-        lastProblem = why
+        lastProblem = "Not uploaded yet. Trying again in \(max(1, Int(wait / 60))) min."
         log.add("upload", "\(why); next try in \(Int(wait)) s")
     }
 

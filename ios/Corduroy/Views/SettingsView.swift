@@ -36,7 +36,7 @@ struct SettingsView: View {
                     Text("If tracking ever looks wrong, send this to whoever runs the server.")
                 }
                 Section("Right now") {
-                    LabeledContent("GPS", value: gpsText)
+                    LabeledContent("Location", value: locationText)
                     LabeledContent("Points waiting", value: uploader.pendingPoints.formatted())
                     if let p = uploader.lastProblem {
                         LabeledContent("Upload", value: p)
@@ -77,17 +77,16 @@ struct SettingsView: View {
         }
     }
 
-    private var gpsText: String {
+    private var locationText: String {
         let mode: String
         switch tracker.gpsMode {
-        case .off: mode = "off"
-        case .keepAlive: mode = "resting"
-        case .high: mode = "on"
+        case .off: mode = "Off"
+        case .keepAlive: mode = "Resting"
+        case .high: mode = "On"
         }
         guard let at = tracker.lastFixAt else { return mode }
         let age = Int(Date().timeIntervalSince(at))
-        let acc = tracker.lastFixAccuracy.map { ", ±\(Int($0)) m" } ?? ""
-        return "\(mode), last fix \(age < 60 ? "\(age) s" : "\(age / 60) min") ago\(acc)"
+        return "\(mode), updated \(age < 60 ? "\(age) s" : "\(age / 60) min") ago"
     }
 
     /// Status header plus the full log, as a text file to share.
