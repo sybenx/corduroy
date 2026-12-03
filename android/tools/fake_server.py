@@ -14,6 +14,9 @@ otherwise. The server binds 0.0.0.0.
     GET  /               test page: riders, last ping, WebView bridge check
     GET  /debug/state    JSON for test assertions
     POST /debug/reset    clear pings, points, events, batches, media, push
+    POST /debug/release?path=APK&code=N&name=X
+                         serve that APK as the newest app (GET /api/app/android,
+                         GET /corduroy.apk); no path = no app (404)
                          targets and injected failures (riders and their
                          tokens stay)
     POST /debug/fail?path=/api/points/batch&count=2&status=503
@@ -919,6 +922,46 @@ def h_avatar_delete(req):
     return no_content()
 
 
+RELEASE = {}  # the APK /api/app/android announces; set with POST /debug/release, kept across /debug/reset
+
+
+def h_app_android(req):
+    """GET /api/app/android: the newest Android app, or 404 like a server without one."""
+    if not RELEASE:
+        raise ApiError(404, "not_found", "no Android app on this server yet")
+    req.log = f"{RELEASE['version_name']} ({RELEASE['version_code']})"
+    return jr({k: RELEASE[k] for k in ("version_code", "version_name", "url", "bytes", "sha256")})
+
+
+def h_apk(req):
+    if not RELEASE:
+        raise ApiError(404, "not_found", "no Android app on this server yet")
+    with open(RELEASE["path"], "rb") as f:
+        data = f.read()
+    req.log = f"{len(data)} bytes"
+    return 200, "application/vnd.android.package-archive", data, {}
+
+
+def h_debug_release(req):
+    path = req.q("path") or ""
+    if not path:
+        RELEASE.clear()
+        return jr({"release": None})
+    try:
+        code = int(req.q("code") or "")
+    except ValueError:
+        raise invalid({"code": "must be an integer"})
+    if not os.path.isfile(path):
+        raise invalid({"path": "no such file"})
+    with open(path, "rb") as f:
+        data = f.read()
+    RELEASE.clear()
+    RELEASE.update(path=path, version_code=code, version_name=req.q("name") or str(code), url="/corduroy.apk",
+                   bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    req.log = f"{RELEASE['version_name']} ({code}) {len(data)} bytes"
+    return jr({"release": {k: v for k, v in RELEASE.items() if k != "path"}})
+
+
 def h_avatar_file(req):
     rid = req.path.rsplit("/", 1)[-1]
     if rid not in AVATARS:
@@ -1101,6 +1144,9 @@ ROUTES = {  # (method, path) -> (handler, needs a rider token)
     ("PUT", "/api/device/push"): (h_push_set, True),
     ("DELETE", "/api/device/push"): (h_push_clear, True),
     ("GET", "/"): (h_index, False),
+    ("GET", "/api/app/android"): (h_app_android, False),
+    ("GET", "/corduroy.apk"): (h_apk, False),
+    ("POST", "/debug/release"): (h_debug_release, False),
     ("GET", "/debug/state"): (h_debug_state, False),
     ("POST", "/debug/reset"): (h_debug_reset, False),
     ("POST", "/debug/fail"): (h_debug_fail, False),

@@ -109,8 +109,8 @@ object Updater {
 
     private val anyNetwork = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    /** On launch: check now, and every 6 hours after. */
-    fun start(context: Context) {
+    /** On launch: check now, and every 6 hours after. [again]: a new server address, ask it now. */
+    fun start(context: Context, again: Boolean = false) {
         val wm = WorkManager.getInstance(context)
         wm.enqueueUniquePeriodicWork(
             WORK_PERIODIC,
@@ -122,7 +122,7 @@ object Updater {
         )
         wm.enqueueUniqueWork(
             WORK_NOW,
-            ExistingWorkPolicy.KEEP,
+            if (again) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<UpdateWorker>()
                 .setConstraints(anyNetwork)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)

@@ -129,6 +129,7 @@ fun JoinScreen(onJoined: () -> Unit) {
                 prefs.riderColor = result.rider.color
                 prefs.groupName = result.groupName
                 prefs.groupId = result.groupId
+                cc.aaro.corduroy.update.Updater.start(context, again = true)
                 prefs.avatarUrl = result.rider.avatarUrl
                 data?.let { d -> prefs.palette = d.palette.map { it.color } }
                 DebugLog.log("Joined as ${result.rider.id.take(8)} on ${prefs.server}")
