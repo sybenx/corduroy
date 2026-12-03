@@ -3,7 +3,7 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PALETTE } from '../src/store.js';
 import { addDays } from '../src/time.js';
-import { BOUNDARY, CODE, IN, OUT, join, ndjson, setup, track, type T } from './helpers.js';
+import { BOUNDARY, CODE, IN, OUT, join, ndjson, rode, setup, track, type T } from './helpers.js';
 
 let t: T;
 beforeEach(async () => { t = await setup({ codeAttempts: 3 }); });
@@ -205,41 +205,37 @@ describe('me and group', () => {
 });
 
 describe('tracker config', () => {
-  it('returns the current trip, boundary and default tunables', async () => {
+  it('lists every mapped resort with its boundary, and the default tunables', async () => {
     const a = await join(t, 'Ann', red);
     const res = await t.app.inject({ url: '/api/tracker/config', headers: a.auth });
     expect(res.statusCode).toBe(200);
     const c = res.json();
     expect(c.rider_id).toBe(a.rider.id);
     expect(Math.abs(c.server_time - Date.now())).toBeLessThan(5000);
-    expect(c.trip).toMatchObject({ id: t.trip.id, status: 'current', resort: { name: 'Example Peak', timezone: 'America/Denver', lifts_close: '16:00', buffer_m: 200 } });
-    expect(c.boundary.type).toBe('Polygon');
+    expect(c.resorts).toHaveLength(1);
+    expect(c.resorts[0].resort).toMatchObject({ id: t.resort.id, name: 'Example Peak', timezone: 'America/Denver', lifts_close: '16:00', buffer_m: 200 });
+    expect(c.resorts[0].boundary.type).toBe('Polygon');
+    expect(c.boundary).toBeUndefined();
+    // Ann has not ridden today: no trip yet.
+    expect(c.trip).toBeUndefined();
     expect(c.tunables).toEqual({
       fix_interval_ms: 1000, pause_after_still_s: 120, outside_stop_s: 300, outside_min_accuracy_m: 50,
       day_over_after_min: 90, live_interval_s: 45, stale_after_s: 180, battery_low_pct: 20,
       battery_low_fix_interval_ms: 30000, battery_stop_pct: 10, jump_min_airtime_ms: 250, jump_freefall_g: 0.35, jump_contact_g: 0.6, jump_max_airtime_ms: 4000,
-      batch_max_points: 3600, max_chunk_bytes: 8388608,
+      batch_max_points: 3600, max_chunk_bytes: 8388608, trip_gap_days: 3,
       paused_stale_after_s: 900, move_radius_m: 30, move_speed_mps: 1.5, good_fix_accuracy_m: 20,
       record_max_accuracy_m: 100, paused_check_min_s: 30, paused_check_max_s: 300, gps_window_s: 30,
       start_fix_timeout_s: 20, watchdog_s: 600,
     });
   });
 
-  it('applies per-group tunables and falls back to the next trip, or none', async () => {
+  it('gives the trip the rider is on today, and per-group tunables', async () => {
     const a = await join(t, 'Ann', red);
     t.ctx.store.setTunables(t.group.id, { live_interval_s: 30 });
-    t.ctx.db.prepare('DELETE FROM trips').run();
-    let c = (await t.app.inject({ url: '/api/tracker/config', headers: a.auth })).json();
+    await rode(t, a);
+    const c = (await t.app.inject({ url: '/api/tracker/config', headers: a.auth })).json();
     expect(c.tunables.live_interval_s).toBe(30);
-    expect(c.trip).toBeUndefined();
-    expect(c.boundary).toBeUndefined();
-    const later = t.ctx.store.createTrip(t.group.id, t.resort.id, addDays(t.today, 30), addDays(t.today, 33));
-    t.ctx.store.createTrip(t.group.id, t.resort.id, addDays(t.today, 60), addDays(t.today, 63));
-    t.ctx.store.createTrip(t.group.id, t.resort.id, addDays(t.today, -60), addDays(t.today, -55));
-    c = (await t.app.inject({ url: '/api/tracker/config', headers: a.auth })).json();
-    expect(c.trip.id).toBe(later.id);
-    expect(c.trip.status).toBe('upcoming');
-    expect(c.boundary).toBeDefined();
+    expect(c.trip).toMatchObject({ id: t.trip.id, status: 'current', days: [t.today] });
   });
 });
 
@@ -271,12 +267,23 @@ describe('live pings', () => {
     expect((await t.app.inject({ method: 'POST', url: '/api/live', payload: { t: 1, batt: 1, state: 'paused' } })).statusCode).toBe(401);
   });
 
-  it('drops a fix outside every trip but still updates last seen', async () => {
+  it('drops a fix outside every resort but still updates last seen', async () => {
     const a = await join(t, 'Ann', red);
-    const old = Date.now() - 10 * 86_400_000;
-    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'riding', fix: { t: old, lat: IN.lat, lon: IN.lon } } });
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'riding', fix: { t: Date.now() - 1000, ...OUT } } });
     expect((t.ctx.db.prepare('SELECT COUNT(*) AS n FROM points').get() as { n: number }).n).toBe(0);
-    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.batt).toBe(50);
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)).toMatchObject({ batt: 50, fix: null });
+  });
+
+  it('files the ride day from a riding ping with the session resort, before any point', async () => {
+    const a = await join(t, 'Ann', red);
+    t.ctx.db.prepare('DELETE FROM trip_days').run();
+    t.ctx.db.prepare('DELETE FROM trips').run();
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused', resort_id: t.resort.id } });
+    expect((await t.app.inject('/api/trips')).json().trips).toEqual([]);
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'riding', resort_id: t.resort.id, fix: { t: Date.now() - 500, ...OUT } } });
+    const trips = (await t.app.inject('/api/trips')).json().trips;
+    expect(trips).toHaveLength(1);
+    expect(trips[0]).toMatchObject({ resort: { id: t.resort.id }, start_date: t.today, end_date: t.today, days: [t.today], status: 'current' });
   });
 
   it('says since when a rider is in their state, across restarts', async () => {
@@ -354,7 +361,7 @@ describe('live pings', () => {
     // State events carry it too.
     const id = randomUUID();
     const r = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [
-      { id, t: Date.now() - 1000, type: 'state', state: 'paused', fault: 'background_restricted' },
+      { id, t: Date.now() - 1000, type: 'state', state: 'paused', fault: 'background_restricted', resort_id: t.resort.id },
       { id: randomUUID(), t: Date.now() - 1000, type: 'state', state: 'paused', fault: 'nope' },
     ] } });
     expect(r.json()).toEqual({ accepted: 1, duplicates: 0, dropped: 0, rejected: 1 });
@@ -381,12 +388,14 @@ describe('points batch', () => {
     expect(res.json()).toEqual({ accepted: 3, duplicates: 5, dropped: 0, rejected: 0 });
   });
 
-  it('drops points outside every trip and keeps a live fix and batch point as one', async () => {
+  it('drops points outside every resort and keeps a live fix and batch point as one', async () => {
     const a = await join(t, 'Ann', red);
     const fix = { t: Date.now() - 5000, lat: IN.lat, lon: IN.lon };
     await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 70, state: 'riding', fix } });
+    // An old day at the resort files a trip of its own; a fix outside every resort is dropped.
     const res = await batch(a.auth, ndjson([fix, { t: Date.now() - 20 * 86_400_000, lat: IN.lat, lon: IN.lon }, { t: Date.now() - 4000, ...OUT }]));
-    expect(res.json()).toEqual({ accepted: 0, duplicates: 1, dropped: 2, rejected: 0 });
+    expect(res.json()).toEqual({ accepted: 1, duplicates: 1, dropped: 1, rejected: 0 });
+    expect((await t.app.inject('/api/trips')).json().trips).toHaveLength(2);
   });
 
   it('drops phone fixes outside boundary plus buffer, in batches and live pings', async () => {
@@ -468,8 +477,8 @@ describe('events', () => {
   it('counts accepted, duplicates, dropped and rejected', async () => {
     const a = await join(t, 'Ann', red);
     const now = Date.now() - 1000;
-    const jump = { id: randomUUID(), t: now, type: 'jump', airtime_ms: 600 };
-    const stop = { id: randomUUID(), t: now + 1, type: 'state', state: 'stopped', reason: 'user' };
+    const jump = { id: randomUUID(), t: now, type: 'jump', airtime_ms: 600, resort_id: t.resort.id };
+    const stop = { id: randomUUID(), t: now + 1, type: 'state', state: 'stopped', reason: 'user', resort_id: t.resort.id };
     const events = [jump, stop, { id: randomUUID(), t: now, type: 'jump' }, { id: randomUUID(), t: now, type: 'state' }, { id: 'x', t: now, type: 'jump', airtime_ms: 1 },
       { id: randomUUID(), t: now - 30 * 86_400_000, type: 'jump', airtime_ms: 300 }];
     let res = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events } });

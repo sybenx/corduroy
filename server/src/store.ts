@@ -19,17 +19,6 @@ export interface DeviceRow { id: string; rider_id: string; platform: string; dev
 export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; created_at: number; updated_at: number }
 export interface TripRow { id: string; group_id: string; resort_id: string; start_date: string; end_date: string; created_at: number }
 
-/** A trip with what ingest needs to place a time in it. */
-export interface TripSpan {
-  trip: TripRow;
-  resort: ResortRow;
-  boundary: GeoJsonPolygon;
-  start: number;
-  end: number;
-  /** [startUtc, endUtc, localDate] for every day of the trip. */
-  days: Array<[number, number, string]>;
-}
-
 export interface Auth { device: DeviceRow; rider: RiderRow; group: GroupRow }
 
 export class Store {
@@ -253,18 +242,22 @@ export class Store {
   }
 
   tripsOf(groupId: string): TripRow[] {
-    return this.db.prepare('SELECT * FROM trips WHERE group_id = ? ORDER BY start_date DESC, created_at DESC').all(groupId) as TripRow[];
+    return this.db.prepare('SELECT * FROM trips WHERE group_id = ? ORDER BY end_date DESC, start_date DESC, created_at DESC').all(groupId) as TripRow[];
   }
 
   listTrips(): TripRow[] {
-    return this.db.prepare('SELECT * FROM trips ORDER BY start_date DESC').all() as TripRow[];
+    return this.db.prepare('SELECT * FROM trips ORDER BY end_date DESC').all() as TripRow[];
   }
 
-  tripStatus(t: TripRow, r: ResortRow, now = Date.now()): 'upcoming' | 'current' | 'past' {
+  /** Ride days of the trip, ascending. */
+  tripDays(tripId: string): string[] {
+    return (this.db.prepare('SELECT day FROM trip_days WHERE trip_id = ? ORDER BY day').all(tripId) as Array<{ day: string }>).map((r) => r.day);
+  }
+
+  /** `current` when someone in the group rode there today (resort-local). */
+  tripStatus(t: TripRow, r: ResortRow, now = Date.now()): 'current' | 'past' {
     const today = localDate(now, r.timezone);
-    if (today < t.start_date) return 'upcoming';
-    if (today > t.end_date) return 'past';
-    return 'current';
+    return this.db.prepare('SELECT 1 FROM trip_days WHERE trip_id = ? AND day = ?').get(t.id, today) ? 'current' : 'past';
   }
 
   tripView(t: TripRow, now = Date.now()): Trip {
@@ -275,51 +268,8 @@ export class Store {
       resort: this.resortSummary(r),
       start_date: t.start_date,
       end_date: t.end_date,
+      days: this.tripDays(t.id),
       status: this.tripStatus(t, r, now),
     };
   }
-
-  /** The current trip, else the next upcoming one. */
-  activeTrip(groupId: string, now = Date.now()): { trip: TripRow; status: 'current' | 'upcoming' } | null {
-    let current: TripRow | null = null;
-    let next: TripRow | null = null;
-    for (const t of this.tripsOf(groupId)) {
-      const r = this.getResort(t.resort_id);
-      if (!r) continue;
-      const s = this.tripStatus(t, r, now);
-      if (s === 'current' && (!current || t.start_date < current.start_date)) current = t;
-      if (s === 'upcoming' && (!next || t.start_date < next.start_date)) next = t;
-    }
-    if (current) return { trip: current, status: 'current' };
-    if (next) return { trip: next, status: 'upcoming' };
-    return null;
-  }
-
-  /** Every trip of the group with its UTC span, for placing times. */
-  spans(groupId: string): TripSpan[] {
-    const out: TripSpan[] = [];
-    const trips = this.tripsOf(groupId).slice().sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : 0));
-    for (const trip of trips) {
-      const resort = this.getResort(trip.resort_id);
-      if (!resort) continue;
-      const days: Array<[number, number, string]> = [];
-      for (let d = trip.start_date; d <= trip.end_date; d = addDays(d, 1)) {
-        const [s, e] = dayRange(d, resort.timezone);
-        days.push([s, e, d]);
-        if (days.length > 366) break;
-      }
-      if (!days.length) continue;
-      out.push({ trip, resort, boundary: JSON.parse(resort.boundary) as GeoJsonPolygon, start: days[0][0], end: days[days.length - 1][1], days });
-    }
-    return out;
-  }
-}
-
-/** Which trip and local date `t` falls in, or null. */
-export function place(spans: TripSpan[], t: number): { span: TripSpan; day: string } | null {
-  for (const span of spans) {
-    if (t < span.start || t >= span.end) continue;
-    for (const [s, e, d] of span.days) if (t >= s && t < e) return { span, day: d };
-  }
-  return null;
 }

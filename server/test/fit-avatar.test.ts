@@ -45,15 +45,16 @@ describe('FIT import', () => {
     expect(t.ctx.processor.catchUp()).toBe(1); // processing is queued
   });
 
-  it('takes a file again once its trip exists', async () => {
+  it('takes a file again once its resort exists', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
-    const tripId = t.trip.id;
-    t.ctx.db.prepare('UPDATE trips SET start_date = ?, end_date = ? WHERE id = ?').run('2020-01-01', '2020-01-02', tripId);
+    const real = t.resort.boundary;
+    const far = JSON.stringify({ type: 'Polygon', coordinates: [[[10, 10], [10.01, 10], [10.01, 10.01], [10, 10.01], [10, 10]]] });
+    t.ctx.db.prepare('UPDATE resorts SET boundary = ?, updated_at = updated_at + 1 WHERE id = ?').run(far, t.resort.id);
     const file = fitFile(Math.floor((Date.now() - 600_000) / 1000) * 1000, 4);
     let res = (await upload(a.auth, file)).json();
     expect(res).toMatchObject({ points: 0, dropped: 5, duplicate: false });
     expect(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM fit_imports').get()).toEqual({ n: 0 });
-    t.ctx.db.prepare('UPDATE trips SET start_date = ?, end_date = ? WHERE id = ?').run(t.trip.start_date, t.trip.end_date, tripId);
+    t.ctx.db.prepare('UPDATE resorts SET boundary = ?, updated_at = updated_at + 2 WHERE id = ?').run(real, t.resort.id);
     res = (await upload(a.auth, file)).json();
     expect(res).toMatchObject({ points: 4, dropped: 1, duplicate: false });
     const again = (await upload(a.auth, file)).json();

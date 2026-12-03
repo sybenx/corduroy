@@ -24,6 +24,7 @@ const HELP = `Corduroy admin
   resort list
 
   trip create --group GROUP --resort RESORT --start YYYY-MM-DD --end YYYY-MM-DD
+                (repair only: trips build themselves from what riders record)
   trip list [--group GROUP]
 
   rider list [--group GROUP]
@@ -180,7 +181,7 @@ function run(store: Store, packagesDir: string, cmd: string, v: Values): void {
       // Same rules as starting a trip from the app.
       let t;
       try {
-        t = createTrip(store.db, store, g.id, { resort_id: r.id, start_date: start, end_date: end }).trip;
+        t = createTrip(store.db, store, g.id, { resort_id: r.id, start_date: start, end_date: end });
       } catch (err) {
         if (err instanceof TripError) throw new UsageError(err.message);
         throw err;

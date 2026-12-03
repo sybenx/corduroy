@@ -1,14 +1,16 @@
-// Storing what trackers send: points, events and live pings. Every write is
-// placed in the rider's trip by its time; anything outside every trip is
-// counted as dropped.
+// Storing what trackers send: points, events and live pings. Points are
+// filed under the resort that contains them, on its local date, which builds
+// the group's trips (see filing.ts); points in no resort are dropped.
 import type { DB, Seq } from './db.js';
 import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerState, Tunables } from './contract.js';
 import { TUNABLE_DEFAULTS } from './contract.js';
 import { validator } from './contract.js';
-import { haversine, insideWithBuffer } from './geo.js';
+import { haversine } from './geo.js';
+import { DayCache, type Filing } from './filing.js';
 import type { Hub } from './hub.js';
 import type { Processor } from './processor.js';
-import { place, type GroupRow, type RiderRow, type Store, type TripSpan } from './store.js';
+import type { GroupRow, RiderRow, Store } from './store.js';
+import { localDate } from './time.js';
 
 export const SRC = { phone: 0, garmin: 1, owntracks: 2 } as const;
 export type SrcCode = 0 | 1 | 2;
@@ -52,6 +54,7 @@ export class Ingest {
     private seq: Seq,
     private hub: Hub,
     private processor: Processor,
+    private filing: Filing,
   ) {
     this.insertPoint = db.prepare(
       `INSERT OR IGNORE INTO points (rider_id, src, t, trip_id, day, lat, lon, alt, p, spd, acc, seq)
@@ -77,25 +80,33 @@ export class Ingest {
    * dropped. Every source is checked, so lodging never reaches the map even
    * if a phone sends it.
    */
-  storePoints(rider: RiderRow, src: SrcCode, points: Point[], boundaryCheck: boolean, spans = this.store.spans(rider.group_id)): {
+  storePoints(rider: RiderRow, src: SrcCode, points: Point[]): {
     accepted: number; duplicates: number; dropped: number; rejected: number; touched: Map<string, Touched>;
   } {
     let accepted = 0, duplicates = 0, dropped = 0, rejected = 0;
     const touched = new Map<string, Touched>();
     const maxAcc = this.recordMaxAccuracy(rider);
+    const days = new DayCache();
+    const trips = new Map<string, string>();
     const seq = this.seq.next();
     this.db.transaction(() => {
       for (const p of points) {
         // Defence in depth: trackers never send fixes this rough.
         if (p.acc !== undefined && p.acc > maxAcc) { rejected++; continue; }
-        const at = place(spans, p.t);
-        if (!at) { dropped++; continue; }
-        if (boundaryCheck && !insideWithBuffer(p.lon, p.lat, at.span.boundary, at.span.resort.buffer_m)) { dropped++; continue; }
-        const r = this.insertPoint.run(rider.id, src, p.t, at.span.trip.id, at.day, p.lat, p.lon, p.alt ?? null, p.p ?? null, p.spd ?? null, p.acc ?? null, seq);
+        const resort = this.filing.resortAt(p.lon, p.lat);
+        if (!resort) { dropped++; continue; }
+        const day = days.date(p.t, resort.row.timezone);
+        const key = `${resort.row.id}|${day}`;
+        let tripId = trips.get(key);
+        if (!tripId) {
+          tripId = this.filing.rideDay(rider.group_id, resort.row.id, day).id;
+          trips.set(key, tripId);
+        }
+        const r = this.insertPoint.run(rider.id, src, p.t, tripId, day, p.lat, p.lon, p.alt ?? null, p.p ?? null, p.spd ?? null, p.acc ?? null, seq);
         if (r.changes) {
           accepted++;
-          const key = `${at.span.trip.id}|${at.day}`;
-          if (!touched.has(key)) touched.set(key, { tripId: at.span.trip.id, day: at.day, riderId: rider.id, groupId: rider.group_id });
+          const tk = `${tripId}|${day}`;
+          if (!touched.has(tk)) touched.set(tk, { tripId, day, riderId: rider.id, groupId: rider.group_id });
         } else duplicates++;
       }
     })();
@@ -124,7 +135,7 @@ export class Ingest {
       if (!isPoint(obj)) { rejected++; continue; }
       valid.push(obj as Point);
     }
-    const r = this.storePoints(rider, SRC.phone, valid, true);
+    const r = this.storePoints(rider, SRC.phone, valid);
     const result: BatchResult = { accepted: r.accepted, duplicates: r.duplicates, dropped: r.dropped, rejected: rejected + r.rejected };
     this.db.prepare('INSERT OR IGNORE INTO batches (id, rider_id, lines, result, created_at) VALUES (?, ?, ?, ?, ?)').run(batchId, rider.id, lines, JSON.stringify(result), Date.now());
     for (const t of r.touched.values()) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
@@ -133,7 +144,6 @@ export class Ingest {
 
   storeEvents(rider: RiderRow, events: unknown[]): BatchResult {
     const isEvent = validator('EventIn');
-    const spans = this.store.spans(rider.group_id);
     let accepted = 0, duplicates = 0, dropped = 0, rejected = 0;
     const now = Date.now();
     const fresh: Event[] = [];
@@ -148,16 +158,26 @@ export class Ingest {
         const id = e.id.toLowerCase();
         const exists = this.db.prepare('SELECT 1 FROM events WHERE id = ?').get(id);
         if (exists) { duplicates++; continue; }
-        const at = place(spans, e.t);
+        // With the session resort: that resort's ride day (made if needed).
+        // Without: the trip the rider has points or events in that day.
+        const resort = this.filing.resortById(e.resort_id);
+        let at: { tripId: string; day: string } | null = null;
+        if (resort) {
+          const day = localDate(e.t, resort.row.timezone);
+          at = { tripId: this.filing.rideDay(rider.group_id, resort.row.id, day).id, day };
+        } else {
+          const on = this.filing.riderTripOn(rider.id, rider.group_id, e.t);
+          if (on) at = { tripId: on.trip.id, day: on.day };
+        }
         if (!at) { dropped++; continue; }
         const reason = e.type === 'state' && e.state === 'stopped' ? e.reason ?? null : null;
         const lowPower = e.type === 'state' && e.low_power !== undefined ? (e.low_power ? 1 : 0) : null;
         const fault = e.type === 'state' ? e.fault ?? null : null;
-        this.insertEvent.run(id, rider.id, at.span.trip.id, at.day, e.t, e.type, e.type === 'jump' ? e.airtime_ms : null, e.type === 'state' ? e.state : null, reason, lowPower, seq, now, fault);
+        this.insertEvent.run(id, rider.id, at.tripId, at.day, e.t, e.type, e.type === 'jump' ? e.airtime_ms : null, e.type === 'state' ? e.state : null, reason, lowPower, seq, now, fault);
         accepted++;
         const ev = eventView({ id, rider_id: rider.id, t: e.t, type: e.type, airtime_ms: e.type === 'jump' ? e.airtime_ms! : null, state: e.type === 'state' ? e.state! : null, reason, low_power: lowPower, fault });
-        const key = `${at.span.trip.id}|${at.day}`;
-        if (!touched.has(key)) touched.set(key, { tripId: at.span.trip.id, day: at.day, riderId: rider.id, groupId: rider.group_id });
+        const key = `${at.tripId}|${at.day}`;
+        if (!touched.has(key)) touched.set(key, { tripId: at.tripId, day: at.day, riderId: rider.id, groupId: rider.group_id });
         if (now - e.t <= LIVE_EVENT_WINDOW_MS) fresh.push(ev);
       }
     })();
@@ -170,17 +190,20 @@ export class Ingest {
   }
 
   /** A live ping: store its fix as a phone point and update last seen. */
-  live(rider: RiderRow, group: GroupRow, ping: { t?: number; batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fault?: string; fix?: Point }, src: SrcCode): LastSeen {
+  live(rider: RiderRow, group: GroupRow, ping: { t?: number; batt: number | null; state: TrackerState; reason?: StopReason; low_power?: boolean; fault?: string; resort_id?: string; fix?: Point }, src: SrcCode): LastSeen {
     const now = Date.now();
     const prev = this.getLastSeen(rider.id);
     let fixJson = prev?.fix ?? null;
     if (ping.fix) {
-      const spans = this.store.spans(rider.group_id);
-      // Nothing from outside boundary plus buffer is recorded, not even as the dot.
-      this.storePoints(rider, src, [ping.fix], true, spans);
-      const at = place(spans, ping.fix.t);
+      // Nothing from outside every resort is recorded, not even as the dot.
+      this.storePoints(rider, src, [ping.fix]);
       const rough = ping.fix.acc !== undefined && ping.fix.acc > this.recordMaxAccuracy(rider);
-      if (at && !rough && insideWithBuffer(ping.fix.lon, ping.fix.lat, at.span.boundary, at.span.resort.buffer_m)) fixJson = JSON.stringify(ping.fix);
+      if (!rough && this.filing.resortAt(ping.fix.lon, ping.fix.lat)) fixJson = JSON.stringify(ping.fix);
+    }
+    // Riding at the session resort files the ride day even before a point lands.
+    const resort = this.filing.resortById(ping.resort_id);
+    if (ping.state === 'riding' && resort) {
+      this.filing.rideDay(rider.group_id, resort.row.id, localDate(Math.min(ping.t ?? now, now), resort.row.timezone));
     }
     const row: LastSeenRow = {
       rider_id: rider.id,
@@ -219,18 +242,17 @@ export class Ingest {
     if (!validator('Point')(p)) return;
     const batt = typeof m.batt === 'number' && Number.isInteger(m.batt) && m.batt >= 0 && m.batt <= 100 ? m.batt : null;
 
-    const spans = this.store.spans(rider.group_id);
-    const at = place(spans, p.t);
-    if (!at) return; // outside every trip: nothing to show
+    if (p.acc !== undefined && p.acc > this.recordMaxAccuracy(rider)) return; // too rough to use
     const prev = this.getLastSeen(rider.id);
     if (prev && prev.src === SRC.owntracks && prev.fix && JSON.parse(prev.fix).t > p.t) {
       // An older queued fix: keep it for the track, do not move the dot back.
-      this.storePoints(rider, SRC.owntracks, [p], true, spans);
+      this.storePoints(rider, SRC.owntracks, [p]);
       return;
     }
     const tun = this.store.tunables(group);
     const now = Date.now();
-    if (!insideWithBuffer(p.lon, p.lat, at.span.boundary, at.span.resort.buffer_m)) {
+    if (!this.filing.resortAt(p.lon, p.lat)) {
+      if (!prev) return; // never seen at a resort: nothing to show
       // Left the resort: show as stopped, keep the last inside position.
       const row: LastSeenRow = {
         rider_id: rider.id, t: now, state: 'stopped', reason: 'boundary', low_power: null, batt,
@@ -242,7 +264,7 @@ export class Ingest {
       this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun, now) });
       return;
     }
-    this.storePoints(rider, SRC.owntracks, [p], true, spans);
+    this.storePoints(rider, SRC.owntracks, [p]);
     let anchorLat = prev?.anchor_lat ?? null, anchorLon = prev?.anchor_lon ?? null, movedAt = prev?.moved_at ?? null;
     const moving = anchorLat === null || anchorLon === null || movedAt === null || (p.spd ?? 0) >= OT_MOVING_MPS ||
       haversine(anchorLat, anchorLon, p.lat, p.lon) > Math.max(OT_MOVING_M, p.acc ?? 0);
@@ -332,4 +354,3 @@ export function eventView(r: EventRow): Event {
   return e;
 }
 
-export type { TripSpan };

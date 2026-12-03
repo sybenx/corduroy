@@ -12,7 +12,7 @@ import { buildDay, todaysLastSeen } from './day.js';
 import { openDb, Seq, type DB } from './db.js';
 import { Hub } from './hub.js';
 import { Ingest, SRC } from './ingest.js';
-import { resortPackage } from './packages.js';
+import { packageDir, resortPackage } from './packages.js';
 import { Processor } from './processor.js';
 import { Store, type Auth, type GroupRow } from './store.js';
 import { ApiError } from './errors.js';
@@ -22,7 +22,7 @@ import { Messages } from './messages.js';
 import { defaultTransport, findServiceAccount, loadVapid, Push, type Transport } from './push.js';
 import { registerMediaChatRoutes } from './routes-media-chat.js';
 import { registerTripRoutes } from './routes-trips.js';
-import { isTripDay } from './trips.js';
+import { Filing } from './filing.js';
 
 export interface Ctx {
   cfg: Config;
@@ -35,6 +35,7 @@ export interface Ctx {
   secret: Buffer;
   media: MediaService;
   messages: Messages;
+  filing: Filing;
   /** Set in buildApp once the push transport is ready. */
   push: Push;
 }
@@ -124,13 +125,14 @@ export function createContext(cfg: Config, log: { error: (o: object, m: string) 
   const seq = new Seq(db);
   const hub = new Hub(cfg.keepaliveMs);
   const processor = new Processor(db, store, seq, hub, cfg.packagesDir, cfg.processDebounceMs, cfg.processMaxWaitMs, log);
-  const ingest = new Ingest(db, store, seq, hub, processor);
+  const filing = new Filing(db, store);
+  const ingest = new Ingest(db, store, seq, hub, processor, filing);
   const secret = loadSecret(join(cfg.dataDir, 'secret.key'));
   mkdirSync(cfg.packagesDir, { recursive: true });
   mkdirSync(cfg.apkDir, { recursive: true });
-  const media = new MediaService(db, store, seq, hub, secret, join(cfg.dataDir, 'media'));
-  const messages = new Messages(db, store, seq, hub);
-  return { cfg, db, store, seq, hub, processor, ingest, secret, media, messages, push: undefined as unknown as Push };
+  const media = new MediaService(db, store, seq, hub, secret, join(cfg.dataDir, 'media'), filing);
+  const messages = new Messages(db, store, seq, hub, filing);
+  return { cfg, db, store, seq, hub, processor, ingest, secret, media, messages, filing, push: undefined as unknown as Push };
 }
 
 export interface BuildOptions {
@@ -159,6 +161,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
   });
   const ctx = createContext(cfg, app.log);
   const { store, ingest, hub, db, seq } = ctx;
+  /** Resorts with a map package on disk. */
+  const mappedResorts = () => store.listResorts().filter((r) => existsSync(join(packageDir(cfg.packagesDir, r.id), 'boundary.geojson')));
   const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs, cfg.codeGlobalAttempts);
   const vapid = loadVapid(cfg.dataDir);
   const transport = opts.pushTransport ?? await defaultTransport(vapid, cfg.vapidSubject, findServiceAccount(cfg.dataDir, cfg.fcmServiceAccount ?? undefined), app.log);
@@ -343,19 +347,22 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
     api.get('/api/tracker/config', async (req) => {
       const a = auth(req);
       const now = Date.now();
-      const out: Record<string, unknown> = { rider_id: a.rider.id, server_time: now, tunables: store.tunables(a.group) };
-      const active = store.activeTrip(a.group.id, now);
-      if (active) {
-        out.trip = store.tripView(active.trip, now);
-        out.boundary = JSON.parse(store.getResort(active.trip.resort_id)!.boundary);
-      }
+      const out: Record<string, unknown> = {
+        rider_id: a.rider.id,
+        server_time: now,
+        // Every resort with a map: START works inside any of them.
+        resorts: mappedResorts().map((r) => ({ resort: store.resortSummary(r), boundary: JSON.parse(r.boundary) })),
+        tunables: store.tunables(a.group),
+      };
+      const today = ctx.filing.riderTripOn(a.rider.id, a.group.id, now);
+      if (today) out.trip = store.tripView(today.trip, now);
       return out;
     });
 
     api.post('/api/live', async (req, reply) => {
       const a = auth(req);
       const ping = check<LivePing>('LivePing', req.body);
-      ingest.live(a.rider, a.group, { t: ping.t, batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fault: ping.fault, fix: ping.fix }, SRC.phone);
+      ingest.live(a.rider, a.group, { t: ping.t, batt: ping.batt, state: ping.state, reason: ping.reason, low_power: ping.low_power, fault: ping.fault, resort_id: ping.resort_id, fix: ping.fix }, SRC.phone);
       return reply.code(204).send();
     });
 
@@ -383,7 +390,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       const q = req.query as { since?: string; rider?: string };
       const trip = UUID.test(id) ? store.getTrip(id.toLowerCase()) : undefined;
       // A day inside the trip's dates, or outside them with data filed there (dates changed later).
-      if (!trip || !isTripDay(db, trip, date)) throw new ApiError(404, 'not_found', 'No such day.');
+      if (!trip || !ctx.filing.hasDay(trip.id, date)) throw new ApiError(404, 'not_found', 'No such day.');
       const since = q.since !== undefined && /^\d+$/.test(q.since) ? Number(q.since) : null;
       const rider = q.rider && UUID.test(q.rider) ? q.rider.toLowerCase() : null;
       const a = optionalAuth(req);
@@ -403,8 +410,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       const g = groupParam(req.query);
       const a = optionalAuth(req);
       const now = Date.now();
-      const active = store.activeTrip(g.id, now);
-      const current = active?.status === 'current' ? active.trip : null;
+      // The group's current trip with the latest data; none when nobody rode today.
+      const current = ctx.filing.currentTrip(g.id, now);
       const res = reply.raw;
       reply.hijack();
       const origin = req.headers.origin;

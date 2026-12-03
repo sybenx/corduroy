@@ -49,7 +49,7 @@ export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, byt
   if (!points.length) throw new FitError('The file has no positions.');
   let start = Infinity, end = -Infinity;
   for (const p of points) { if (p.t < start) start = p.t; if (p.t > end) end = p.t; }
-  const r = ingest.storePoints(rider, SRC.garmin, points, true);
+  const r = ingest.storePoints(rider, SRC.garmin, points);
   const prior = db.prepare('SELECT result FROM fit_imports WHERE rider_id = ? AND sha256 = ?').get(rider.id, sha) as { result: string } | undefined;
   if (r.accepted === 0 && r.duplicates > 0) {
     if (prior) return { ...(JSON.parse(prior.result) as FitImportResult), duplicate: true };
