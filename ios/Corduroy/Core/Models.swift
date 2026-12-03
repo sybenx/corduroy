@@ -1,6 +1,6 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.5.2). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.7.0). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
 /// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
@@ -173,12 +173,17 @@ struct ResortSummary: Codable, Equatable {
     var liftsClose: String
     var bufferM: Double
     var packageVersion: String
+    /// Only sent to organizers: true for a hidden test area.
+    var hidden: Bool? = nil
+    /// The resort's own run and lift status page (0.7.0), if an organizer set one.
+    var statusUrl: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, timezone
+        case id, name, timezone, hidden
         case liftsClose = "lifts_close"
         case bufferM = "buffer_m"
         case packageVersion = "package_version"
+        case statusUrl = "status_url"
     }
 }
 
