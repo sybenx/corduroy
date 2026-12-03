@@ -233,7 +233,12 @@ try {
   }
 
   if (want('welcome')) {
-    await session('phone', PHONE, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
+    await session('phone', PHONE, '/welcome', async (page, shot) => {
+      const named = await page.evaluate(async () => [document.title, document.querySelector('h1')?.textContent, (await (await fetch('/manifest.webmanifest')).json()).short_name,
+        document.querySelector('meta[name="apple-mobile-web-app-title"]')?.content ?? '', document.querySelector('a[href="/corduroy.apk"]')?.getAttribute('download')]);
+      ok(JSON.stringify(named) === JSON.stringify(['Hesh Ski Tracker', 'Hesh', 'Hesh', 'Hesh', 'Hesh.apk']), 'the welcome page and manifest say Hesh; the app saves as Hesh.apk');
+      await shot('welcome', 600);
+    }, { map: false });
     await session('desktop', DESKTOP, '/welcome', async (page, shot) => { await shot('welcome', 600); }, { map: false });
   }
 
@@ -641,6 +646,8 @@ try {
 
   if (want('status')) {
     // Run and lift status shared from the resort's page (contract 0.7).
+    stopMock();
+    await startMock('full');
     const feat = (page, src, name) => page.evaluate(([src, name]) => {
       const f = window.corduroyMap.querySourceFeatures(src).find((x) => x.properties.name === name);
       return f ? f.properties : null;

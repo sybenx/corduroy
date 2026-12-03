@@ -22,7 +22,7 @@ registerServiceWorker();
 
 if (location.pathname.replace(/\/+$/, '') === '/welcome') {
   document.documentElement.classList.add('page');
-  document.title = 'Corduroy';
+  document.title = 'Hesh Ski Tracker';
   render(<Welcome />, document.getElementById('ui')!);
 } else {
   void import('./mapApp').then((m) => m.startMap());

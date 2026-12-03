@@ -1,12 +1,17 @@
-# Corduroy web map
+# Hesh web map
 
-The one map: live riders, replay of any trip day, the resort's runs and lifts,
+The web map of Hesh Ski Tracker ("Hesh" on the home screen). The one map: live riders, replay of any trip day, the resort's runs and lifts,
 photos and videos where they were taken, chat, and each rider's day. Runs in a
 browser, inside the Android app's WebView, and as an iPhone home-screen app.
 
 Vite + TypeScript + Preact for the floating UI, MapLibre GL JS for the map,
 `pmtiles` for terrain and imagery. Everything is bundled: no CDNs, no
 third-party tile or font servers at run time.
+
+Everything a person sees says Hesh (title, manifest, welcome page, copy,
+push alerts). Code names stay `corduroy`: `localStorage` keys
+(`corduroy.*`), cache names, `window.Corduroy`, `window.CorduroyApp` and the
+`/corduroy.apk` path that phones download from.
 
 ## Build
 
@@ -24,7 +29,7 @@ Pages:
 
 - `/` the live map.
 - `/welcome` the landing page: open the live map, get the Android app
-  (`/corduroy.apk`) with five short install steps, "Talk to Aaron for
+  (`/corduroy.apk`, saved as `Hesh.apk`) with five short install steps, "Talk to Aaron for
   iPhone". Linked from the Join sheet ("Get the app"). Served by the same SPA
   fallback; it does not load the map code.
 
@@ -103,8 +108,9 @@ Pages:
   color (taken colors greyed out), or "I've joined before" to pick yourself.
   `device_id` is made once and kept, so retries never make a second rider.
 - **Offline**: see below.
-- **Home screen**: `manifest.webmanifest`, icons, and Apple touch icon, so
-  iPhones can add it to the Home Screen.
+- **Home screen**: `manifest.webmanifest` ("Hesh Ski Tracker", short name
+  "Hesh"), icons, and Apple touch icon, so iPhones can add it to the Home
+  Screen as Hesh.
 - **Chat alerts**: after joining, one tap turns on web push
   (`/api/push/vapid-key`, then `PUT /api/device/push` with `kind: webpush`).
   On iPhone this exists only in the home-screen app (iOS 16.4+); in a Safari

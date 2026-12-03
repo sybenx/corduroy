@@ -1,4 +1,4 @@
-// Corduroy service worker: the map opens with no signal, and chat alerts
+// Hesh service worker: the map opens with no signal, and chat alerts
 // arrive on the home-screen app.
 //
 // - App shell (page, scripts, styles, label font, icons): cached on install.
@@ -216,7 +216,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   let data = {};
   try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data ? event.data.text() : '' }; }
-  const title = data.title || 'Corduroy';
+  const title = data.title || 'Hesh';
   const options = {
     body: data.body || 'New message',
     tag: data.tag || 'corduroy-chat',
