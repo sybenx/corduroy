@@ -1,7 +1,7 @@
 import XCTest
 
-/// Runs and lifts (0.7.0), driven like a rider would: the small button under MAPS opens the
-/// resort's page, which is shared once it is up; wandering off to another page on the site shares
+/// Runs and lifts (0.7.0), driven like a rider would: Runs and lifts, under Open the map, opens
+/// the resort's page, which is shared once it is up; wandering off to another page on the site shares
 /// nothing; Refresh shares again; opening it again later shares again. Run by
 /// Tools/sim_status_test.py, which starts the mock server (it serves a made-up status page) and
 /// checks that exactly three reports came in, each saying what the page says.

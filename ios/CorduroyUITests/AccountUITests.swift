@@ -14,8 +14,8 @@ final class AccountUITests: XCTestCase {
                                "-CorduroyTestSkipSetup", "YES", "-CorduroyTestQuiet", "YES", "-CorduroyTestAvatar", "YES"]
         app.launch()
 
-        XCTAssertTrue(app.buttons["start-stop"].waitForExistence(timeout: 20), "the main screen with START")
-        XCTAssertTrue(app.buttons["maps"].exists)
+        XCTAssertTrue(app.buttons["start-stop"].waitForExistence(timeout: 20), "the main screen with Start skiing")
+        XCTAssertTrue(app.buttons["maps"].exists, "Open the map")
         let you = app.buttons["you"]
         XCTAssertTrue(you.waitForExistence(timeout: 10))
         // The test picture goes up right after joining; give it a moment.
@@ -24,7 +24,9 @@ final class AccountUITests: XCTestCase {
 
         let name = app.textFields["name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["remove-picture"].waitForExistence(timeout: 15), "the picture sent after joining")
+        let picture = app.buttons["pick-picture"]
+        XCTAssertTrue(waitForValue(picture, "Picture", timeout: 15), "the picture sent after joining")
+        XCTAssertTrue(app.buttons["copy-code"].exists, "the group code with Copy")
 
         replace(name, with: "Taken Name")
         app.buttons["save-name"].tap()
@@ -49,35 +51,75 @@ final class AccountUITests: XCTestCase {
         if !waitForValue(photos, "0", timeout: 3) { print(photos.debugDescription) }
         XCTAssertTrue(waitForValue(photos, "0", timeout: 10), "photos for the group only")
 
-        app.buttons["remove-picture"].tap()
-        XCTAssertTrue(waitUntilGone(app.buttons["remove-picture"], timeout: 10), "picture removed")
+        picture.tap()
+        // iOS shows the dialog's button twice in the tree (the sheet and its row): either will do.
+        let remove = app.buttons["Remove picture"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), "the picture menu")
+        remove.tap()
+        XCTAssertTrue(waitForValue(picture, "No picture", timeout: 10), "picture removed")
 
         app.buttons["done"].tap()
         XCTAssertTrue(app.buttons["start-stop"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Renamed Rider"].waitForExistence(timeout: 5), "the main screen shows the new name")
+        XCTAssertTrue(waitForLabel(app.buttons["you"], "You: Renamed Rider", timeout: 5), "the main screen has the new name")
         app.terminate()
     }
 
-    /// STOP never stops on a single tap: it asks first, so a pocket tap can't end the day.
+    /// Stop never stops on a single tap: it asks "Done for the day?" first, so a pocket tap can't
+    /// end the day. Run with the phone inside Test Peak, so START records right away.
     func testStopAsksFirst() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-CorduroyTestStart", "YES", "-CorduroyTestQuiet", "YES"]
         app.launch()
         let button = app.buttons["start-stop"]
         XCTAssertTrue(button.waitForExistence(timeout: 20))
-        XCTAssertTrue(waitForLabel(button, "Stop", timeout: 30), "tracking started")
+        XCTAssertTrue(waitForLabel(button, "Stop", timeout: 30), "recording started")
         button.tap()
         let confirm = app.buttons.matching(identifier: "confirm-stop").firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "a tap only asks")
+        XCTAssertTrue(app.staticTexts["Done for the day?"].exists)
         // Tap outside: nothing stops.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         XCTAssertTrue(waitUntilGone(confirm, timeout: 5))
-        XCTAssertEqual(button.label, "Stop", "still tracking")
+        XCTAssertEqual(button.label, "Stop", "still recording")
+        button.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        // "Keep recording" keeps it going too.
+        app.buttons["Keep recording"].tap()
+        XCTAssertTrue(waitUntilGone(confirm, timeout: 5))
+        XCTAssertEqual(button.label, "Stop", "still recording")
         button.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        XCTAssertTrue(waitForLabel(button, "Start", timeout: 10), "stopped after saying yes")
+        XCTAssertTrue(waitForLabel(button, "Start skiing", timeout: 10), "stopped after saying yes")
         app.terminate()
+    }
+
+    /// START away from every resort waits for one (0.8.0); Cancel ends the wait at once. Run with
+    /// the phone well away from Test Peak and Far Peak.
+    func testStartAwayWaitsAndCancels() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CorduroyTestStart", "YES", "-CorduroyTestQuiet", "YES"]
+        app.launch()
+        let button = app.buttons["start-stop"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        XCTAssertTrue(waitForLabel(button, "Cancel", timeout: 40), "waiting for the mountain")
+        XCTAssertTrue(app.staticTexts["Ready when you get there"].exists)
+        button.tap()
+        XCTAssertTrue(waitForLabel(button, "Start skiing", timeout: 10), "Cancel goes straight back")
+        app.terminate()
+    }
+
+    /// "Open the map" hands the web map to Safari (signed in through the link's #token).
+    func testOpenTheMap() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CorduroyTestQuiet", "YES"]
+        app.launch()
+        let maps = app.buttons["maps"]
+        XCTAssertTrue(maps.waitForExistence(timeout: 20))
+        XCTAssertEqual(maps.label, "Open the map")
+        maps.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20), "Safari opened the map")
     }
 
     private func waitForLabel(_ e: XCUIElement, _ label: String, timeout: TimeInterval) -> Bool {

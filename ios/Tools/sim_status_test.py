@@ -9,8 +9,8 @@ What it does:
      failure). Never shuts down a simulator it did not boot.
   2. Starts Tools/mock_server.py, which serves Test Peak's made-up status page (the feed set twice,
      numbers then names, like a Vail Resorts page) and lists it as Test Peak's `status_url`.
-  3. Builds and runs the UI test RunsAndLiftsUITests: open the page from the small button under
-     MAPS, wander to another page on the site, Refresh, close, open again.
+  3. Builds and runs the UI test RunsAndLiftsUITests: open the page from Runs and lifts under
+     Open the map, wander to another page on the site, Refresh, close, open again.
   4. Screenshots: the main screen with the button, and the Runs and lifts screen.
   5. Checks what the mock server got: exactly three reports (open, Refresh, open again), each a
      valid ResortStatusIn saying what the page says, as of the page's own time, nothing from the

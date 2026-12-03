@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for the Corduroy server, for testing the iPhone tracker in the simulator.
 
-Speaks just the calls the tracker makes (schema/openapi.yaml 0.7.0): group/riders, join,
+Speaks just the calls the tracker makes (schema/openapi.yaml 0.8.3): group/riders, join,
 tracker/config, live, events, points/batch, the chunked media upload (POST /api/media, HEAD and
 PATCH /api/media/{id}/{variant}), the rider's own details (GET/PATCH /api/me, PUT/DELETE
 /api/me/avatar, GET /api/group), and run and lift status (POST/GET /api/resorts/{id}/status).
@@ -9,7 +9,9 @@ Every request is logged as one JSON line, and anything that breaks the contract'
 with a "violation" field:
 
 - a riding ping without a fix, a reason on a non-stopped ping, a stopped ping without a reason
-- a live ping or a state/jump event without the session's `resort_id` (0.5.0)
+- a live ping or a state/jump event without the session's `resort_id` (0.5.0); while waiting
+  (0.8.0) the other way round: a waiting ping with a fix or a resort_id, and a waiting state
+  event that is not a drive-by's (it must name the resort left, 0.8.1)
 - any fix or point outside the boundary plus buffer
 - a batch that is not gzip NDJSON, or a line that is not a valid Point
 - a media chunk larger than max_chunk_bytes, an original sent before its preview is complete, a
@@ -19,7 +21,7 @@ with a "violation" field:
 
 The resorts are made up: Test Peak, a 2 km square in the North Pacific (30.0 N, 140.0 W) with a
 500 m buffer, and Far Peak, the same square 1 degree north. There is no trip to set up (0.5.0):
-START works at either. Tunables are fast so a full day plays out in minutes. Test Peak's status
+START works anywhere: away from both it waits (0.8.0). Tunables are fast so a full day plays out in minutes. Test Peak's status
 page is served here too (/test/status-page, made up like a Vail Resorts page: the feed set twice,
 numbers then names); `--status-url` points it elsewhere or, with "none", leaves it unset.
 
@@ -60,6 +62,7 @@ TUNABLES = {
     "move_radius_m": 30, "move_speed_mps": 1.5, "good_fix_accuracy_m": 20, "record_max_accuracy_m": 100,
     "paused_check_min_s": 5, "paused_check_max_s": 20, "gps_window_s": 10, "start_fix_timeout_s": 20,
     "watchdog_s": 600, "jump_freefall_g": 0.35, "jump_contact_g": 0.6, "jump_max_airtime_ms": 4000,
+    "waiting_check_s": 10, "drive_by_climb_m": 100,
 }
 FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
           "restart_blocked", "app_closed")
@@ -257,14 +260,15 @@ def check_resort_id(item, what):
     rid = item.get("resort_id")
     if rid is None:
         return [f"{what} without resort_id"]
-    if rid != RESORT_ID:
-        return [f"{what} with resort_id {rid}, not Test Peak where the session started"]
+    if rid not in (RESORT_ID, FAR_RESORT_ID):
+        return [f"{what} with resort_id {rid}, not a resort this server has"]
     return []
 
 
 def outside_by(lat, lon):
-    """Meters outside the square (0 inside), using the same flat approximation as the app."""
-    dn = (lat - CENTER_LAT) * M_PER_DEG_LAT
+    """Meters outside the nearer square (0 inside), using the same flat approximation as the app."""
+    center = CENTER_LAT + 1.0 if lat > CENTER_LAT + 0.5 else CENTER_LAT
+    dn = (lat - center) * M_PER_DEG_LAT
     de = (lon - CENTER_LON) * m_per_deg_lon(lat)
     ox = max(0.0, abs(de) - HALF_M)
     oy = max(0.0, abs(dn) - HALF_M)
@@ -356,7 +360,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(401, "unauthorized")
             dev = next((d for d, (r, _) in devices.items() if r == rid), None)
             write_log({"method": "GET", "path": u.path, "status": 200})
-            return self.reply(200, {"rider": riders[rid], "device_id": dev, "platform": "ios", "group": group()})
+            return self.reply(200, {"rider": riders[rid], "device_id": dev, "platform": "ios", "group": group(),
+                                    "group_code": CODE})
         if u.path == "/api/group":
             write_log({"method": "GET", "path": u.path, "status": 200})
             return self.reply(200, group())
@@ -453,7 +458,8 @@ class Handler(BaseHTTPRequestHandler):
             tokens[tok] = rid
             write_log({"method": "POST", "path": u.path, "status": 200, "rider": riders[rid]["name"],
                        "platform": req.get("platform"), "device_name": req.get("device_name")})
-            return self.reply(200, {"token": tok, "rider": riders[rid], "device_id": dev, "group": group()})
+            return self.reply(200, {"token": tok, "rider": riders[rid], "device_id": dev, "group": group(),
+                                    "group_code": CODE})
 
         rid = self.rider_for_token()
         if not rid:
@@ -466,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.error(422, "invalid")
             problems = []
             st = ping.get("state")
-            if st not in ("riding", "paused", "stopped"):
+            if st not in ("riding", "paused", "stopped", "waiting"):
                 problems.append(f"bad state {st}")
             if st == "riding" and "fix" not in ping:
                 problems.append("riding ping without fix")
@@ -478,7 +484,16 @@ class Handler(BaseHTTPRequestHandler):
                 problems.append("batt missing or not an integer")
             if "fault" in ping and ping["fault"] not in FAULTS:
                 problems.append(f"bad fault {ping['fault']}")
-            problems += check_resort_id(ping, "ping")
+            if st == "waiting":
+                # 0.8.0: no fix and no resort while waiting.
+                if "fix" in ping:
+                    problems.append("waiting ping with a fix")
+                if "resort_id" in ping:
+                    problems.append("waiting ping with a resort_id")
+            elif st == "stopped" and "resort_id" not in ping:
+                pass  # a stop from Waiting names no resort
+            else:
+                problems += check_resort_id(ping, "ping")
             if "fix" in ping:
                 problems += check_point(ping["fix"], "ping fix")
             entry = {"method": "POST", "path": u.path, "status": 204, "ping": ping}
@@ -508,10 +523,12 @@ class Handler(BaseHTTPRequestHandler):
                     events_seen.add(e["id"])
                     acc += 1
                     continue
-                if e.get("type") != "state" or e.get("state") not in ("riding", "paused", "stopped"):
+                if e.get("type") != "state" or e.get("state") not in ("riding", "paused", "stopped", "waiting"):
                     rej += 1
                     problems.append(f"bad event {e}")
                     continue
+                if e.get("state") == "waiting" and "resort_id" not in e:
+                    problems.append(f"waiting state event that is not a drive-by's: {e}")
                 if (e.get("state") == "stopped") != ("reason" in e):
                     problems.append(f"reason rule broken: {e}")
                 if "fault" in e and e["fault"] not in FAULTS:
@@ -860,7 +877,8 @@ def main():
     ap.add_argument("--log", default=None)
     ap.add_argument("--max-chunk", type=int, default=None, help="max_chunk_bytes to hand out (default 8 MiB)")
     ap.add_argument("--chunk-delay", type=float, default=0.0, help="seconds to wait on each media chunk")
-    ap.add_argument("--seed-rider", default=None, help='another rider already in the group, "Name|#color"')
+    ap.add_argument("--seed-rider", action="append", default=[],
+                    help='another rider already in the group, "Name|#color" (repeat for more)')
     ap.add_argument("--status-url", default=None,
                     help='Test Peak\'s status page (default: the made-up one served here; "none" leaves it unset)')
     args = ap.parse_args()
@@ -869,8 +887,8 @@ def main():
         STATUS_URL = f"http://{args.host}:{args.port}/test/status-page"
     elif args.status_url != "none":
         STATUS_URL = args.status_url
-    if args.seed_rider:
-        name, color = args.seed_rider.split("|")
+    for seed in args.seed_rider:
+        name, color = seed.split("|")
         sid = str(uuid.uuid4())
         riders[sid] = {"id": sid, "name": name, "color": color, "avatar_url": None, "media_public": True}
     global CHUNK_DELAY_S
