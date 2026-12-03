@@ -2,7 +2,7 @@
 // arrive on the home-screen app.
 //
 // - App shell (page, scripts, styles, label font, icons): cached on install.
-// - Resort package (manifest, boundary, runs, lifts, terrain, imagery): the
+// - Resort package (manifest, boundary, runs, lifts, trees, terrain, imagery): the
 //   page posts the manifest after it loads; every file is fetched whole into
 //   a cache named for the resort and its package version. Range requests for
 //   the tile archives are answered by slicing the cached file. A new
