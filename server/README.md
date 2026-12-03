@@ -110,6 +110,15 @@ organizer and can rename the group, change its code, make others organizers,
 remove a rider or a trip, and hide a resort (a test area only organizers
 see). Repairs from the CLI: `trip remove --id`, `resort remove --id`.
 
+### Run and lift status
+
+Riders share which runs and lifts are open: when someone opens the resort's
+own status page in the app, the app reads its lists and sends them to
+`POST /api/resorts/{id}/status`. The server keeps the newest, matches names
+to the map's runs and lifts, and tells open maps. Organizers set the page
+from the app, or: `resort set-status-url --id <resort> --url https://...`.
+Vail's is set already.
+
 ### Backups
 
 A snapshot of the database plus `secret.key` and `vapid.json` is written to

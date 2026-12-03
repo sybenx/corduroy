@@ -78,6 +78,11 @@ export class Hub {
     }
   }
 
+  /** Sends to every open map, whatever its group (resort-wide news). */
+  broadcastAll(ev: StreamEvent): void {
+    for (const groupId of [...this.groups.keys()]) this.broadcast(groupId, ev);
+  }
+
   close(): void {
     clearInterval(this.timer);
     for (const set of this.groups.values()) for (const c of set) c.res.end();

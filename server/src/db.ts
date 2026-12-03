@@ -264,6 +264,18 @@ const MIGRATIONS: string[] = [
   CREATE INDEX events_rider ON events(rider_id);
   CREATE INDEX messages_rider ON messages(rider_id);
   `,
+  // 8: contract 0.7.0. The resort's own status page, and the newest run and
+  // lift status riders shared from it.
+  `
+  ALTER TABLE resorts ADD COLUMN status_url TEXT;
+  UPDATE resorts SET status_url = 'https://www.vail.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx' WHERE lower(name) = 'vail' AND status_url IS NULL;
+  CREATE TABLE resort_status (
+    resort_id TEXT PRIMARY KEY,
+    source_time INTEGER NOT NULL,
+    received_at INTEGER NOT NULL,
+    body TEXT NOT NULL
+  );
+  `,
 ];
 
 /** Opens the database and brings it up to date (`upTo`: stop at that version, for tests). */
