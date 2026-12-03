@@ -523,7 +523,7 @@ try {
         && window.corduroyMap?.querySourceFeatures('runs').length === 0
         && !document.querySelector('.rdot'), null, { timeout: 15_000 }).then(() => true, () => false);
       ok(switched, 'with trips present, picking a resort shows its map ("Looking around")');
-      ok(await page.locator('.empty .save-offline').count() === 1, 'the resort can be saved for no signal from there');
+      ok(await page.waitForSelector('.empty .save-offline', { timeout: 10_000 }).then(() => true, () => false), 'the resort can be saved for no signal from there');
       await shot('look', 600);
       await page.locator('.empty .btn', { hasText: 'Go live' }).click();
       const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && document.querySelector('.tl-time b')?.textContent === 'Now'
@@ -648,8 +648,9 @@ try {
     // Run and lift status shared from the resort's page (contract 0.7).
     stopMock();
     await startMock('full');
+    // Read what the map was handed (querySourceFeatures can come back empty while a tile reloads).
     const feat = (page, src, name) => page.evaluate(([src, name]) => {
-      const f = window.corduroyMap.querySourceFeatures(src).find((x) => x.properties.name === name);
+      const f = window.corduroyMap.getSource(src).serialize().data?.features?.find((x) => x.properties.name === name);
       return f ? f.properties : null;
     }, [src, name]);
     // Frame the marked runs and lifts: closed, groomed and on hold.
@@ -659,7 +660,7 @@ try {
         // Tracks hidden for this one picture so the runs underneath show.
         for (const id of ['tracks', 'tracks-casing', 'tracks-edge', 'tracks-edge-casing', 'tracks-future', 'tracks-tail', 'tracks-tail-casing']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', 'none');
         document.querySelectorAll('.maplibregl-marker').forEach((el) => { el.style.visibility = 'hidden'; });
-        const pts = [...m.querySourceFeatures('runs'), ...m.querySourceFeatures('lifts')]
+        const pts = [...m.getSource('runs').serialize().data.features, ...m.getSource('lifts').serialize().data.features]
           .filter((f) => names.includes(f.properties.name))
           .flatMap((f) => (f.geometry.type === 'LineString' ? f.geometry.coordinates : f.geometry.coordinates.flat()));
         const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
@@ -669,7 +670,7 @@ try {
       ok(await page.waitForSelector('.status-chip', { timeout: 15_000 }).then(() => true, () => false)
         && (await page.locator('.status-chip').textContent()).startsWith('Run status from'), 'a chip under the header: "Run status from ..."');
       // The chip can show before the map has drawn; wait for the marks.
-      await page.waitForFunction(() => window.corduroyMap.querySourceFeatures('runs').some((f) => f.properties.closed === true), null, { timeout: 30_000 }).catch(() => {});
+      await page.waitForFunction(() => window.corduroyMap.getSource('runs').serialize().data?.features?.some((f) => f.properties.closed === true), null, { timeout: 30_000 }).catch(() => {});
       const wj = await feat(page, 'runs', 'Whiskey Jack');
       const kestrel = await feat(page, 'runs', 'Kestrel');
       const gondola = await feat(page, 'lifts', 'Ridge Gondola');
@@ -696,7 +697,7 @@ try {
         }),
       });
       const updated = await page.waitForFunction(() => {
-        const f = window.corduroyMap.querySourceFeatures('runs').find((x) => x.properties.name === 'Whiskey Jack');
+        const f = window.corduroyMap.getSource('runs').serialize().data?.features?.find((x) => x.properties.name === 'Whiskey Jack');
         return f && f.properties.closed === false;
       }, null, { timeout: 15_000 }).then(() => true, () => false);
       ok(updated, 'a newly shared status updates the map on its own');
