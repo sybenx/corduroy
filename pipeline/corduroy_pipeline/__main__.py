@@ -101,7 +101,8 @@ def compare_with_previous(prev_info_path: Path, info: dict) -> list[str]:
         return d
 
     for label, keys in (("runs", ("steps", "osm", "runs")), ("lifts", ("steps", "osm", "lifts")),
-                        ("boundary area km2", ("steps", "boundary", "area_km2"))):
+                        ("boundary area km2", ("steps", "boundary", "area_km2")),
+                        ("wooded area km2", ("steps", "osm", "trees_km2_in_boundary"))):
         a, b = get(old, *keys), get(info, *keys)
         if a and b is not None and b < 0.8 * a:
             drops.append(f"{label} fell from {a} to {b}")
@@ -165,12 +166,22 @@ def build(args) -> None:
     # 2. Runs and lifts ---------------------------------------------------
     t = time.time()
     empty = {"type": "FeatureCollection", "features": []}
-    runs, lifts = empty, empty
+    runs, lifts, trees = empty, empty, None
     if region:
         from . import osm
         pbf = pbf or osm.region_pbf(region, cache, refresh=args.refresh_osm, cached=args.cached_osm)
         margin = float(cfg.get("feature_margin_m", cfg["buffer_m"]))
-        runs, lifts, stats = osm.runs_and_lifts(pbf, work, geo.buffer_m(boundary, margin))
+        trees_margin = float(cfg.get("trees_margin_m", 1000))
+        runs, lifts, stats, woods = osm.runs_and_lifts(pbf, work, geo.buffer_m(boundary, margin),
+                                                       geo.buffer_m(boundary, trees_margin))
+        trees = woods["fc"]
+        u = woods["union"]
+        stats["trees"] = len(trees["features"])
+        stats["trees_km2_in_boundary"] = round(geo.area_km2(u.Intersection(boundary)), 2) if u else 0.0
+        stats["trees_share_of_boundary"] = round(stats["trees_km2_in_boundary"] / max(geo.area_km2(boundary), 1e-9), 3)
+        stats["trees_margin_m"] = trees_margin
+        if woods["broken"]:
+            stats["skipped"]["broken wooded area"] = woods["broken"]
         for fc in (runs, lifts):
             for f in fc["features"]:
                 f["geometry"]["coordinates"] = round_coords(f["geometry"]["coordinates"])
@@ -181,11 +192,14 @@ def build(args) -> None:
         if ATTR_OSM not in attribution:
             attribution.append(ATTR_OSM)
         log(f"osm: {stats['runs']} runs ({stats['runs_named']} named), "
-            f"{stats['lifts']} lifts ({stats['lifts_named']} named)")
+            f"{stats['lifts']} lifts ({stats['lifts_named']} named), "
+            f"{stats['trees']} wooded areas ({stats['trees_share_of_boundary']:.0%} of the boundary)")
     else:
         log("osm: no geofabrik_region, runs and lifts left empty")
     write_json(stage / "runs.geojson", runs, compact=True)
     write_json(stage / "lifts.geojson", lifts, compact=True)
+    if trees is not None:
+        write_json(stage / "trees.geojson", trees, compact=True)
     timings["osm_s"] = round(time.time() - t, 1)
 
     # Terrain and imagery cover the boundary plus a margin.
@@ -212,6 +226,7 @@ def build(args) -> None:
     # 5. Manifest ---------------------------------------------------------
     files = {}
     for key, name in (("boundary", "boundary.geojson"), ("runs", "runs.geojson"), ("lifts", "lifts.geojson"),
+                      ("trees", "trees.geojson"),
                       ("terrain", "terrain.pmtiles"), ("imagery", "imagery.pmtiles")):
         p = stage / name
         if p.exists():
