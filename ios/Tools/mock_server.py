@@ -137,7 +137,7 @@ def trip():
 
 
 def group():
-    return {"id": GROUP_ID, "name": "Test Group", "riders": list(riders.values())}
+    return {"id": GROUP_ID, "name": "Test Group", "palette": PALETTE, "riders": list(riders.values())}
 
 
 def write_log(entry):

@@ -12,20 +12,30 @@ final class AccountTests: XCTestCase {
 
     func testPaletteGreysOutOtherRidersColorsButNotMine() {
         let riders = [rider("me", "Me", "#e6194b"), rider("a", "Ann", "#3cb44b")]
-        let p = Account.palette(saved: ["#e6194b", "#3cb44b", "#4363d8"], riders: riders, me: "me")
+        let p = Account.palette(server: ["#e6194b", "#3cb44b", "#4363d8"], saved: nil, riders: riders, me: "me")
         XCTAssertEqual(p.map(\.color), ["#e6194b", "#3cb44b", "#4363d8"])
         XCTAssertNil(p[0].takenBy, "my own color is mine to keep")
         XCTAssertEqual(p[1].takenBy, "a")
         XCTAssertNil(p[2].takenBy)
     }
 
-    func testPaletteFallsBackToTheServersUsualOne() {
-        // A phone that joined before the app kept the group's palette.
+    func testTheServersPaletteWins() {
+        // 0.6.1: the group's palette as the server has it now, in its order, over what was kept at join.
+        let riders = [rider("me", "Me", "#e6194b")]
+        let p = Account.palette(server: ["#4363d8", "#e6194b"], saved: ["#e6194b", "#3cb44b"], riders: riders, me: "me")
+        XCTAssertEqual(p.map(\.color), ["#4363d8", "#e6194b"])
+        let kept = Account.palette(server: nil, saved: ["#e6194b", "#3cb44b"], riders: riders, me: "me")
+        XCTAssertEqual(kept.map(\.color), ["#e6194b", "#3cb44b"], "an older server: the palette kept at join")
+    }
+
+    func testPaletteFallsBackOnlyForAnOlderServer() {
+        // An older server and a phone that joined before the app kept the group's palette.
         let riders = [rider("me", "Me", "#e6194b"), rider("b", "Bo", "#123456")]
-        let p = Account.palette(saved: nil, riders: riders, me: "me")
+        let p = Account.palette(server: nil, saved: nil, riders: riders, me: "me")
         XCTAssertEqual(Array(p.prefix(12)).map(\.color), Account.defaultPalette)
         XCTAssertEqual(p.last?.color, "#123456", "a color someone uses is always shown")
         XCTAssertEqual(p.last?.takenBy, "b")
+        XCTAssertEqual(Account.palette(server: [], saved: nil, riders: riders, me: "me").count, 13, "an empty list is no palette")
     }
 
     func testPlainWords() {
@@ -81,5 +91,9 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(me.rider.name, "Ann")
         XCTAssertEqual(me.group.riders.count, 1)
         XCTAssertTrue(me.rider.mediaPublic)
+        XCTAssertNil(me.group.palette, "an older server sends no palette")
+        let current = ##"{"id":"g1","name":"Family","palette":["#e6194b","#3cb44b"],"riders":[]}"##
+        let g = try JSONDecoder().decode(GroupInfo.self, from: Data(current.utf8))
+        XCTAssertEqual(g.palette, ["#e6194b", "#3cb44b"])
     }
 }

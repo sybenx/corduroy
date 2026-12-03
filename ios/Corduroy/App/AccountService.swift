@@ -14,6 +14,8 @@ final class AccountService: ObservableObject {
     private let model: AppModel
     private let log: DebugLog
     private var riders: [Rider] = []
+    /// The group's palette from the server (0.6.1), once loaded.
+    private var serverPalette: [String]?
 
     /// Pictures go up at most this big on their longest side; the server crops and resizes anyway.
     static let pictureSide = 1024
@@ -35,8 +37,9 @@ final class AccountService: ObservableObject {
             let me = try await api.me()
             rider = me.rider
             riders = me.group.riders
+            serverPalette = me.group.palette
             loadProblem = nil
-            model.riderChanged(me.rider, group: me.group.name)
+            model.riderChanged(me.rider, group: me.group.name, palette: me.group.palette)
             refreshPalette()
         } catch {
             if (error as? APIClient.Failure)?.status == 401 { model.markUnauthorized() }
@@ -132,7 +135,7 @@ final class AccountService: ObservableObject {
             everyone.append(Rider(id: id.riderId, name: id.riderName, color: id.riderColor, avatarUrl: id.avatarUrl,
                                   mediaPublic: rider?.mediaPublic ?? true))
         }
-        palette = Account.palette(saved: id.palette, riders: everyone, me: id.riderId)
+        palette = Account.palette(server: serverPalette, saved: id.palette, riders: everyone, me: id.riderId)
     }
 
     #if DEBUG

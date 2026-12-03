@@ -188,7 +188,7 @@ final class AppModel: ObservableObject {
             let r = try await api.join(req)
             let id = Identity(server: api.base.absoluteString, token: r.token, riderId: r.rider.id,
                               riderName: r.rider.name, riderColor: r.rider.color, groupId: r.group.id,
-                              groupName: r.group.name, deviceId: r.deviceId, palette: lookedUpPalette,
+                              groupName: r.group.name, deviceId: r.deviceId, palette: r.group.palette ?? lookedUpPalette,
                               avatarUrl: r.rider.avatarUrl)
             try JSONFile.save(id, to: paths.identity)
             identity = id
@@ -204,12 +204,13 @@ final class AppModel: ObservableObject {
     }
 
     /// The rider changed on the server (the "You" screen): keep this phone's copy in step.
-    func riderChanged(_ r: Rider, group: String? = nil) {
+    func riderChanged(_ r: Rider, group: String? = nil, palette: [String]? = nil) {
         guard var id = identity, r.id == id.riderId else { return }
         id.riderName = r.name
         id.riderColor = r.color
         id.avatarUrl = r.avatarUrl
         if let group { id.groupName = group }
+        if let palette, !palette.isEmpty { id.palette = palette }
         guard id != identity else { return }
         do {
             try JSONFile.save(id, to: paths.identity)

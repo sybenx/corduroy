@@ -313,6 +313,9 @@ struct GroupInfo: Codable, Equatable {
     var id: String
     var name: String
     var riders: [Rider]
+    /// The colors this group's riders can pick, in display order (contract 0.6.1). Nil from an
+    /// older server.
+    var palette: [String]?
 }
 
 /// Contract `Me`: the rider and device this token belongs to, with the group.

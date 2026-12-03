@@ -2,18 +2,25 @@ import Foundation
 
 /// The "You" screen's rules, kept plain so they are tested on the Mac.
 enum Account {
-    /// The colors to offer, and which ones someone else already has. The group's own palette when
-    /// this phone saved it at join; otherwise the server's usual one plus every color in use.
-    static func palette(saved: [String]?, riders: [Rider], me: String) -> [PaletteColor] {
-        var colors = saved ?? defaultPalette
-        for r in riders where !colors.contains(r.color) { colors.append(r.color) }
+    /// The colors to offer, and which ones someone else already has: the group's palette as the
+    /// server gives it (contract 0.6.1), else the one this phone kept at join. Only for an older
+    /// server and a phone that joined before either: the server's usual palette plus every color in use.
+    static func palette(server: [String]?, saved: [String]?, riders: [Rider], me: String) -> [PaletteColor] {
+        let colors: [String]
+        if let list = server ?? saved, !list.isEmpty {
+            colors = list
+        } else {
+            var guess = defaultPalette
+            for r in riders where !guess.contains(r.color) { guess.append(r.color) }
+            colors = guess
+        }
         return colors.map { c in
             PaletteColor(color: c, takenBy: riders.first { $0.color == c && $0.id != me }?.id)
         }
     }
 
-    /// The server's usual palette (groups made without their own), for phones that joined before
-    /// the app kept the group's.
+    /// The server's usual palette (groups made without their own), only for an older server that
+    /// doesn't send the group's palette, to a phone that didn't keep it at join.
     static let defaultPalette = [
         "#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4",
         "#42d4f4", "#f032e6", "#bfef45", "#fabed4", "#469990", "#9a6324",
