@@ -41,16 +41,16 @@ enum InstallInfo {
 
     // MARK: - Words
 
-    /// "This install works until Sat, Dec 5, 3:12 PM."
+    /// "Hesh works until Sat, Dec 5, 3:12 PM."
     static func untilText(_ d: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
         let f = formatter(calendar, locale)
         f.setLocalizedDateFormatFromTemplate("EEEMMMdjmm")
-        return "This install works until \(f.string(from: d))."
+        return "Hesh works until \(f.string(from: d))."
     }
 
-    /// "This install stops working tomorrow at 3:12 PM. Plug the phone into the Mac and ..."
+    /// "Hesh stops working tomorrow at 3:12 PM. Plug the phone into the Mac and ..."
     static func warningText(_ d: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        "This install stops working \(dayAndTime(d, from: now, calendar: calendar, locale: locale)). "
+        "Hesh stops working \(dayAndTime(d, from: now, calendar: calendar, locale: locale)). "
             + "Plug the phone into the Mac and reinstall before then."
     }
 

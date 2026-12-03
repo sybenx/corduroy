@@ -49,7 +49,7 @@ final class InstallWordsTests: XCTestCase {
     func testUntilText() {
         // 2026-12-05 22:12 UTC is Saturday 3:12 PM in Denver.
         let text = InstallInfo.untilText(date("2026-12-05T22:12:00Z"), calendar: cal, locale: us)
-        XCTAssertTrue(text.hasPrefix("This install works until Sat, Dec 5"), text)
+        XCTAssertTrue(text.hasPrefix("Hesh works until Sat, Dec 5"), text)
         XCTAssertTrue(text.contains("3:12"), text)
         XCTAssertFalse(text.contains("\u{2014}"), "no em dashes")
     }
@@ -63,6 +63,6 @@ final class InstallWordsTests: XCTestCase {
         XCTAssertTrue(InstallInfo.dayAndTime(expires, from: dayBefore, calendar: cal, locale: us).hasPrefix("tomorrow at 3:12"))
         XCTAssertTrue(InstallInfo.dayAndTime(expires, from: twoBefore, calendar: cal, locale: us).hasPrefix("Saturday at 3:12"))
         let warning = InstallInfo.warningText(expires, now: dayBefore, calendar: cal, locale: us)
-        XCTAssertTrue(warning.hasPrefix("This install stops working tomorrow at 3:12"), warning)
+        XCTAssertTrue(warning.hasPrefix("Hesh stops working tomorrow at 3:12"), warning)
     }
 }

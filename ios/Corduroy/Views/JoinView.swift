@@ -26,7 +26,7 @@ struct JoinView: View {
                     }
                 }
             }
-            .navigationTitle(screen?.group.name ?? "Corduroy")
+            .navigationTitle(screen?.group.name ?? "Hesh")
             .toolbar {
                 if screen != nil {
                     ToolbarItem(placement: .cancellationAction) {

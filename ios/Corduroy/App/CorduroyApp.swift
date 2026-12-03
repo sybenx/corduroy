@@ -62,6 +62,6 @@ enum DeviceInfo {
 
     @MainActor
     static var summary: String {
-        "Corduroy \(appVersion), \(model), iOS \(UIDevice.current.systemVersion)"
+        "Hesh \(appVersion), \(model), iOS \(UIDevice.current.systemVersion)"
     }
 }

@@ -290,14 +290,14 @@ final class TrackerController: NSObject, ObservableObject {
         case .authorizedAlways, .authorizedWhenInUse:
             break
         default:
-            refusal = "Location is off for Corduroy. Turn it on in Settings, then tap START."
+            refusal = "Location is off for Hesh. Turn it on in Settings, then tap START."
             log.add("tracker", "START refused: location permission \(Texts.authName(manager.authorizationStatus))")
             return
         }
         if manager.accuracyAuthorization == .reducedAccuracy {
             await requestFullAccuracy()
             if manager.accuracyAuthorization == .reducedAccuracy {
-                refusal = "Turn on Precise Location for Corduroy in Settings, then tap START."
+                refusal = "Turn on Precise Location for Hesh in Settings, then tap START."
                 log.add("tracker", "START refused: approximate location only")
                 return
             }

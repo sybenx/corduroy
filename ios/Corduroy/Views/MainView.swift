@@ -291,7 +291,7 @@ struct MainView: View {
         }
         switch tracker.authStatus {
         case .denied, .restricted:
-            w.append(Warning(text: "Location is off for Corduroy, so it can't track.", fix: "Settings", action: settings))
+            w.append(Warning(text: "Location is off for Hesh, so it can't track.", fix: "Settings", action: settings))
         case .authorizedWhenInUse:
             w.append(Warning(text: "Location is set to While Using. Set it to Always so tracking can restart by itself.",
                              fix: "Settings", action: settings))
@@ -305,14 +305,14 @@ struct MainView: View {
             w.append(Warning(text: InstallInfo.warningText(d, now: Date()), fix: nil, action: nil))
         }
         if AppServices.shared.store == nil {
-            w.append(Warning(text: "Corduroy can't save your track on this phone. Restart the phone, then open Corduroy.",
+            w.append(Warning(text: "Hesh can't save your track on this phone. Restart the phone, then open Hesh.",
                              fix: nil, action: nil))
         }
         if notifier.status == .denied {
             w.append(Warning(text: "Notifications are off, so you won't hear when tracking ends.", fix: "Settings", action: settings))
         }
         if tracker.backgroundRefresh != .available && !tracker.lowPowerMode {
-            w.append(Warning(text: "Background App Refresh is off. Turn it on so Corduroy can restart by itself if your phone closes it.",
+            w.append(Warning(text: "Background App Refresh is off. Turn it on so Hesh can restart by itself if your phone closes it.",
                              fix: "Settings", action: settings))
         }
         if tracker.motionStatus == .denied || tracker.motionStatus == .restricted {
@@ -320,7 +320,7 @@ struct MainView: View {
                              fix: "Settings", action: settings))
         }
         if tracker.lowPowerMode {
-            w.append(Warning(text: "Low Power Mode is on. Tracking works, but if your phone closes Corduroy it can't restart by itself.",
+            w.append(Warning(text: "Low Power Mode is on. Tracking works, but if your phone closes Hesh it can't restart by itself.",
                              fix: nil, action: nil))
         }
         if let off = model.clockOffsetS, abs(off) > 120 {
