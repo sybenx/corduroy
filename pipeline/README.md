@@ -64,7 +64,8 @@ Folders (both outside the repo by default):
 
 - `CORDUROY_CACHE` (default `~/corduroy-data/pipeline-cache`): the Geofabrik
   extract (reused for 20 hours; Geofabrik refreshes daily, `--refresh-osm`
-  forces a new one), the elevation and photo mosaics (one set per resort in
+  forces a new one, `--cached-osm` keeps the one on disk whatever its age),
+  the elevation and photo mosaics (one set per resort in
   `terrain/<slug>/` and `imagery/<slug>/`; a build deletes the older ones) and
   the last answer from each data catalog (`catalog/`, used if a catalog is down).
 - `CORDUROY_OUT` (default `~/corduroy-data/packages`).
