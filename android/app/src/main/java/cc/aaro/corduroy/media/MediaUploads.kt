@@ -97,8 +97,9 @@ object MediaPrep {
      * outside the area it is never sent.
      */
     fun placement(c: Context, row: MediaRow): MediaRules.Placement {
-        val cfg = Prefs(c).config()
-        return MediaRules.placement(position(c, row), cfg?.area, cfg?.trip?.bufferM ?: 0.0)
+        // The session resort's boundary plus buffer (contract 0.5): saved with the session at START.
+        val resort = Prefs(c).sessionResort()
+        return MediaRules.placement(position(c, row), resort?.area, resort?.bufferM ?: 0.0)
     }
 
     private fun position(c: Context, row: MediaRow): Pair<Double, Double>? {

@@ -83,6 +83,13 @@ class Prefs(context: Context) {
 
     // ---------------------------------------------------------------- session
 
+    /** The session resort, boundary included: saved once at START (and when its map is updated). */
+    var sessionResortJson: String?
+        get() = p.getString("sessionResort", null)
+        set(v) = p.edit().putString("sessionResort", v).commit().let { }
+
+    fun sessionResort(): cc.aaro.corduroy.core.ResortInfo? = sessionResortJson?.let { Json.parseResort(it) }
+
     fun saveSession(s: Session) {
         p.edit().putString("session", Json.session(s)).commit()
     }
