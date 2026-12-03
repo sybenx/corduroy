@@ -202,6 +202,35 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(h.start(), .alreadyTracking)
     }
 
+    func testStartWithoutAFixChecksRightAway() {
+        // Slow GPS at the lift: no fix within start_fix_timeout_s. The first check runs now, not a
+        // full waiting_check_s later, so the first run isn't missed.
+        let h = Harness()
+        XCTAssertNil(h.startWithoutFix())
+        XCTAssertEqual(h.m.state, .waiting)
+        XCTAssertEqual(h.m.s.window?.purpose, .check)
+        XCTAssertEqual(h.m.gpsMode, .high)
+        XCTAssertEqual(h.pings.map(\.state), [.waiting], "the usual ping on entering Waiting")
+        h.advance(12); h.feedHere()
+        XCTAssertEqual(h.m.state, .riding)
+        XCTAssertEqual(h.transitions.last?.2.kind, .arrived)
+
+        // Still nothing: after that check, the usual gap and the ping after it.
+        let slow = Harness()
+        slow.startWithoutFix()
+        slow.clear()
+        slow.advance(30); slow.tick()
+        XCTAssertNil(slow.m.s.window)
+        XCTAssertEqual(slow.m.s.nextWindowAt, slow.now + 300_000)
+        XCTAssertEqual(slow.pings.map(\.state), [.waiting])
+
+        // A fix clearly outside every resort keeps the full gap.
+        let away = Harness()
+        away.startWaiting()
+        XCTAssertNil(away.m.s.window)
+        XCTAssertEqual(away.m.s.nextWindowAt, away.now + 300_000)
+    }
+
     // MARK: - How Waiting ends
 
     func testCancelWhileWaiting() {
@@ -356,6 +385,18 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(h.m.s.nextWindowAt, h.now + 60_000, "a shorter interval applies at once")
     }
 
+    func testWaitingPicksUpNewResortsFromTheServer() {
+        // A fresh config while waiting (the app fetches one on launch, back on screen and back
+        // online) applies at once: a resort added since START can be arrived at.
+        let h = Harness()
+        XCTAssertNil(h.start(north: 20_000))
+        XCTAssertEqual(h.m.state, .waiting, "Far Peak isn't on the server yet")
+        h.m.setConfig(twoResorts, now: h.now)
+        h.checkAt(north: 20_000)
+        XCTAssertEqual(h.m.state, .riding)
+        XCTAssertEqual(h.m.s.sessionResort?.resort.name, "Far Peak")
+    }
+
     // MARK: - Drive-by (0.8.1)
 
     func testDriveByGoesBackToWaiting() {
@@ -367,6 +408,8 @@ final class WaitingTests: XCTestCase {
         // On the road north past Test Peak toward Far Peak at 25 m/s, on the flat.
         h.run(seconds: 600) { i in (Double(i) * 25, 0) }
         XCTAssertEqual(h.m.state, .waiting, "the outside rule sends a drive-by back to waiting")
+        XCTAssertNil(h.m.s.window, "a drive-by keeps the full gap before its first check")
+        XCTAssertEqual(h.m.s.nextWindowAt, h.now + 300_000)
         XCTAssertEqual(h.transitions.last?.0, .riding)
         XCTAssertEqual(h.transitions.last?.2.kind, .droveBy)
         XCTAssertTrue(h.notifies.isEmpty, "not a stop")

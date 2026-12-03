@@ -247,7 +247,8 @@ iOS suspends apps it thinks are idle. The tracker never gives it the chance:
   whose day isn't over brings the next check forward (at most every half interval). With Always,
   a region around each of the nearest resorts (up to 19: the circle around the boundary plus
   buffer, as large as iOS allows) also triggers a check and relaunches the app if iOS ended it;
-  significant-change monitoring is the backstop. After a relaunch a check starts right away. The
+  significant-change monitoring is the backstop. After a relaunch, or a Start that found no fix in
+  time (slow GPS at the lift), a check starts right away. The
   safety net below covers Waiting too, timed from the next check due. Regions or significant
   changes alone were not enough: iOS would suspend the app between events, and the checks and
   pings would stop.
