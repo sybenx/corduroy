@@ -28,7 +28,8 @@ describe('messages', () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     const frames = listen();
     const id = randomUUID();
-    // A message is filed under the sender's trip that day.
+    // Nobody has ridden yet today: no trip to file under.
+    t.ctx.db.prepare('DELETE FROM trip_days').run();
     const before = await say(a, 'Leaving the house', Date.now() - 5000);
     expect(before.json().trip_id).toBeNull();
     await rode(t, a);
@@ -52,6 +53,10 @@ describe('messages', () => {
 
     const day = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json();
     expect(day.messages.map((m: { text: string }) => m.text)).toEqual(['Lunch at the top?', 'third']);
+
+    // Someone who did not ride today (chatting from the lodge) lands on the group's trip.
+    const c = await join(t, 'Cat', DEFAULT_PALETTE[2]);
+    expect((await say(c, 'Hot chocolate at the base?', now + 1000)).json().trip_id).toBe(t.trip.id);
 
     expect((await say(a, '   ')).statusCode).toBe(422);
     expect((await say(a, 'x'.repeat(2001))).statusCode).toBe(422);

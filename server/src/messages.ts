@@ -1,5 +1,6 @@
-// Group chat. Messages are always kept; a message is filed under the
-// sender's trip that day, else it has no trip.
+// Group chat. Messages are always kept. A message is filed under the
+// sender's trip that day, else the group's trip that day (so chat from the
+// lodge shows on the day's map), else it has no trip.
 import type { DB, Seq } from './db.js';
 import type { S } from './contract.js';
 import type { Hub } from './hub.js';
@@ -21,7 +22,7 @@ export class Messages {
     const id = body.id.toLowerCase();
     const prior = this.get(id);
     if (prior) return { message: prior, created: false };
-    const on = this.filing.riderTripOn(rider.id, rider.group_id, body.t);
+    const on = this.filing.riderTripOn(rider.id, rider.group_id, body.t) ?? this.filing.currentTripOn(rider.group_id, body.t);
     const at = on ? { tripId: on.trip.id, day: on.day } : null;
     this.db.prepare(
       'INSERT INTO messages (id, rider_id, group_id, trip_id, day, t, text, seq, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',

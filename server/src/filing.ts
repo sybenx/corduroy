@@ -146,11 +146,16 @@ export class Filing {
 
   /** The group's current trip with the latest data: someone rode there today. */
   currentTrip(groupId: string, now = Date.now()): TripRow | null {
-    let best: { trip: TripRow; last: number } | null = null;
-    for (const { trip, day } of this.tripsOn(groupId, now)) {
+    return this.currentTripOn(groupId, now)?.trip ?? null;
+  }
+
+  /** The group's trip with a ride day on the local date of `t` (latest data if several), with that date. */
+  currentTripOn(groupId: string, t: number): { trip: TripRow; day: string } | null {
+    let best: { trip: TripRow; day: string; last: number } | null = null;
+    for (const { trip, day } of this.tripsOn(groupId, t)) {
       const last = (this.db.prepare('SELECT MAX(t) AS m FROM points WHERE trip_id = ? AND day = ?').get(trip.id, day) as { m: number | null }).m ?? 0;
-      if (!best || last > best.last) best = { trip, last };
+      if (!best || last > best.last) best = { trip, day, last };
     }
-    return best?.trip ?? null;
+    return best ? { trip: best.trip, day: best.day } : null;
   }
 }

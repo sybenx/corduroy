@@ -145,8 +145,9 @@ stops after the backfill. Ctrl-C sends the last batch and a stopped ping.
   whose boundary plus buffer contains it, on that resort's local date, and
   that ride day joins the group's trip there within `trip_gap_days`, or
   starts a new one. Points in no resort are counted as `dropped`. Events
-  file by the session `resort_id` the phone sends, media and messages by the
-  trip the rider is on that day.
+  file by the session `resort_id` the phone sends, media by the trip the
+  rider is on that day, and messages by the sender's trip that day, else
+  the group's trip that day (chat from the lodge shows on the map).
 - Points are keyed by rider, source and time, so a live fix and the same fix
   in a later batch are stored once. Batch ids, event ids and device ids make
   retries safe.
