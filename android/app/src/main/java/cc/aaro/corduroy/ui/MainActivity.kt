@@ -51,6 +51,19 @@ class MainActivity : ComponentActivity() {
         Updater.onTap(this)
     }
 
+    override fun onStop() {
+        super.onStop()
+        // The only screen is gone (not a rotation): a waiting update can go in now.
+        if (!isChangingConfigurations) Updater.onLeftScreen(this)
+    }
+
+    /** Every screen this app opens (pickers, Settings, share, links) passes here. */
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun startActivityForResult(intent: android.content.Intent, requestCode: Int, options: Bundle?) {
+        Updater.ownLaunchAt = android.os.SystemClock.elapsedRealtime()
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
     override fun onPause() {
         Updater.foreground = false
         super.onPause()

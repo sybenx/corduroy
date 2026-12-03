@@ -76,6 +76,20 @@ object UpdateRules {
     fun skipped(release: Release, skipCode: Long, skipSha: String?): Boolean =
         skipSha != null && release.versionCode == skipCode && release.sha256.trim().lowercase() == skipSha.trim().lowercase()
 
+    /**
+     * A screen of ours that opens something else (a picker, Settings, the
+     * share sheet) also takes the app off the screen; that is not leaving.
+     */
+    const val OWN_LAUNCH_GRACE_MS = 3_000L
+
+    /**
+     * The app just left the screen: install the waiting update now? Only with
+     * a newer download ready, nothing recording (or paused on a charger), and
+     * when the rider left rather than opened something from the app.
+     */
+    fun installOnLeave(readyCode: Long, installedCode: Long, state: TrackerState, charging: Boolean, msSinceOwnLaunch: Long): Boolean =
+        readyCode > installedCode && mayInstallNow(state, charging) && msSinceOwnLaunch >= OWN_LAUNCH_GRACE_MS
+
     /** Never mid-run: install when nothing is recording, or while paused on a charger. */
     fun mayInstallNow(state: TrackerState, charging: Boolean): Boolean =
         !state.active || (state == TrackerState.PAUSED && charging)
