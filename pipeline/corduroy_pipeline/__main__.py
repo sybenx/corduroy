@@ -143,7 +143,7 @@ def build(args) -> None:
         from . import osm
         if not region:
             raise SystemExit("an OSM boundary needs geofabrik_region")
-        pbf = osm.region_pbf(region, cache, refresh=args.refresh_osm)
+        pbf = osm.region_pbf(region, cache, refresh=args.refresh_osm, cached=args.cached_osm)
         q = b["osm_winter_sports_area"]
         names = q.get("names") or ([q["name"]] if q.get("name") else [])
         boundary, parts = osm.winter_sports_boundary(pbf, work, names, q.get("ids", []))
@@ -168,7 +168,7 @@ def build(args) -> None:
     runs, lifts = empty, empty
     if region:
         from . import osm
-        pbf = pbf or osm.region_pbf(region, cache, refresh=args.refresh_osm)
+        pbf = pbf or osm.region_pbf(region, cache, refresh=args.refresh_osm, cached=args.cached_osm)
         margin = float(cfg.get("feature_margin_m", cfg["buffer_m"]))
         runs, lifts, stats = osm.runs_and_lifts(pbf, work, geo.buffer_m(boundary, margin))
         for fc in (runs, lifts):
@@ -282,6 +282,8 @@ def main(argv=None) -> None:
     b.add_argument("--force", action="store_true",
                    help="replace the previous package even if runs, lifts, area or lidar coverage fell sharply")
     b.add_argument("--refresh-osm", action="store_true", help="download the Geofabrik extract even if cached")
+    b.add_argument("--cached-osm", action="store_true",
+                   help="use the Geofabrik extract on disk whatever its age (download only if missing)")
     b.add_argument("--cache", default=str(DEFAULT_CACHE))
     b.add_argument("--out", default=str(DEFAULT_OUT))
     args = ap.parse_args(argv)

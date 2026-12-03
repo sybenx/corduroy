@@ -33,6 +33,7 @@ DS_1M = "Digital Elevation Model (DEM) 1 meter"
 DS_13 = "National Elevation Dataset (NED) 1/3 arc-second"
 NODATA = -9999.0
 TILE_PX = 512
+FEATHER_PX = 64  # blend width at the lidar and fine-mosaic edges, in max-zoom pixels
 
 
 def tnm_products(dataset: str, bbox: list[float], cache: Path) -> list[dict]:
@@ -116,10 +117,12 @@ def _boundary_mask(boundary: ogr.Geometry, ds: gdal.Dataset) -> np.ndarray:
 def fine_mosaic(folder: Path, boundary: ogr.Geometry, extent: list[float], zmax: int,
                 cells: list[dict], lidar: list[dict]) -> tuple[Path, dict]:
     """10 m DEM upsampled, with 1 m lidar averaged over it where it exists,
-    on the max-zoom pixel grid."""
+    on the max-zoom pixel grid. Band 2 is a blend weight that ramps from 0 at
+    the mosaic's edge to 1 a short way in, so the tiles fade into the wider
+    10 m model instead of stepping."""
     merc = aligned_bounds(zmax, bbox_to_merc(extent))
     res = pixel_size(zmax, TILE_PX)
-    key = short_hash({"b": [round(v, 2) for v in merc], "r": res,
+    key = short_hash({"v": 2, "b": [round(v, 2) for v in merc], "r": res,
                       "c": [c["downloadURL"] for c in cells],
                       "l": [t["downloadURL"] for t in lidar]})
     out = cache_file(folder, f"fine_{key}.tif")
@@ -140,7 +143,10 @@ def fine_mosaic(folder: Path, boundary: ogr.Geometry, extent: list[float], zmax:
         _warp_to(lid_path, _vsi(lidar), merc, res, "average")
         lid = gdal.Open(str(lid_path)).ReadAsArray().astype(np.float32)
         has = lid > NODATA / 2
-        dem = np.where(has, lid, dem)
+        # Fade lidar in over FEATHER_PX where it starts, so its edge leaves no step.
+        w = np.clip(2 * box_blur(has.astype(np.float32), FEATHER_PX // 2) - 1, 0, 1) * has
+        both = has & (dem > NODATA / 2)
+        dem = np.where(both, w * lid + (1 - w) * dem, np.where(has, lid, dem))
         mask = _boundary_mask(boundary, gdal.Open(str(base)))
         inside = mask.sum()
         info["lidar_boundary_coverage"] = round(float((has & mask).sum() / inside), 4) if inside else 0.0
@@ -151,13 +157,19 @@ def fine_mosaic(folder: Path, boundary: ogr.Geometry, extent: list[float], zmax:
     src = gdal.Open(str(base))
     tmp = out.with_suffix(".part.tif")
     dst = gdal.GetDriverByName("GTiff").Create(
-        str(tmp), src.RasterXSize, src.RasterYSize, 1, gdal.GDT_Float32,
-        options=["TILED=YES", "COMPRESS=DEFLATE", "PREDICTOR=3"])
+        str(tmp), src.RasterXSize, src.RasterYSize, 2, gdal.GDT_Float32,
+        options=["TILED=YES", "COMPRESS=DEFLATE", "PREDICTOR=3", "INTERLEAVE=BAND"])
     dst.SetGeoTransform(src.GetGeoTransform())
     dst.SetProjection(src.GetProjection())
     band = dst.GetRasterBand(1)
     band.SetNoDataValue(NODATA)
     band.WriteArray(dem)
+    rows, cols = dem.shape
+    edge = np.minimum.outer(np.minimum(np.arange(rows), np.arange(rows)[::-1]),
+                            np.minimum(np.arange(cols), np.arange(cols)[::-1]))
+    weight = np.clip(edge / float(FEATHER_PX), 0, 1).astype(np.float32)
+    weight[dem <= NODATA / 2] = 0
+    dst.GetRasterBand(2).WriteArray(weight)
     valid = dem[dem > NODATA / 2]
     if valid.size:
         info["elevation_m"] = [round(float(valid.min()), 1), round(float(valid.max()), 1)]
@@ -169,19 +181,30 @@ def fine_mosaic(folder: Path, boundary: ogr.Geometry, extent: list[float], zmax:
     return out, info
 
 
-def coarse_mosaic(folder: Path, bounds, cells: list[dict], res: float) -> Path:
-    """Low-resolution DEM over every tile of the lowest zoom (3857 bounds),
-    so the low zooms show real ground to their edges."""
-    key = short_hash({"b": [round(v) for v in bounds], "r": res, "c": [c["downloadURL"] for c in cells]})
-    out = cache_file(folder, f"coarse_{key}.tif")
+def dem_mosaic(folder: Path, name: str, bounds, cells: list[dict], res: float, resample: str) -> Path:
+    """The 1/3 arc-second DEM over 3857 bounds at res, cached."""
+    key = short_hash({"b": [round(v) for v in bounds], "r": res, "s": resample,
+                      "c": [c["downloadURL"] for c in cells]})
+    out = cache_file(folder, f"{name}_{key}.tif")
     if out.exists():
         log(f"cached: {out.name}")
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    log(f"terrain: wide low-res DEM ({res:.0f} m, {len(cells)} cells)")
-    _warp_to(out, _vsi(cells), bounds, res, "average")
+    log(f"terrain: {name} 10 m DEM layer ({res:.0f} m, {len(cells)} cells)")
+    _warp_to(out, _vsi(cells), bounds, res, resample)
     _overviews(out)
     return out
+
+
+def box_blur(a: np.ndarray, r: int) -> np.ndarray:
+    """Mean over a (2r+1) square, edges extended; numpy only."""
+    if r <= 0:
+        return a
+    k = 2 * r + 1
+    c = np.cumsum(np.pad(a, ((r + 1, r), (0, 0)), mode="edge"), axis=0)
+    a = (c[k:] - c[:-k]) / k
+    c = np.cumsum(np.pad(a, ((0, 0), (r + 1, r)), mode="edge"), axis=1)
+    return (c[:, k:] - c[:, :-k]) / k
 
 
 def _project(item: dict) -> str:
@@ -214,14 +237,36 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     zmax = int(cfg.get("max_zoom") or (14 if lidar else 13))
     fine_cells = latest_13_cells(extent, cache)
 
+    # Three layers, coarse to fine. Every tile from z(mid) up lies inside the
+    # 10 m layer, so nothing coarser is ever stretched over a zoomed-in tile.
+    zmid = max(zmin, min(11, zmax))
+    mid_merc = aligned_bounds(zmid, bbox_to_merc(extent))
+    mid_cells = latest_13_cells(merc_to_bbox(mid_merc), cache)
+    mid_res = pixel_size(13, TILE_PX)  # ~10 m, the DEM's own detail
     fine, info = fine_mosaic(folder, boundary, extent, zmax, fine_cells, lidar)
-    coarse = coarse_mosaic(folder, wide_merc, cells, wide_res)
-    sources = [gdal.Open(str(coarse)), gdal.Open(str(fine))]
+    mid = dem_mosaic(folder, "mid", mid_merc, mid_cells, mid_res, "bilinear")
+    coarse = dem_mosaic(folder, "coarse", wide_merc, cells, wide_res, "average")
+    layers = [(gdal.Open(str(coarse)), wide_res), (gdal.Open(str(mid)), mid_res)]
+    fine_ds, fine_res = gdal.Open(str(fine)), pixel_size(zmax, TILE_PX)
+
+    def layer(ds, src_res, z, x, y, bands=1):
+        # Stretching a coarser layer: interpolate. Shrinking a finer one: average.
+        resample = "bilinear" if src_res >= pixel_size(z, TILE_PX) * 0.99 else "average"
+        return warp_tile([ds], z, x, y, TILE_PX, bands, resample, gdal.GDT_Float32,
+                         nodata=NODATA, src_nodata=NODATA)
 
     def render(z, x, y):
-        resample = "bilinear" if z >= zmax else "average"
-        arr = warp_tile(sources, z, x, y, TILE_PX, 1, resample, gdal.GDT_Float32,
-                        nodata=NODATA, src_nodata=NODATA)[0]
+        arr = None
+        for ds, src_res in reversed(layers):  # 10 m first; coarse only for what it misses
+            a = layer(ds, src_res, z, x, y)[0]
+            arr = a if arr is None else np.where(arr <= NODATA / 2, a, arr)
+            if (arr > NODATA / 2).all():
+                break
+        f, wt = layer(fine_ds, fine_res, z, x, y, bands=2)
+        has = f > NODATA / 2
+        wt = np.where(has, np.clip(wt, 0, 1), 0)
+        base_ok = arr > NODATA / 2
+        arr = np.where(has & base_ok, wt * f + (1 - wt) * arr, np.where(has, f, arr))
         bad = arr <= NODATA / 2
         if bad.all():
             return None
@@ -248,7 +293,7 @@ def build(boundary: ogr.Geometry, extent: list[float], cache: Path, work: Path,
     }
     log(f"terrain: tiling z{zmin}-z{zmax} (512 px, ~{ground_res(zmax, TILE_PX, lat):.1f} m/px at max zoom)")
     per_zoom = build_pmtiles(out, work, meta, range(zmin, zmax + 1), bbox_to_merc(extent), render)
-    prune(folder, [fine, fine.with_suffix(".json"), coarse])
+    prune(folder, [fine, fine.with_suffix(".json"), mid, coarse])
     info["manifest"] = {"tile_size": TILE_PX, "minzoom": zmin, "maxzoom": zmax, "encoding": "mapbox"}
     info.update({
         "min_zoom": zmin, "max_zoom": zmax, "tile_px": TILE_PX,

@@ -25,13 +25,14 @@ RUN_KEEP = ["name", "piste:type", "piste:difficulty", "piste:grooming"]
 LIFT_KEEP = ["name", "aerialway"]
 
 
-def region_pbf(region: str, cache: Path, max_age_h: float = 20, refresh: bool = False) -> Path:
+def region_pbf(region: str, cache: Path, max_age_h: float = 20, refresh: bool = False,
+               cached: bool = False) -> Path:
     """The Geofabrik extract for `region` (e.g. north-america/us/colorado).
     Geofabrik refreshes these daily; a copy younger than max_age_h is reused."""
     region = region.strip("/")
     dest = cache / "osm" / (region.replace("/", "_") + "-latest.osm.pbf")
     return download(f"{GEOFABRIK}/{region}-latest.osm.pbf", dest,
-                    max_age_s=0 if refresh else max_age_h * 3600)
+                    max_age_s=0 if refresh else None if cached else max_age_h * 3600)
 
 
 def extract_timestamp(pbf: Path) -> str | None:
