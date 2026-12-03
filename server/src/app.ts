@@ -16,6 +16,7 @@ import { packageDir, resortPackage } from './packages.js';
 import { Processor } from './processor.js';
 import { Store, type Auth, type GroupRow, type TripRow } from './store.js';
 import { ApiError } from './errors.js';
+import { androidRelease } from './android-release.js';
 import { isDate } from './time.js';
 import { MediaService } from './media.js';
 import { Messages } from './messages.js';
@@ -352,6 +353,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
     });
 
     api.get('/api/group', async (req) => store.groupView(groupParam(req.query)));
+    api.get('/api/app/android', async () => androidRelease(cfg.apkDir));
 
     // ---------------------------------------------------------- tracking
 

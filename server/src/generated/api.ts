@@ -612,6 +612,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/app/android": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The newest Android app on this server, for the app's own updater.
+         * @description The Android app checks this on launch and about every 6 hours. When
+         *     `version_code` is higher than its own, it downloads `url`, checks
+         *     `sha256`, and installs it with the system installer (the first update
+         *     after a browser install asks the rider once; later ones are silent).
+         */
+        get: operations["getAndroidRelease"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/push/vapid-key": {
         parameters: {
             query?: never;
@@ -1429,6 +1452,18 @@ export interface components {
             /** @description Firebase Cloud Messaging registration token (Android). */
             token?: string;
             subscription?: components["schemas"]["WebPushSubscription"];
+        };
+        AndroidRelease: {
+            version_code: number;
+            version_name: string;
+            /**
+             * Format: uri-reference
+             * @description Usually /corduroy.apk.
+             */
+            url: string;
+            /** Format: int64 */
+            bytes: number;
+            sha256: string;
         };
         /**
          * @description The payload of a chat alert. Web push sends it as the JSON message
@@ -2494,6 +2529,35 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getAndroidRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AndroidRelease"];
+                };
+            };
+            /** @description No Android app on this server yet (`not_found`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getVapidKey: {
