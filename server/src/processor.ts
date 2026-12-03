@@ -3,7 +3,7 @@
 import type { DB, Seq } from './db.js';
 import type { Hub } from './hub.js';
 import { resortFeatures } from './packages.js';
-import { processRiderDay, type ProcEvent, type ProcPoint, type Src } from './processing/index.js';
+import { processRiderDay, type ProcEvent, type ProcPoint, type ProcSegment, type ProcStats, type Src } from './processing/index.js';
 import type { Store } from './store.js';
 
 const SRC_NAMES: Src[] = ['phone', 'garmin', 'owntracks'];
@@ -71,6 +71,7 @@ export class Processor {
       if (!rows.length) {
         this.db.prepare('DELETE FROM segments WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
         this.db.prepare('DELETE FROM day_stats WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
+        this.db.prepare('DELETE FROM source_days WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
         return false;
       }
       const points: ProcPoint[] = rows.map((r) => {
@@ -90,7 +91,16 @@ export class Processor {
         return ev;
       });
       const started = Date.now();
-      const result = processRiderDay(points, events, resortFeatures(this.packagesDir, resort));
+      const features = resortFeatures(this.packagesDir, resort);
+      const result = processRiderDay(points, events, features);
+      // Phone and watch on their own too, when the day has both (0.8.4).
+      const bySource: Array<{ src: number; segments: ProcSegment[]; stats: ProcStats }> = [];
+      if (rows.some((r) => r.src === 0) && rows.some((r) => r.src === 1)) {
+        for (const src of [0, 1]) {
+          const own = processRiderDay(points.filter((pt) => pt.src === SRC_NAMES[src]), events, features);
+          bySource.push({ src, segments: own.segments, stats: own.stats });
+        }
+      }
       const took = Date.now() - started;
 
       // Which stored fixes the merged track uses, and any better altitude.
@@ -125,6 +135,9 @@ export class Processor {
              processed_seq = excluded.processed_seq, seq = excluded.seq,
              reset_seq = CASE WHEN excluded.reset_seq > 0 THEN excluded.reset_seq ELSE day_stats.reset_seq END`,
         ).run(key.riderId, key.tripId, key.day, st.vertical_m, st.distance_m, st.top_speed_mps, st.run_count, JSON.stringify(st.named_runs), st.biggest_air_ms, processedUntil, seq, seq, removed ? seq : 0);
+        this.db.prepare('DELETE FROM source_days WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
+        const insSrc = this.db.prepare('INSERT INTO source_days (rider_id, trip_id, day, src, stats, segments) VALUES (?, ?, ?, ?, ?, ?)');
+        for (const s of bySource) insSrc.run(key.riderId, key.tripId, key.day, s.src, JSON.stringify(s.stats), JSON.stringify(s.segments));
       })();
       this.log.info?.({ rider: key.riderId, day: key.day, points: rows.length, segments: result.segments.length, ms: took }, 'processed day');
       this.hub.broadcast(key.groupId, { type: 'day_updated', trip_id: key.tripId, date: key.day, rider_id: key.riderId });

@@ -298,6 +298,20 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX drive_bys_rider ON drive_bys(rider_id, start);
   `,
+  // 10: contract 0.8.4. For a rider-day with both phone and Garmin fixes,
+  // each source processed on its own (src 0 phone, 1 garmin), kept beside
+  // the merged segments and day_stats for a phone vs watch comparison.
+  `
+  CREATE TABLE source_days (
+    rider_id TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    src INTEGER NOT NULL,
+    stats TEXT NOT NULL,
+    segments TEXT NOT NULL,
+    PRIMARY KEY (rider_id, trip_id, day, src)
+  );
+  `,
 ];
 
 /** Opens the database and brings it up to date (`upTo`: stop at that version, for tests). */
