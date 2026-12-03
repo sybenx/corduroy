@@ -23,10 +23,16 @@ initToken();
 installNativeBridge();
 registerServiceWorker();
 
-if (location.pathname.replace(/\/+$/, '') === '/welcome') {
+const path = location.pathname.replace(/\/+$/, '');
+if (path === '/welcome') {
   document.documentElement.classList.add('page');
   document.title = 'Hesh Ski Tracker';
   render(<Welcome />, document.getElementById('ui')!);
+} else if (path === '/join') {
+  // Joining as a page of its own: the Android app's first screen, or a link.
+  document.documentElement.classList.add('page');
+  document.title = 'Join · Hesh';
+  void import('./ui/JoinFlow').then((m) => render(<m.JoinPage />, document.getElementById('ui')!));
 } else {
   void import('./mapApp').then((m) => m.startMap());
 }

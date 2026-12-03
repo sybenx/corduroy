@@ -410,6 +410,26 @@ function statsFor(riderId, segs, events) {
     run_count: runs.length,
     named_runs: named,
     biggest_air_ms: air.length ? Math.max(...air) : null,
+    // 0.8.0: runs and lifts plus short waits between them
+    on_snow_ms: segs.filter((s) => s.type !== 'idle').reduce((s, r) => s + (r.end - r.start), 0),
+  };
+}
+
+/**
+ * Phone vs watch (0.8.4) for the first rider, as if she wore a watch too: the
+ * phone misses one run and reads a little low, the watch misses one lift.
+ */
+function compareFor(riderId, segs) {
+  const mine = segs.filter((s) => s.type !== 'idle');
+  if (riderId !== RIDERS[0].id || mine.length < 6) return null;
+  const runs = mine.filter((s) => s.type === 'run'), lifts = mine.filter((s) => s.type === 'lift');
+  const phoneMiss = runs[2], watchMiss = lifts[1];
+  const phoneSegs = mine.filter((s) => s !== phoneMiss).map((s) => ({ ...s, start: s.start + 25_000, end: s.end + 9_000, vertical_m: Math.round(s.vertical_m * 0.95), distance_m: Math.round(s.distance_m * 0.97), top_speed_mps: +(s.top_speed_mps - 1.1).toFixed(1) }));
+  const watchSegs = mine.filter((s) => s !== watchMiss).map((s) => ({ ...s, start: s.start - 6_000, end: s.end + 4_000, vertical_m: Math.round(s.vertical_m * 1.01), top_speed_mps: +(s.top_speed_mps + 0.4).toFixed(1) }));
+  return {
+    rider_id: riderId,
+    phone: { stats: statsFor(riderId, phoneSegs, []), segments: phoneSegs },
+    watch: { stats: statsFor(riderId, watchSegs, []), segments: watchSegs },
   };
 }
 
@@ -522,6 +542,7 @@ function day(date, since, req) {
   const segs = win ? simulated().flatMap((r) => segmentsFor(r.id, win[0], win[1])) : [];
   const events = win ? simulated().flatMap((r) => eventsFor(r.id, segs.filter((s) => s.rider_id === r.id))) : [];
   const stats = win ? simulated().map((r) => statsFor(r.id, segs.filter((s) => s.rider_id === r.id), events.filter((e) => e.rider_id === r.id))) : [];
+  const compare = win ? simulated().map((r) => compareFor(r.id, segs.filter((s) => s.rider_id === r.id))).filter(Boolean) : [];
   const inDay = (ms) => localDate(ms) === date;
   const media = visibleMedia(req).filter((m) => inDay(m.taken_at) && (!since || m.taken_at > Number(since)));
   return {
@@ -536,9 +557,11 @@ function day(date, since, req) {
     ...(since ? { removed_media: [] } : {}),
     messages: MESSAGES.filter((m) => inDay(m.t) && (!since || m.t > Number(since))),
     stats,
+    ...(compare.length ? { compare } : {}),
     ...(isToday ? { last_seen: simulated().map((r) => lastSeen(r.id, now)) } : {}),
     processed_until: now - 15 * 60_000,
-    media_zip_url: media.length ? `/api/trips/${TRIP_ID}/days/${date}/media.zip${visibleMedia(req).some((m) => !m.public) ? '?sig=dev' : ''}` : null,
+    // The whole day's zip, also on a top-up (the contract: the day's originals, not just the new ones).
+    media_zip_url: visibleMedia(req).some((m) => inDay(m.taken_at)) ? `/api/trips/${TRIP_ID}/days/${date}/media.zip${visibleMedia(req).some((m) => !m.public) ? '?sig=dev' : ''}` : null,
   };
 }
 
@@ -678,6 +701,8 @@ const server = createServer(async (req, res) => {
       const result = {
         import_id: randomUUID(), points: outside ? 0 : 21_600, dropped: outside ? 9_000 : 120,
         start: now - 6 * 3600_000 - 10 * 60_000, end: now - 10 * 60_000, duplicate: false,
+        // 0.8.0: the ride days the file went to, with the rider's totals after the import
+        days: outside ? [] : [{ trip_id: TRIP_ID, date: localDate(now), run_count: 16, vertical_m: 6675 }],
       };
       FIT_SEEN.set(key, result);
       return json(res, 200, result);
@@ -767,7 +792,7 @@ const server = createServer(async (req, res) => {
     if (p === '/api/me') {
       const who = riderFor(req);
       if (!who) return err(res, 401, 'unauthorized', 'no token');
-      return json(res, 200, { rider: RIDERS.find((r) => r.id === who), device_id: 'd0000000-0000-4000-8000-000000000001', platform: 'web', group });
+      return json(res, 200, { rider: RIDERS.find((r) => r.id === who), device_id: 'd0000000-0000-4000-8000-000000000001', platform: 'web', group, group_code: CODE.value });
     }
     if (p === `/api/resorts/${RESORT_ID}/package`) {
       const files = {};
@@ -868,7 +893,7 @@ const server = createServer(async (req, res) => {
       }
       const token = `dev-token-${++joinN}`;
       TOKENS.set(token, rider.id);
-      const out = { token, rider, device_id: body.device_id, group };
+      const out = { token, rider, device_id: body.device_id, group, group_code: CODE.value };
       DEVICES.set(body.device_id, out);
       return json(res, 200, out);
     }

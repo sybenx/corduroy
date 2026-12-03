@@ -50,6 +50,8 @@ export interface RiderNow {
 export function lookOfLive(ls: LastSeen | undefined): Look {
   if (!ls) return 'none';
   if (ls.stale) return 'stale';
+  // Waiting for a mountain (0.8) stays 'waiting': no dot (riderNow), but the
+  // strip says "Waiting for the mountain".
   return ls.state;
 }
 
