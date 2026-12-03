@@ -6,12 +6,19 @@ day can, and checks the tracker either keeps going or tells the rider:
 
   low battery   -> fewer fixes and low_power, then a stop with a notification
   process death -> START_STICKY brings the service back, still Riding
-  location off  -> a notification, cleared when it comes back on
+  location off  -> a notification and "stopped (location_off)" on the map,
+                   both cleared when it comes back on
   no network    -> live pings fail quietly, the state event arrives later
   permission    -> revoked mid-day: a notification; opening the app resumes
+  stopblocked   -> precise location taken away: the map's Stop still ends the day
+  lookatonce    -> START that finds no position looks again at once
   reboot        -> the boot receiver resumes the day
 
 Usage: python3 android/tools/emulator_faults_test.py [drill ...]
+
+The app shows the fake server's test page; "Start skiing" and "Stop" there
+call the app's bridge the way the web map does, and "Tracker: <state>" is
+what the app pushed back.
 """
 
 import sys
@@ -20,8 +27,8 @@ import urllib.request
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from emulator_route_test import (  # noqa: E402
-    LAT0, LON0, PKG, SERVER_FROM_MAC, adb, app_log, emu, events, find, geo, prepare, server_state, step, tap,
-    ui_nodes, wait_for,
+    FAR, LAT0, LON0, PKG, SERVER_FROM_MAC, adb, app_log, button, emu, events, find, geo, locked, open_map,
+    page_line, pings, prepare, server_state, step, tap, ui_nodes, unlock, wait_for, wait_tracker,
 )
 
 
@@ -49,22 +56,20 @@ def open_app():
     for _ in range(3):
         if locked() or "mWakefulness=Asleep" in adb("shell", "dumpsys", "power", check=False):
             unlock()
-        adb("shell", "am", "start", "-n", f"{PKG}/.ui.MainActivity")
-        time.sleep(2)
-        if f"mCurrentFocus=Window{{" in (focus := adb("shell", "dumpsys", "window", check=False)) and PKG in \
-                next((l for l in focus.splitlines() if "mCurrentFocus" in l), ""):
+        try:
+            open_map()
             return
+        except AssertionError:
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")  # a system screen or Setup on top
 
 
 def start_tracking():
     geo(LAT0, LON0)
     open_app()
-    try:
-        tap(find(contains="Start recording", timeout=10))
-    except AssertionError:
-        pass  # already running
+    if not page_line("Tracker: ").startswith(("Tracker: recording", "Tracker: paused")):
+        button("Start skiing", timeout=10)
     wait_for("riding", lambda: events("riding"), 60)
-    find(text="Recording", timeout=20)
+    wait_tracker("recording", 20)
 
 
 def stop_tracking():
@@ -73,33 +78,11 @@ def stop_tracking():
             return
         open_app()
         try:
-            nodes = {n.get("text"): n for n in __import__("emulator_route_test").ui_nodes()}
-            if "Stop" in nodes:  # the confirm dialog is already up
-                tap(nodes["Stop"])
-            else:
-                tap(find(contains="Stop recording.", timeout=5))
-                time.sleep(1.5)
-                tap(find(text="Stop", timeout=5))
+            button("Stop", timeout=5)  # the web asks first; the bridge's stop() stops
         except AssertionError:
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
         time.sleep(3)
     wait_for("stopped", lambda: events("stopped"), 20)
-
-
-def locked():
-    return "isKeyguardShowing=true" in adb("shell", "dumpsys", "window", check=False)
-
-
-def unlock():
-    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-    time.sleep(1.5)
-    if not locked():
-        return  # just asleep: typing the PIN would land in the app
-    adb("shell", "wm", "dismiss-keyguard", check=False)
-    time.sleep(1)
-    adb("shell", "input", "text", "1234")
-    adb("shell", "input", "keyevent", "66")
-    time.sleep(2)
 
 
 def keep_moving(seconds):
@@ -122,8 +105,10 @@ def drill_battery():
     step("  low power: fixes every 30 s, flagged on the server")
     emu("power", "capacity", "8")
     wait_for("low battery stop", lambda: any(e.get("reason") == "low_battery" for e in events("stopped")), 30)
-    assert "battery at" in notification_text(), "no low battery notification"
-    step("  stopped under 10% with a notification")
+    assert "Recording stopped at" in notification_text(), "no low battery notification"
+    open_app()
+    wait_tracker("stopped (low_battery)", 20)
+    step("  stopped under 10% with a notification; the map shows why")
     emu("power", "capacity", "100")
     emu("power", "ac", "on")
     emu("power", "status", "charging")
@@ -152,10 +137,12 @@ def drill_location_off():
     start_tracking()
     adb("shell", "cmd", "location", "set-location-enabled", "false")
     wait_for("location off notification", lambda: "Location is off" in notification_text(), 20)
-    step("  notification shown")
+    wait_tracker("stopped (location_off)", 20)
+    step("  notification shown; the map says location is off")
     adb("shell", "cmd", "location", "set-location-enabled", "true")
     wait_for("notification cleared", lambda: "Location is off" not in notification_text(), 20)
-    step("  cleared when location came back")
+    wait_tracker("recording", 20)
+    step("  both cleared when location came back")
     stop_tracking()
 
 
@@ -189,8 +176,54 @@ def drill_permission():
     adb("shell", "pm", "grant", PKG, "android.permission.ACCESS_COARSE_LOCATION", check=False)
     open_app()
     wait_for("resumed on open", lambda: log_has("resuming", n) or log_has("Picked up", n), 30)
-    find(text="Recording", timeout=20)
+    wait_tracker("recording", 20)
     step("  opening the app resumed the day")
+    stop_tracking()
+
+
+def drill_stop_without_precise():
+    """Precise location taken away mid-day (Approximate): the map shows the day stopped with location
+    off, and its Stop still ends the day although the tracker itself can't run."""
+    step("stop without precise location drill")
+    reset_server()
+    start_tracking()
+    n = log_len()
+    adb("shell", "pm", "revoke", PKG, "android.permission.ACCESS_FINE_LOCATION")  # Approximate stays
+    open_app()
+    wait_tracker("stopped (location_off)", 30)
+    step("  the map shows the day stopped with location off")
+    before = pid()
+    button("Stop", timeout=10)
+    wait_for("a stopped event (user)", lambda: any(e.get("reason") == "user" for e in events("stopped")), 30)
+    wait_tracker("stopped (user)", 20)
+    assert log_has("Stop while the tracker can't run", n), "the stop did not take the can't-run path"
+    wait_for("the tracker service gone",
+             lambda: "TrackerService" not in adb("shell", "dumpsys", "activity", "services", PKG, check=False), 20)
+    assert pid() == before, "the app restarted while stopping"
+    last = (pings() or [{}])[-1]
+    assert last.get("state") == "stopped", f"the last live ping should say stopped: {last}"
+    assert "precise location" not in notification_text(), "the precise location notice is still up"
+    step("  Stop ended the day: stopped event and ping on the server, service gone, notice cleared")
+    adb("shell", "pm", "grant", PKG, "android.permission.ACCESS_FINE_LOCATION")
+
+
+def drill_look_at_once():
+    """START that finds no position (here location is off) waits and looks again at once, not
+    waiting_check_s later; once location is back it records."""
+    step("START without a position drill")
+    reset_server()
+    geo(LAT0, LON0)
+    adb("shell", "cmd", "location", "set-location-enabled", "false")
+    open_app()
+    n = log_len()
+    button("Start skiing", timeout=10)
+    wait_for("waiting", lambda: log_has("Waiting (Couldn't find your location yet)", n), 30)
+    wait_for("a check at once", lambda: log_has("Waiting check: GPS on", n), 10)
+    step("  waiting, and the first check ran at once")
+    adb("shell", "cmd", "location", "set-location-enabled", "true")
+    wait_for("riding once location is back", lambda: (geo(LAT0, LON0), events("riding"))[1], 90)
+    wait_tracker("recording", 20)
+    step("  recording as soon as location came back")
     stop_tracking()
 
 
@@ -216,13 +249,13 @@ def drill_dayover():
     (day over about 6 minutes out, paused checks every 30 s). Joins again first."""
     step("start outside, Doze while paused, day over drill")
     prepare(fresh=True)
-    geo(LAT0, LON0 + 0.05)  # about 4 km east
+    geo(*FAR)  # about 4 km east
     open_app()
-    tap(find(contains="Start recording", timeout=10))
-    find(contains="once you're at Test Peak", timeout=60)
-    assert not events(), "nothing may be sent when START is refused"
-    step("  START outside refused with a plain reason")
-    start_tracking()
+    button("Start skiing", timeout=10)
+    wait_tracker("waiting", 60)
+    assert not events(), "waiting sends no state event"
+    step("  Start outside waits for the mountain")
+    start_tracking()  # drives in: recording begins at the next waiting check
     n = log_len()
     end = time.time() + 40
     while time.time() < end and not log_has("Paused:", n):
@@ -239,8 +272,10 @@ def drill_dayover():
     adb("shell", "dumpsys", "deviceidle", "unforce")
     adb("shell", "dumpsys", "battery", "reset")
     wait_for("day over", lambda: any(e.get("reason") == "day_over" for e in events("stopped")), 360)
-    assert "Tracking ended for today" in notification_text(), "no day over notification"
-    step("  stopped at day over with a notification")
+    assert "Recording stopped for today" in notification_text(), "no day over notification"
+    open_app()
+    wait_tracker("stopped (day_over)", 20)
+    step("  stopped at day over with a notification; the map shows why")
 
 
 def drill_photo():
@@ -319,7 +354,7 @@ def drill_jump():
 
 
 def drill_setaside():
-    """A batch the server refuses for good is kept, shown on the main screen, and doesn't block the next."""
+    """A batch the server refuses for good is kept, counted in appInfo() for the map, and doesn't block the next."""
     step("set-aside batch drill")
     reset_server()
     start_tracking()
@@ -330,8 +365,12 @@ def drill_setaside():
         SERVER_FROM_MAC + "/debug/fail?path=/api/points/batch&count=1&status=422", method="POST"), timeout=5)
     stop_tracking()
     open_app()
-    find(contains="couldn't upload", timeout=60)
-    step("  refused batch kept and shown")
+
+    def set_aside():
+        m = __import__("re").search(r"set aside (\d+)", page_line("App: "))
+        return m and int(m.group(1)) > 0
+    wait_for("set-aside points in appInfo", set_aside, 60)
+    step("  refused batch kept and counted: " + page_line("App: ")[-30:])
     reset_server()  # stop_tracking waits for a fresh stopped event
     start_tracking()
     for i in range(8):
@@ -352,6 +391,8 @@ DRILLS = {
     "location": drill_location_off,
     "network": drill_no_network,
     "permission": drill_permission,
+    "stopblocked": drill_stop_without_precise,
+    "lookatonce": drill_look_at_once,
     "reboot": drill_reboot,
 }
 

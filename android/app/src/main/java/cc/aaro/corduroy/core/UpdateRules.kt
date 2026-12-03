@@ -90,26 +90,33 @@ object UpdateRules {
     fun installOnLeave(readyCode: Long, installedCode: Long, state: TrackerState, charging: Boolean, msSinceOwnLaunch: Long): Boolean =
         readyCode > installedCode && mayInstallNow(state, charging) && msSinceOwnLaunch >= OWN_LAUNCH_GRACE_MS
 
-    /** Never mid-run: install when nothing is recording, or while paused on a charger. */
+    /**
+     * Never mid-run: install when nothing is recording or waiting, or while
+     * paused on a charger. Not while waiting, even on a charger: that is the
+     * drive up on a car charger, and the install would end the tracker.
+     */
     fun mayInstallNow(state: TrackerState, charging: Boolean): Boolean =
-        !state.active || (state == TrackerState.PAUSED && charging)
+        !state.running || (state == TrackerState.PAUSED && charging)
 
     /** Where to download from: the release URL, relative to the server address unless absolute. */
     fun resolve(server: String, url: String): String =
         if (url.startsWith("http://") || url.startsWith("https://")) url
         else server.trimEnd('/') + "/" + url.trimStart('/')
 
-    /** The line behind the gear, e.g. "Hesh 0.3.7 · Up to date". */
+    /** The line in You, e.g. "Hesh 0.3.7 · Up to date". */
     fun statusLine(installedName: String, status: Status, newName: String?): String {
         val head = "Hesh $installedName"
-        return when (status) {
-            Status.UNKNOWN -> head
-            Status.UP_TO_DATE -> "$head · Up to date"
-            Status.UPDATING -> "$head · Updating…"
-            Status.WAITING_FOR_STOP -> "$head · ${newName?.let { "Updates to $it" } ?: "Updates"} when you stop recording"
-            Status.WAITING_FOR_CLOSE -> "$head · ${newName?.let { "Updates to $it" } ?: "Updates"} when you close the app"
-            Status.NEEDS_TAP -> "$head · An update is ready. Tap to install."
-            Status.FAILED -> "$head · Couldn't update. It tries again later."
-        }
+        return statusTail(status, newName)?.let { "$head · $it" } ?: head
+    }
+
+    /** The part after "Hesh 0.4.0 · " (the bridge's `update_line`); null while nothing is known yet. */
+    fun statusTail(status: Status, newName: String?): String? = when (status) {
+        Status.UNKNOWN -> null
+        Status.UP_TO_DATE -> "Up to date"
+        Status.UPDATING -> "Updating…"
+        Status.WAITING_FOR_STOP -> "${newName?.let { "Updates to $it" } ?: "Updates"} when you stop recording"
+        Status.WAITING_FOR_CLOSE -> "${newName?.let { "Updates to $it" } ?: "Updates"} when you close the app"
+        Status.NEEDS_TAP -> "An update is ready. Tap to install."
+        Status.FAILED -> "Couldn't update. It tries again later."
     }
 }

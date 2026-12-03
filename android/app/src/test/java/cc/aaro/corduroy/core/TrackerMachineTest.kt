@@ -10,6 +10,7 @@ import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.math.min
 
 /** A made-up resort far from anyone's home: a 2 km square in a wilderness. */
 private const val CLAT = 45.100
@@ -17,8 +18,10 @@ private const val CLON = -115.200
 private const val EAST_EDGE = -115.185
 private const val TZ = "America/Boise"
 
-class FakeClock(var t: Long) : Clock {
+/** The phone's own zone is Boise too unless a test says otherwise, so tests never depend on the build machine's zone. */
+class FakeClock(var t: Long, var z: ZoneId = ZoneId.of(TZ)) : Clock {
     override fun now() = t
+    override fun zone(): ZoneId = z
     fun advance(ms: Long) {
         t += ms
     }
@@ -57,6 +60,14 @@ class FakePorts : TrackerPorts {
     override fun live(ping: LivePing) {
         lives += ping
     }
+
+    /** Hold the answers to [liveThen] pings in [answers] (run them to answer), instead of answering at once. */
+    var holdAnswers = false
+    val answers = mutableListOf<() -> Unit>()
+    override fun liveThen(ping: LivePing, then: () -> Unit) {
+        lives += ping
+        if (holdAnswers) answers += then else then()
+    }
     override fun event(e: StateEvent) {
         events += e
     }
@@ -72,6 +83,10 @@ class FakePorts : TrackerPorts {
     }
     override fun wakeAt(t: Long?) {
         wake = t
+    }
+    var waitingChecks = 0
+    override fun waitingCheck() {
+        waitingChecks++
     }
     override fun finished() {
         finishedCount++
@@ -116,6 +131,10 @@ class TrackerMachineTest {
     /** 9:00 am resort time on the test day. */
     private val nineAm = ZonedDateTime.of(today.atTime(9, 0), ZoneId.of(TZ)).toInstant().toEpochMilli()
 
+    /** Day over at each resort on the test day: lifts close at 4:00 pm, plus 90 min, in the resort's own zone. */
+    private val peakOver = ZonedDateTime.of(today.atTime(17, 30), ZoneId.of(TZ)).toInstant().toEpochMilli()
+    private val ridgeOver = ZonedDateTime.of(today.atTime(17, 30), ZoneId.of("America/Los_Angeles")).toInstant().toEpochMilli()
+
     private lateinit var clock: FakeClock
     private lateinit var battery: FakeBattery
     private lateinit var ports: FakePorts
@@ -129,8 +148,15 @@ class TrackerMachineTest {
         m = TrackerMachine(clock, battery, ports)
     }
 
-    private fun fix(lat: Double = CLAT, lon: Double = CLON, acc: Double? = 5.0, spd: Double? = 0.0, spdAcc: Double? = null) =
-        Fix(t = clock.now(), lat = lat, lon = lon, alt = 2500.0, spd = spd, acc = acc, p = 750.0, spdAcc = spdAcc)
+    private fun fix(
+        lat: Double = CLAT,
+        lon: Double = CLON,
+        acc: Double? = 5.0,
+        spd: Double? = 0.0,
+        spdAcc: Double? = null,
+        alt: Double? = 2500.0,
+        p: Double? = 750.0,
+    ) = Fix(t = clock.now(), lat = lat, lon = lon, alt = alt, spd = spd, acc = acc, p = p, spdAcc = spdAcc)
 
     /** One fix per second for [seconds] (null = no fix that second), ticking like the service does. */
     private fun feed(seconds: Int, make: (Int) -> Fix?) {
@@ -176,44 +202,142 @@ class TrackerMachineTest {
         assertNotNull(ports.wake)
     }
 
-    @Test fun startOutsideEveryResortIsRefused() {
+    @Test fun startOutsideEveryResortWaits() {
+        // Contract 0.8.0: no longer refused. Waits, with GPS off between checks.
         val r = m.start(config, fix(lon = EAST_EDGE + 0.03)) // about 2.4 km east of the edge
-        assertTrue(r is StartResult.Refused)
-        assertEquals("You're not at a resort Hesh has a map for.", (r as StartResult.Refused).why)
-        assertEquals(TrackerState.OFF, m.session.state)
+        assertEquals(StartResult.Waiting, r)
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertNull(m.session.resortId)
+        assertNull(m.resort)
         assertFalse(ports.gpsOn)
-        assertTrue(ports.recorded.isEmpty() && ports.lives.isEmpty() && ports.events.isEmpty())
+        assertFalse(ports.motionArmed)
+        assertTrue(ports.recorded.isEmpty())
+        assertTrue("waiting goes by live ping only", ports.events.isEmpty())
+        val ping = ports.lives.single()
+        assertEquals(TrackerState.WAITING, ping.state)
+        assertNull(ping.fix)
+        assertNull(ping.resortId)
+        val json = Json.live(ping)
+        assertEquals("waiting", json.getString("state"))
+        assertFalse(json.has("fix") || json.has("resort_id") || json.has("reason"))
+        assertEquals(nineAm + tunables.waitingCheckS * 1000, m.session.nextCheckAt)
+        assertEquals("gives up when Test Peak's day is over", peakOver, m.session.waitEndsAt)
+        assertEquals(nineAm + tunables.waitingCheckS * 1000, ports.wake)
+        assertEquals(TrackerState.WAITING, ports.saved!!.state)
+        assertEquals(0, ports.finishedCount)
     }
 
     @Test fun startInsideBufferWorks() {
         assertEquals(StartResult.Started, m.start(config, fix(lon = EAST_EDGE + 0.0038))) // 300 m out, buffer 500 m
     }
 
-    @Test fun roughStartFixRefusesOnlyBeyondItsAccuracy() {
+    @Test fun roughStartFixRidesOnlyWithinItsAccuracyAndCountsAsFromWaiting() {
         // 100 m past boundary plus buffer, accuracy 150 m: could be inside, so START goes ahead...
         val near = fix(lon = EAST_EDGE + 0.0076, acc = 150.0)
         assertEquals(StartResult.Started, m.start(config, near))
-        // ...but that position is never recorded or sent, and the first riding ping waits for an inside fix.
+        assertEquals(TrackerState.RIDING, m.session.state)
+        // ...as if begun from Waiting (0.8.5), so leaving before it counts as real is a drive-by.
+        assertTrue(m.session.fromWaiting)
+        // That position is never recorded or sent. The server hears a waiting ping first, then the riding event.
         assertTrue(ports.recorded.isEmpty())
-        assertTrue(ports.lives.isEmpty())
+        val first = ports.lives.single()
+        assertEquals(TrackerState.WAITING, first.state)
+        assertNull(first.fix)
+        assertNull(first.resortId)
+        assertEquals(TrackerState.RIDING, ports.events.single().state)
+        assertEquals("resort-peak", ports.events.single().resortId)
+        // The riding ping waits for an inside fix.
         clock.advance(1000)
         m.onFix(fix())
-        assertEquals(1, ports.lives.size)
-        assertNotNull(ports.lives.single().fix)
-        // A rough fix 1 km out with 150 m accuracy is refused.
+        assertEquals(2, ports.lives.size)
+        assertEquals(TrackerState.RIDING, ports.lives.last().state)
+        assertNotNull(ports.lives.last().fix)
+        // A rough fix 1 km out with 150 m accuracy counts as outside: it waits for a resort.
         val m2 = TrackerMachine(clock, battery, FakePorts())
-        assertTrue(m2.start(config, fix(lon = EAST_EDGE + 0.019, acc = 150.0)) is StartResult.Refused)
+        assertEquals(StartResult.Waiting, m2.start(config, fix(lon = EAST_EDGE + 0.019, acc = 150.0)))
+        // A rough fix whose center is inside is an ordinary START.
+        val ports3 = FakePorts()
+        val m3 = TrackerMachine(clock, battery, ports3)
+        assertEquals(StartResult.Started, m3.start(config, fix(lon = EAST_EDGE + 0.003, acc = 80.0)))
+        assertFalse(m3.session.fromWaiting)
+        assertEquals(listOf(TrackerState.RIDING), ports3.lives.map { it.state })
+        assertEquals(listOf(TrackerState.RIDING), ports3.events.map { it.state })
     }
 
-    @Test fun startNeedsAMapAndOpenLiftsButNoTrip() {
-        assertTrue(m.start(null, fix()) is StartResult.Refused)
-        assertTrue(m.start(config.copy(resorts = emptyList()), fix()) is StartResult.Refused)
+    @Test fun aRoughFixStartRidesOnTheWireOnlyOnceTheWaitingPingIsAnswered() {
+        ports.holdAnswers = true
+        assertEquals(StartResult.Started, m.start(config, fix(lon = EAST_EDGE + 0.0076, acc = 150.0)))
+        assertEquals(TrackerState.WAITING, ports.lives.single().state)
+        assertTrue("no state event before the answer", ports.events.isEmpty())
+        // It records from the first inside fix, but nothing more goes out until the answer.
+        feed(20) { i -> fix(lat = CLAT + i * 0.0003, spd = 5.0, spdAcc = 1.0) }
+        battery.percent = 15
+        m.onBattery(battery.read()!!)
+        assertTrue(m.session.lowPower)
+        assertEquals(20, ports.recorded.size)
+        assertEquals(1, ports.lives.size)
+        assertTrue(ports.events.isEmpty())
+        // Answered: the riding event with the session resort, then the riding ping with its fix.
+        ports.answers.single().invoke()
+        val ev = ports.events.single()
+        assertEquals(TrackerState.RIDING, ev.state)
+        assertEquals("resort-peak", ev.resortId)
+        assertTrue("as things are now", ev.lowPower)
+        assertEquals(2, ports.lives.size)
+        val ping = ports.lives.last()
+        assertEquals(TrackerState.RIDING, ping.state)
+        assertEquals("resort-peak", ping.resortId)
+        assertEquals(ports.recorded.last(), ping.fix)
+        assertEquals("", ports.saved!!.heldStart)
+        // From here it is an ordinary session.
+        feed(60) { i -> fix(lat = CLAT + 0.006 - i * 0.0001, spd = 5.0, spdAcc = 1.0) }
+        assertTrue(ports.lives.size > 2)
+    }
+
+    @Test fun aStopBeforeTheWaitingPingIsAnsweredSendsOnlyTheStoppedPing() {
+        ports.holdAnswers = true
+        m.start(config, fix(lon = EAST_EDGE + 0.0076, acc = 150.0))
+        m.stopByUser()
+        assertEquals(TrackerState.STOPPED, m.session.state)
+        assertEquals(listOf(TrackerState.WAITING, TrackerState.STOPPED), ports.lives.map { it.state })
+        assertTrue("to the server it was a stop from waiting", ports.events.isEmpty())
+        // A late answer changes nothing, not even for the next START's own wait.
+        m.start(config, fix(lon = EAST_EDGE + 0.0076, acc = 150.0))
+        ports.answers.first().invoke()
+        assertTrue(ports.events.isEmpty())
+        assertEquals(TrackerState.WAITING, ports.lives.last().state)
+        ports.answers.last().invoke()
+        assertEquals(TrackerState.RIDING, ports.events.single().state)
+    }
+
+    @Test fun aHeldStartGoesOutAfterARestart() {
+        ports.holdAnswers = true
+        m.start(config, fix(lon = EAST_EDGE + 0.0076, acc = 150.0))
+        feed(15) { i -> fix(lat = CLAT + i * 0.0003, spd = 5.0, spdAcc = 1.0) }
+        val saved = Json.parseSession(Json.session(ports.saved!!))
+        assertTrue(saved.heldStart.isNotEmpty())
+        assertNotNull(saved.lastFix)
+        // The process died before the answer came. Picked up, the waiting ping is not sent again.
+        val ports2 = FakePorts()
+        clock.advance(5000)
+        TrackerMachine(clock, battery, ports2).restore(config, saved, savedResort = peak)
+        assertEquals(TrackerState.RIDING, ports2.events.single().state)
+        assertEquals(listOf(TrackerState.RIDING), ports2.lives.map { it.state })
+        assertEquals("", ports2.saved!!.heldStart)
+    }
+
+    @Test fun startNeedsNoMapsOrTripButOpenLifts() {
+        // Contract 0.8.0: no settings or no maps yet is no refusal; it waits for them.
+        assertEquals(StartResult.Waiting, TrackerMachine(clock, battery, FakePorts()).start(null, fix()))
+        assertEquals(StartResult.Waiting, TrackerMachine(clock, battery, FakePorts()).start(config.copy(resorts = emptyList()), fix()))
         // Contract 0.5: no trip to set up. Any resort with a map works, any day.
         assertEquals(StartResult.Started, TrackerMachine(clock, battery, FakePorts()).start(config, fix()))
-        clock.t = nineAm + (8 * 60 + 31) * 60_000L // 5:31 pm: lifts closed at 4:00 plus 90 min
+        clock.t = nineAm + (8 * 60 + 31) * 60_000L // 5:31 pm: lifts closed at 4:00 plus 90 min, at every resort
         val r2 = m.start(config, fix()) as StartResult.Refused
-        assertTrue(r2.why, r2.why.contains("closed") && r2.why.contains("Test Peak"))
+        assertTrue(r2.why, r2.why.contains("closed"))
+        assertEquals(StopReason.DAY_OVER, r2.reason)
         assertEquals(TrackerState.OFF, m.session.state)
+        assertTrue(ports.lives.isEmpty() && ports.events.isEmpty())
     }
 
     @Test fun startRefusedWhenClosingTimeOrZoneCannotBeRead() {
@@ -287,10 +411,29 @@ class TrackerMachineTest {
         assertEquals(20L, m2.config!!.tunables.liveIntervalS)
     }
 
-    @Test fun startNeedsALocationAndBattery() {
-        assertTrue(m.start(config, null) is StartResult.Refused)
+    @Test fun startWithoutAFixLooksAgainAtOnce() {
+        // No fix within start_fix_timeout_s (slow GPS at the lift): it waits (contract 0.8.0), and the
+        // first check runs right away instead of waiting_check_s later.
+        assertEquals(StartResult.Waiting, m.start(config, null))
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertEquals(nineAm, m.session.nextCheckAt)
+        assertEquals(nineAm, ports.wake)
+        m.tick()
+        assertTrue(m.session.checking)
+        assertTrue(ports.gpsOn)
+        assertEquals(1, ports.waitingChecks)
+        clock.advance(2000); m.onFix(fix())
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertEquals("resort-peak", m.session.resortId)
+        // Clearly outside every resort keeps the full gap (startOutsideEveryResortWaits), and so does a
+        // drive-by (aDriveByWaitsTheFullGap).
+    }
+
+    @Test fun startNeedsBatteryButNoLocation() {
         battery.percent = 10 // at the stop percent counts
-        assertTrue(m.start(config, fix()) is StartResult.Refused)
+        val r = m.start(config, fix()) as StartResult.Refused
+        assertEquals(StopReason.LOW_BATTERY, r.reason)
+        assertEquals(TrackerState.OFF, m.session.state)
         battery.charging = true
         assertEquals(StartResult.Started, m.start(config, fix()))
     }
@@ -692,6 +835,42 @@ class TrackerMachineTest {
         assertTrue("a check starts at once", ports2.gpsOn)
     }
 
+    /**
+     * Precise location taken away mid-day: STOP still ends the day. The
+     * service picks the saved session up only to stop it, so it never turns
+     * on GPS or the motion sensor, and the stop goes out as usual.
+     */
+    @Test fun stopWorksWithoutLocationAccess() {
+        for (state in listOf(TrackerState.RIDING, TrackerState.PAUSED, TrackerState.WAITING)) {
+            setUp()
+            when (state) {
+                TrackerState.RIDING -> started()
+                TrackerState.PAUSED -> pausedStill()
+                else -> assertEquals(StartResult.Waiting, m.start(config, between()))
+            }
+            val saved = Json.parseSession(Json.session(ports.saved!!))
+            assertEquals(state, saved.state)
+            val ports2 = FakePorts()
+            val m2 = TrackerMachine(clock, battery, ports2)
+            clock.advance(60_000)
+            m2.restore(config, saved, savedResort = peak, look = false)
+            assertEquals(state, m2.session.state)
+            m2.stopByUser()
+            val s = ports2.saved!!
+            assertEquals("$state", TrackerState.STOPPED, s.state)
+            assertEquals("$state", StopReason.USER, s.stopReason)
+            assertEquals("$state: no GPS", 0, ports2.gpsStarts)
+            assertFalse("$state: no motion sensor", ports2.motionArmed)
+            assertEquals("$state", listOf(TrackerState.STOPPED), ports2.lives.map { it.state })
+            // Waiting ends by ping alone (contract 0.8.3); a day at a resort gets its stopped event.
+            val events = if (state == TrackerState.WAITING) emptyList() else listOf(TrackerState.STOPPED)
+            assertEquals("$state", events, ports2.events.map { it.state })
+            assertTrue("$state: a stop by choice needs no notice", ports2.notices.isEmpty())
+            assertEquals("$state", 1, ports2.finishedCount)
+            assertNull("$state: no wake-up left", ports2.wake)
+        }
+    }
+
     @Test fun newTunablesApplyMidDay() {
         started()
         m.updateConfig(config.copy(tunables = tunables.copy(fixIntervalMs = 2000, dayOverAfterMin = 30)))
@@ -885,9 +1064,9 @@ class TrackerMachineTest {
         assertFalse(ConfigRules.usable(config.copy(resorts = emptyList())))
         assertFalse(ConfigRules.usable(config.copy(resorts = listOf(peak.copy(liftsClose = "4pm")))))
         assertFalse(ConfigRules.usable(config.copy(resorts = listOf(peak.copy(timezone = "Nowhere/Else")))))
-        assertFalse(ConfigRules.mayPersist(active = true, cfg = config.copy(resorts = emptyList())))
-        assertTrue(ConfigRules.mayPersist(active = true, cfg = config))
-        assertTrue("idle: saved anyway, START explains what's wrong", ConfigRules.mayPersist(active = false, cfg = config.copy(resorts = emptyList())))
+        assertFalse(ConfigRules.mayPersist(running = true, cfg = config.copy(resorts = emptyList())))
+        assertTrue(ConfigRules.mayPersist(running = true, cfg = config))
+        assertTrue("idle: saved anyway, START explains what's wrong", ConfigRules.mayPersist(running = false, cfg = config.copy(resorts = emptyList())))
     }
 
     // ---------------------------------------------------------------- nits
@@ -899,5 +1078,590 @@ class TrackerMachineTest {
         battery.percent = 50
         clock.advance(1000); m.onFix(fix(lat = CLAT + 0.0001))
         assertEquals(50, ports.lives.single().batt)
+    }
+
+    // ---------------------------------------------------------------- waiting (contract 0.8.0)
+
+    /** Between the two resorts, about 22 km from each. */
+    private fun between() = fix(lat = 45.3, lon = -115.2)
+
+    /** Inside Other Ridge. */
+    private fun atRidge() = fix(lat = 45.55, lon = -115.2)
+
+    /** Runs waiting checks until the machine leaves Waiting; each check sees [where]. */
+    private fun waitUntilNotWaiting(where: () -> Fix, max: Int = 500) {
+        var guard = 0
+        while (m.session.state == TrackerState.WAITING && guard++ < max) {
+            wake()
+            if (m.session.checking) {
+                clock.advance(2000); m.onFix(where())
+            }
+        }
+    }
+
+    @Test fun waitingChecksEveryFewMinutesAndPingsAfterEachCheck() {
+        assertEquals(StartResult.Waiting, m.start(both, between()))
+        wake()
+        assertEquals("the first check comes waiting_check_s after START", nineAm + 300_000, clock.now())
+        assertTrue(m.session.checking)
+        assertTrue(ports.gpsOn)
+        assertEquals("each check is the moment to fetch new settings", 1, ports.waitingChecks)
+        assertEquals(tunables.fixIntervalMs, ports.gpsInterval)
+        clock.advance(3000); m.onFix(between()) // a sharp fix away from every resort ends the check early
+        assertFalse(m.session.checking)
+        assertFalse(ports.gpsOn)
+        assertEquals(2, ports.lives.size)
+        assertEquals(TrackerState.WAITING, ports.lives.last().state)
+        assertNull(ports.lives.last().fix)
+        assertNull(ports.lives.last().resortId)
+        assertEquals("checks are waiting_check_s apart, start to start", nineAm + 600_000, m.session.nextCheckAt)
+        // A check that finds no fix at all ends after gps_window_s.
+        wake()
+        assertTrue(m.session.checking)
+        assertEquals(2, ports.waitingChecks)
+        clock.advance(tunables.gpsWindowS * 1000 - 1000); m.tick()
+        assertTrue(m.session.checking)
+        clock.advance(1000); m.tick()
+        assertFalse(m.session.checking)
+        assertFalse(ports.gpsOn)
+        assertEquals(3, ports.lives.size)
+        // Nothing recorded, no state events, no motion sensor, no outside rule.
+        assertTrue(ports.recorded.isEmpty())
+        assertTrue(ports.events.isEmpty())
+        assertFalse(ports.motionArmed)
+        m.onMotion()
+        assertFalse("motion never starts a waiting check", m.session.checking)
+        assertNull(m.session.outsideSince)
+    }
+
+    @Test fun reachingAResortStartsRidingThere() {
+        m.start(both, between())
+        val arrivedAt = nineAm + tunables.waitingCheckS * 1000 + 2000 // 2 s into the first check
+        waitUntilNotWaiting(::atRidge)
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertEquals("resort-ridge", m.session.resortId)
+        assertEquals("Other Ridge", m.resort?.name)
+        assertEquals(ridge, ports.savedResort)
+        assertTrue(m.session.fromWaiting)
+        assertEquals(arrivedAt, m.session.startedAt)
+        assertEquals("day over in Other Ridge's own zone", ridgeOver, m.session.dayOverAt)
+        assertEquals("2026-12-07", m.session.skiDate)
+        assertEquals("the arrival fix is the first point", 1, ports.recorded.size)
+        val ev = ports.events.single()
+        assertEquals(TrackerState.RIDING, ev.state)
+        assertEquals("resort-ridge", ev.resortId)
+        assertEquals(TrackerState.RIDING, ports.lives.last().state)
+        assertEquals("resort-ridge", ports.lives.last().resortId)
+        assertNotNull(ports.lives.last().fix)
+        assertTrue(ports.gpsOn)
+        assertEquals(1000L, ports.gpsInterval)
+        // It records like any session from here on.
+        feed(30) { i -> atRidge().copy(lat = 45.55 + i * 0.0001) }
+        assertEquals(31, ports.recorded.size)
+    }
+
+    @Test fun onlyAGoodFixCountsAsArriving() {
+        m.start(config, between())
+        wake()
+        clock.advance(1000); m.onFix(fix(lon = EAST_EDGE + 0.003, acc = 80.0)) // inside the buffer, but rough
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertTrue("a rough fix doesn't end the check", m.session.checking)
+        clock.advance(1000); m.onFix(fix(lon = EAST_EDGE + 0.003, acc = 50.0)) // 0.8.5: good is outside_min_accuracy_m
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertEquals("resort-peak", m.session.resortId)
+    }
+
+    @Test fun aGoodFixArrivesBetweenChecksToo() {
+        m.start(config, between())
+        assertFalse(m.session.checking)
+        // Away from every resort, a fix between checks changes nothing.
+        clock.advance(60_000); m.onFix(between())
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertFalse(m.session.checking)
+        assertEquals(1, ports.lives.size)
+        // Inside the buffer at 35 m (worse than good_fix_accuracy_m, no worse than outside_min_accuracy_m): arrived.
+        clock.advance(1000); m.onFix(fix(lon = EAST_EDGE + 0.003, acc = 35.0))
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertEquals("resort-peak", m.session.resortId)
+        assertTrue(m.session.fromWaiting)
+        assertEquals(TrackerState.RIDING, ports.events.single().state)
+    }
+
+    @Test fun startAtAResortWhoseDayIsOverWaitsForAnother() {
+        // 5:45 pm in Boise: Test Peak's day is over; Other Ridge (Los Angeles, an hour behind) is still open.
+        clock.t = ZonedDateTime.of(today.atTime(17, 45), ZoneId.of(TZ)).toInstant().toEpochMilli()
+        assertEquals(StartResult.Waiting, m.start(both, fix()))
+        assertTrue(m.session.reason, m.session.reason.contains("Test Peak"))
+        assertEquals(ridgeOver, m.session.waitEndsAt)
+        wake()
+        clock.advance(1000); m.onFix(fix()) // still at Test Peak
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertFalse("a sharp fix ends the check", m.session.checking)
+        waitUntilNotWaiting(::atRidge)
+        assertEquals("resort-ridge", m.session.resortId)
+    }
+
+    @Test fun waitingEndsOnceEveryResortsDayIsOver() {
+        m.start(both, between())
+        assertEquals("the resort that closes last", ridgeOver, m.session.waitEndsAt)
+        waitUntilNotWaiting(::between)
+        assertEquals(TrackerState.STOPPED, m.session.state)
+        assertEquals(StopReason.DAY_OVER, m.session.stopReason)
+        assertEquals(ridgeOver, m.session.since)
+        assertEquals(StopReason.DAY_OVER, ports.notices.single().first)
+        assertTrue("a stop from waiting sends no state event (0.8.3)", ports.events.isEmpty())
+        val last = ports.lives.last()
+        assertEquals(TrackerState.STOPPED, last.state)
+        assertEquals(StopReason.DAY_OVER, last.reason)
+        assertNull(last.resortId)
+        assertNull(last.fix)
+        assertFalse(ports.gpsOn)
+        assertNull(ports.wake)
+        assertEquals(1, ports.finishedCount)
+        assertTrue(ports.recorded.isEmpty())
+    }
+
+    @Test fun cancelWhileWaitingSendsOnlyTheStoppedPing() {
+        m.start(config, between())
+        wake()
+        assertTrue(ports.gpsOn)
+        m.stopByUser()
+        assertEquals(TrackerState.STOPPED, m.session.state)
+        assertEquals(StopReason.USER, m.session.stopReason)
+        assertFalse(ports.gpsOn)
+        assertTrue(ports.events.isEmpty())
+        assertTrue(ports.notices.isEmpty())
+        assertEquals(StopReason.USER, ports.lives.last().reason)
+        assertNull(ports.lives.last().resortId)
+        assertEquals(1, ports.finishedCount)
+        assertNull(ports.wake)
+        // START works again right after.
+        assertEquals(StartResult.Started, m.start(config, fix()))
+    }
+
+    @Test fun batteryWhileWaitingGoesByPingAndStopsAtTheStopLevel() {
+        m.start(config, between())
+        battery.percent = 18
+        m.onBattery(battery.read()!!)
+        assertTrue(m.session.lowPower)
+        assertTrue(ports.lives.last().lowPower)
+        assertTrue("waiting goes by live ping only", ports.events.isEmpty())
+        battery.percent = 10
+        m.onBattery(battery.read()!!)
+        assertEquals(StopReason.LOW_BATTERY, m.session.stopReason)
+        assertEquals(StopReason.LOW_BATTERY, ports.notices.single().first)
+        assertTrue(ports.events.isEmpty())
+        assertEquals(StopReason.LOW_BATTERY, ports.lives.last().reason)
+        assertEquals(1, ports.finishedCount)
+    }
+
+    @Test fun waitingWithoutSettingsGivesUpAtMidnightUntilSettingsCome() {
+        val ports2 = FakePorts()
+        val m2 = TrackerMachine(clock, battery, ports2)
+        assertEquals(StartResult.Waiting, m2.start(null, fix()))
+        val midnight = ZonedDateTime.of(today.plusDays(1).atStartOfDay(), ZoneId.of(TZ)).toInstant().toEpochMilli()
+        assertEquals("no resort to go by: the end of the phone's day", midnight, m2.session.waitEndsAt)
+        clock.t = ports2.wake!!; m2.tick()
+        assertTrue(m2.session.checking)
+        clock.advance(1000); m2.onFix(fix())
+        assertEquals("no map yet: can't tell it's a resort", TrackerState.WAITING, m2.session.state)
+        m2.updateConfig(config)
+        assertEquals(peakOver, m2.session.waitEndsAt)
+        clock.t = ports2.wake!!; m2.tick()
+        clock.advance(1000); m2.onFix(fix())
+        assertEquals(TrackerState.RIDING, m2.session.state)
+    }
+
+    @Test fun newSettingsWhileWaitingMoveWhenItGivesUp() {
+        m.start(config, between())
+        assertEquals(peakOver, m.session.waitEndsAt)
+        m.updateConfig(both)
+        assertEquals(ridgeOver, m.session.waitEndsAt)
+        assertEquals(ridgeOver, ports.saved!!.waitEndsAt)
+    }
+
+    @Test fun theWakeAlarmNeverWaitsLongerThanTheWatchdogWhileWaiting() {
+        val slow = config.copy(tunables = tunables.copy(waitingCheckS = 900))
+        m.start(slow, between())
+        assertEquals(nineAm + tunables.watchdogS * 1000, ports.wake)
+        wake()
+        assertFalse("the watchdog wake-up only reschedules", m.session.checking)
+        assertEquals(nineAm + 900_000, ports.wake)
+    }
+
+    @Test fun restoreWhileWaitingRunsACutShortCheckAgain() {
+        m.start(config, between())
+        wake()
+        val saved = Json.parseSession(Json.session(ports.saved!!))
+        assertEquals(TrackerState.WAITING, saved.state)
+        assertTrue(saved.checking)
+        val ports2 = FakePorts()
+        val m2 = TrackerMachine(clock, battery, ports2)
+        clock.advance(5_000)
+        m2.restore(config, saved, savedResort = peak)
+        assertNull("no session resort while waiting", m2.resort)
+        assertFalse(ports2.gpsOn)
+        assertEquals(clock.now(), m2.session.nextCheckAt)
+        m2.tick()
+        assertTrue(m2.session.checking)
+        clock.advance(1000); m2.onFix(fix())
+        assertEquals(TrackerState.RIDING, m2.session.state)
+        assertEquals("resort-peak", m2.session.resortId)
+    }
+
+    @Test fun restoreWaitingAfterEveryDayEndedStopsAtThatMoment() {
+        m.start(config, between())
+        val saved = ports.saved!!
+        clock.t = saved.waitEndsAt + 3_600_000
+        val ports2 = FakePorts()
+        TrackerMachine(clock, battery, ports2).restore(config, saved)
+        assertEquals(StopReason.DAY_OVER, ports2.saved!!.stopReason)
+        assertEquals(saved.waitEndsAt, ports2.saved!!.since)
+        assertEquals(StopReason.DAY_OVER, ports2.notices.single().first)
+        assertTrue(ports2.events.isEmpty())
+        assertEquals(TrackerState.STOPPED, ports2.lives.single().state)
+    }
+
+    @Test fun aFaultWhileWaitingGoesByPingAndClearingItLooksAtOnce() {
+        m.start(config, between())
+        clock.advance(60_000)
+        m.setFault(TrackerFault.LOCATION_OFF)
+        assertEquals(clock.now(), m.session.faultSince)
+        assertTrue(ports.events.isEmpty())
+        assertEquals(TrackerFault.LOCATION_OFF, ports.lives.last().fault)
+        clock.advance(60_000)
+        m.setFault(null)
+        assertNull(ports.lives.last().fault)
+        assertEquals(0L, m.session.faultSince)
+        m.tick()
+        assertTrue("looks right away", m.session.checking)
+        assertTrue(ports.events.isEmpty())
+    }
+
+    // ---------------------------------------------------------------- drive-by (contract 0.8.1, 0.8.3)
+
+    /** From Waiting, arrive at Test Peak's east edge (inside the buffer) on the road. */
+    private fun arriveAtPeakEdge(p: Double? = 750.0, alt: Double? = 2500.0) {
+        assertEquals(StartResult.Waiting, m.start(both, between()))
+        wake()
+        clock.advance(1000); m.onFix(fix(lon = EAST_EDGE + 0.003, p = p, alt = alt))
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertEquals("resort-peak", m.session.resortId)
+        assertTrue(m.session.fromWaiting)
+    }
+
+    @Test fun drivingPastAResortGoesBackToWaiting() {
+        arriveAtPeakEdge()
+        // Drives on east at about 55 km/h on a flat road and never rides a lift.
+        feed(400) { i -> fix(lon = EAST_EDGE + 0.003 + i * 0.0002) }
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertEquals(listOf(TrackerState.RIDING, TrackerState.WAITING), ports.events.map { it.state })
+        val ev = ports.events.last()
+        assertEquals("the drive-by event carries the resort it left", "resort-peak", ev.resortId)
+        assertEquals("resort-peak", Json.event(ev).getString("resort_id"))
+        assertNull(ev.reason)
+        val ping = ports.lives.last()
+        assertEquals(TrackerState.WAITING, ping.state)
+        assertNull("the waiting ping after it has none", ping.resortId)
+        assertNull(ping.fix)
+        assertTrue(ports.notices.isEmpty())
+        assertEquals(0, ports.finishedCount)
+        assertFalse(ports.gpsOn)
+        assertNull(m.resort)
+        assertNull(m.session.resortId)
+        assertTrue("nothing from outside is recorded", ports.recorded.all { (peak.pastEdgeM(it.lat, it.lon) ?: 1.0) <= 0 })
+        // On to Other Ridge: the session resort is chosen again on arrival.
+        waitUntilNotWaiting(::atRidge, max = 50)
+        assertEquals("resort-ridge", m.session.resortId)
+        assertTrue(m.session.fromWaiting)
+        assertFalse(m.session.rodeLift)
+    }
+
+    @Test fun aDriveByWaitsTheFullGap() {
+        arriveAtPeakEdge()
+        var i = 0
+        while (m.session.state != TrackerState.WAITING && i < 400) {
+            clock.advance(1000); m.onFix(fix(lon = EAST_EDGE + 0.003 + i * 0.0002)); m.tick()
+            i++
+        }
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertEquals("only a START with no fix looks at once", m.session.since + tunables.waitingCheckS * 1000, m.session.nextCheckAt)
+        assertFalse(m.session.checking)
+    }
+
+    @Test fun aLiftRideMakesLeavingStopAsBefore() {
+        arriveAtPeakEdge()
+        // Rides a lift: 11 hPa less pressure, about 120 m up, inside the resort.
+        feed(240) { i -> fix(lat = CLAT + i * 0.00002, p = 750.0 - i * 11.0 / 240) }
+        assertTrue(m.session.rodeLift)
+        // Then drives away: the outside rule stops tracking with boundary.
+        feed(70) { i -> fix(lon = farEast + i * 0.0002) }
+        feed(300) { i -> fix(lon = farEast + 0.014 + i * 0.0002) }
+        assertEquals(TrackerState.STOPPED, m.session.state)
+        assertEquals(StopReason.BOUNDARY, m.session.stopReason)
+        assertEquals(StopReason.BOUNDARY, ports.notices.single().first)
+        assertFalse(ports.events.any { it.state == TrackerState.WAITING })
+    }
+
+    @Test fun aClimbOutsideTheResortIsNoLiftRide() {
+        arriveAtPeakEdge()
+        // The road climbs 200 m over a pass right after the resort (0.8.3: only inside fixes count).
+        feed(400) { i -> fix(lon = EAST_EDGE + 0.003 + i * 0.0002, p = 750.0 - min(i, 200) * 0.1) }
+        assertFalse(m.session.rodeLift)
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertFalse(ports.events.any { it.state == TrackerState.STOPPED })
+    }
+
+    @Test fun withoutABarometerGpsAltitudeCountsTheClimb() {
+        arriveAtPeakEdge(p = null)
+        feed(240) { i -> fix(lat = CLAT + i * 0.00002, p = null, alt = 2500.0 + i * 0.5) }
+        assertTrue(m.session.rodeLift)
+        // With a barometer, GPS altitude is not used: noisy GPS heights don't count as a lift.
+        val m2 = TrackerMachine(clock, battery, FakePorts())
+        m2.start(both, between())
+        clock.advance(300_000); m2.tick()
+        clock.advance(1000); m2.onFix(fix(lon = EAST_EDGE + 0.003))
+        for (i in 0 until 60) {
+            clock.advance(1000); m2.onFix(fix(lat = CLAT + i * 0.00002, alt = 2500.0 + i * 5.0)); m2.tick()
+        }
+        assertFalse(m2.session.rodeLift)
+    }
+
+    @Test fun aStartInsideAResortStopsWhenLeavingAsBefore() {
+        started()
+        assertFalse(m.session.fromWaiting)
+        feed(400) { i -> fix(lon = EAST_EDGE + 0.003 + i * 0.0002) }
+        assertEquals(StopReason.BOUNDARY, m.session.stopReason)
+    }
+
+    @Test fun theBatteryStopWinsOverADriveBy() {
+        arriveAtPeakEdge()
+        var i = 0
+        while (true) {
+            clock.advance(1000); m.onFix(fix(lon = EAST_EDGE + 0.003 + i++ * 0.0002)); m.tick()
+            val out = m.session.outsideSince
+            if (out != null && m.session.outsideConfirmed && clock.now() - out >= tunables.outsideStopS * 1000 - 1000) break
+        }
+        battery.percent = 10
+        clock.advance(1000); m.tick()
+        assertEquals(StopReason.LOW_BATTERY, m.session.stopReason)
+        assertFalse(ports.events.any { it.state == TrackerState.WAITING })
+    }
+
+    @Test fun theClimbCountsEveryGoodFixNotOnlySharpOnes() {
+        arriveAtPeakEdge()
+        // 0.8.5: a lift ride seen through 35 m fixes counts (good = no worse than outside_min_accuracy_m).
+        feed(240) { i -> fix(lat = CLAT + i * 0.00002, acc = 35.0, p = 750.0 - i * 11.0 / 240) }
+        assertTrue(m.session.rodeLift)
+        // Rougher fixes don't.
+        val m2 = TrackerMachine(clock, battery, FakePorts())
+        m2.start(both, between())
+        clock.advance(300_000); m2.tick()
+        clock.advance(1000); m2.onFix(fix(lon = EAST_EDGE + 0.003))
+        for (i in 0 until 240) {
+            clock.advance(1000); m2.onFix(fix(lat = CLAT + i * 0.00002, acc = 60.0, p = 750.0 - i * 11.0 / 240)); m2.tick()
+        }
+        assertFalse(m2.session.rodeLift)
+    }
+
+    // ---------------------------------------------------------------- drive-by dwell (contract 0.8.5)
+
+    /** Riding around the base area, flat, for [seconds]. */
+    private fun rideTheBase(seconds: Int) = feed(seconds) { i -> fix(lat = CLAT + (i % 60) * 0.0002, spd = 3.0, spdAcc = 1.0) }
+
+    @Test fun fifteenMinutesInsideMakeLeavingStopAsBefore() {
+        arriveAtPeakEdge()
+        // A day on the magic carpet: never climbs. Riding, then Paused, 15 min in all.
+        rideTheBase(300)
+        feed(600) { fix() }
+        assertEquals(TrackerState.PAUSED, m.session.state)
+        assertFalse(m.session.rodeLift)
+        assertEquals(tunables.driveByDwellS * 1000, m.session.dwellMs)
+        // Then drives away: the outside rule stops tracking with boundary, not a drive-by.
+        feed(900) { i -> fix(lon = farEast + i * 0.0002) }
+        assertEquals(TrackerState.STOPPED, m.session.state)
+        assertEquals(StopReason.BOUNDARY, m.session.stopReason)
+        assertFalse(ports.events.any { it.state == TrackerState.WAITING })
+    }
+
+    @Test fun timeWithTheOutsideTimerRunningIsNoDwell() {
+        arriveAtPeakEdge()
+        // 10 min inside, 4 min at a gas station past the buffer, 4 min inside again: 18 min, but only 14 inside.
+        rideTheBase(600)
+        feed(240) { fix(lon = farEast, spd = 3.0, spdAcc = 1.0) }
+        assertNotNull(m.session.outsideSince)
+        rideTheBase(240)
+        assertNull(m.session.outsideSince)
+        assertTrue(m.session.dwellMs < tunables.driveByDwellS * 1000)
+        // Leaving now is still a drive-by.
+        feed(400) { i -> fix(lon = EAST_EDGE + 0.003 + i * 0.0002) }
+        assertEquals(TrackerState.WAITING, m.session.state)
+        assertEquals("resort-peak", ports.events.last().resortId)
+    }
+
+    @Test fun dwellCountsTimeThePhoneWasDownInside() {
+        arriveAtPeakEdge()
+        rideTheBase(300)
+        val saved = Json.parseSession(Json.session(ports.saved!!))
+        assertTrue(saved.dwellMs in 1 until tunables.driveByDwellS * 1000)
+        // Off for 15 min with the outside timer not running: a real day lost matters more than a drive-by.
+        clock.advance(900_000)
+        val m2 = TrackerMachine(clock, battery, FakePorts())
+        m2.restore(both, saved, savedResort = peak)
+        assertTrue(m2.session.dwellMs >= tunables.driveByDwellS * 1000)
+    }
+
+    // ---------------------------------------------------------------- Start anyway (contract 0.8.1)
+
+    @Test fun startAnywayKeepsRecordingBelowTheStopLevelForTheRestOfTheDay() {
+        started()
+        battery.percent = 9
+        m.onBattery(battery.read()!!)
+        assertEquals(StopReason.LOW_BATTERY, m.session.stopReason)
+        assertEquals(StopReason.LOW_BATTERY, (m.start(config, fix()) as StartResult.Refused).reason)
+        m.allowLowBattery()
+        assertEquals("2026-12-07", ports.saved!!.batteryOkDate)
+        assertEquals(StartResult.Started, m.start(config, fix()))
+        assertTrue("the saver still applies", m.session.lowPower)
+        assertEquals(tunables.batteryLowFixIntervalMs, ports.gpsInterval)
+        battery.percent = 5
+        m.onBattery(battery.read()!!)
+        feed(20) { i -> fix(lat = CLAT + i * 0.0003) }
+        assertEquals(TrackerState.RIDING, m.session.state)
+        // Stopped and started again later that day: no asking again.
+        m.stopByUser()
+        clock.advance(3_600_000)
+        assertEquals(StartResult.Started, m.start(config, fix()))
+        m.stopByUser()
+        // The next morning the stop level applies again.
+        clock.t = nineAm + 24 * 3_600_000L
+        assertEquals(StopReason.LOW_BATTERY, (m.start(config, fix()) as StartResult.Refused).reason)
+        assertEquals(1, ports.notices.size)
+    }
+
+    @Test fun startAnywayAfterARefusedStartWaitsAndRecordsToo() {
+        battery.percent = 8
+        assertEquals(StopReason.LOW_BATTERY, (m.start(config, between()) as StartResult.Refused).reason)
+        m.allowLowBattery()
+        assertEquals(StartResult.Waiting, m.start(config, between()))
+        wake(); clock.advance(1000); m.onFix(between())
+        assertEquals("waiting at 8% keeps going", TrackerState.WAITING, m.session.state)
+        waitUntilNotWaiting(::fix)
+        assertEquals(TrackerState.RIDING, m.session.state)
+        feed(30) { i -> fix(lat = CLAT + i * 0.0003) }
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertTrue(ports.notices.isEmpty())
+    }
+
+    /** [hour]:[min] on [day] of December 2026, at the test resort (Boise). */
+    private fun boise(day: Int, hour: Int, min: Int = 0) =
+        ZonedDateTime.of(LocalDate.of(2026, 12, day).atTime(hour, min), ZoneId.of(TZ)).toInstant().toEpochMilli()
+
+    @Test fun startAnywayWhileTrackingGoesByTheResortsClock() {
+        // Night skiing until 11:30 pm (day over 1:00 am), with the phone set to Honolulu, 3 hours behind.
+        clock.z = ZoneId.of("Pacific/Honolulu")
+        val night = config.copy(resorts = listOf(peak.copy(liftsClose = "23:30")))
+        clock.t = boise(7, 23)
+        started(night)
+        battery.percent = 9
+        m.allowLowBattery()
+        assertEquals("the resort's date while tracking", "2026-12-07", ports.saved!!.batteryOkDate)
+        clock.t = boise(7, 23, 59)
+        m.onBattery(battery.read()!!); m.tick()
+        assertTrue(m.session.state.active)
+        // Midnight at the resort, 9 pm on the phone: the rider's day is over, so the stop level applies again.
+        clock.t = boise(8, 0, 1)
+        m.tick()
+        assertEquals(StopReason.LOW_BATTERY, m.session.stopReason)
+    }
+
+    @Test fun startAnywayOtherwiseGoesByThePhonesClockAndCarriesOverOnArrival() {
+        // 1:00 am in Boise is 10:00 pm the evening before on a phone set to Honolulu.
+        clock.z = ZoneId.of("Pacific/Honolulu")
+        clock.t = boise(8, 1)
+        battery.percent = 9
+        assertEquals(StopReason.LOW_BATTERY, (m.start(config, fix()) as StartResult.Refused).reason)
+        m.allowLowBattery()
+        assertEquals("the phone's date before a session", "2026-12-07", ports.saved!!.batteryOkDate)
+        // At the resort it is already Dec 8: Start anyway stays on, now on the resort's clock.
+        assertEquals(StartResult.Started, m.start(config, fix()))
+        assertEquals("2026-12-08", m.session.batteryOkDate)
+        feed(30) { i -> fix(lat = CLAT + i * 0.0003) }
+        assertEquals(TrackerState.RIDING, m.session.state)
+        // Stopped, it is back on the phone's clock, so a START later that evening doesn't ask again.
+        m.stopByUser()
+        assertEquals("2026-12-07", m.session.batteryOkDate)
+        clock.t = boise(8, 2)
+        assertEquals(StartResult.Waiting, m.start(config, between()))
+        clock.t = boise(8, 2, 59); m.tick()
+        assertEquals(TrackerState.WAITING, m.session.state)
+        // Waiting goes by the phone's clock: its midnight (3:00 am in Boise) ends Start anyway.
+        clock.t = boise(8, 3, 1); m.tick()
+        assertEquals(StopReason.LOW_BATTERY, m.session.stopReason)
+    }
+
+    // ---------------------------------------------------------------- faults and saving
+
+    @Test fun faultSinceIsWhenThePhoneStoppedRecording() {
+        started()
+        clock.advance(60_000)
+        m.setFault(TrackerFault.LOCATION_OFF)
+        val at = clock.now()
+        assertEquals(at, m.session.faultSince)
+        clock.advance(5_000)
+        m.setFault(TrackerFault.NO_PERMISSION)
+        assertEquals("still when it began", at, m.session.faultSince)
+        m.setFault(null)
+        assertEquals(0L, m.session.faultSince)
+        m.setFault(TrackerFault.LOCATION_OFF)
+        m.stopByUser()
+        assertEquals(0L, m.session.faultSince)
+    }
+
+    @Test fun theNewSessionFieldsSurviveARestart() {
+        val s = Session(
+            state = TrackerState.WAITING,
+            since = 5,
+            waitEndsAt = 7,
+            fromWaiting = true,
+            rodeLift = true,
+            lowBaroM = 2466.5,
+            lowGpsM = 2400.0,
+            dwellMs = 123_000,
+            dwellAt = 11,
+            heldStart = "hold-1",
+            batteryOkDate = "2026-12-07",
+            fault = TrackerFault.LOCATION_OFF,
+            faultSince = 9,
+        )
+        assertEquals(s, Json.parseSession(Json.session(s)))
+        // An older saved session without them reads with the defaults.
+        val old = Json.parseSession("""{"state":"RIDING","since":1}""")
+        assertEquals(TrackerState.RIDING, old.state)
+        assertEquals("", old.batteryOkDate)
+        assertFalse(old.fromWaiting)
+        assertNull(old.lowBaroM)
+        assertEquals(0L, old.dwellMs)
+        assertEquals("", old.heldStart)
+        // A state this version doesn't know reads as Off.
+        assertEquals(TrackerState.OFF, Json.parseSession("""{"state":"SOMETHING_NEW"}""").state)
+    }
+
+    @Test fun theNewTunablesComeFromTheServer() {
+        val t = Json.parseTunables(org.json.JSONObject("""{"waiting_check_s":120,"drive_by_climb_m":80,"drive_by_dwell_s":600}"""))
+        assertEquals(120L, t.waitingCheckS)
+        assertEquals(80.0, t.driveByClimbM, 0.0)
+        assertEquals(600L, t.driveByDwellS)
+        // A server that leaves them out (drive_by_dwell_s is new in 0.8.5) gets the contract's defaults.
+        val d = Json.parseTunables(org.json.JSONObject("{}"))
+        assertEquals(300L, d.waitingCheckS)
+        assertEquals(100.0, d.driveByClimbM, 0.0)
+        assertEquals(900L, d.driveByDwellS)
+        assertEquals(15L, Json.parseTunables(org.json.JSONObject("""{"waiting_check_s":1}""")).waitingCheckS)
+    }
+
+    @Test fun pressureAltitudeClimbsAbout107MetersPer10Hectopascals() {
+        val climb = TrackerMachine.pressureAltitudeM(740.0) - TrackerMachine.pressureAltitudeM(750.0)
+        assertEquals(107.0, climb, 2.0)
     }
 }

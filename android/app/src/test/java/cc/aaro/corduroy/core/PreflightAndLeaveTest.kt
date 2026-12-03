@@ -1,8 +1,10 @@
 package cc.aaro.corduroy.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreflightAndLeaveTest {
@@ -24,6 +26,22 @@ class PreflightAndLeaveTest {
         assertNotNull(LeaveRules.unsentWarning(12, 0))
         assertNotNull(LeaveRules.unsentWarning(0, 2))
         assertNotNull(LeaveRules.unsentWarning(5, 1))
+    }
+
+    /** Sign out from the web's You (redesign): asks first when recording or anything is unsent. */
+    @Test fun signingOutAsksOnlyWhenSomethingWouldBeLost() {
+        assertNull(LeaveRules.signOutWarning(running = false, points = 0, photos = 0))
+        val rec = LeaveRules.signOutWarning(running = true, points = 0, photos = 0)!!
+        assertEquals("Keep recording", rec.cancel)
+        val both = LeaveRules.signOutWarning(running = true, points = 3, photos = 0)!!
+        assertEquals("Stop and go on", both.confirm)
+        assertTrue(both.text, both.text.contains("track"))
+        val unsent = LeaveRules.signOutWarning(running = false, points = 0, photos = 0, setAside = 4)!!
+        assertEquals("Delete and go on", unsent.confirm)
+        assertEquals("Keep it", unsent.cancel)
+        val waiting = LeaveRules.signOutWarning(running = true, points = 0, photos = 0, waiting = true)!!
+        assertTrue("waiting is not called recording", waiting.text.startsWith("Hesh starts recording when you reach a mountain."))
+        listOf(rec, both, unsent, waiting).forEach { w -> assertFalse("no em dashes", (w.title + w.text).contains('—')) }
     }
 
     /** Review fix (GO round): points set aside after a 413/422 still count, and come back once a day. */

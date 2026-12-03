@@ -47,12 +47,10 @@ class Prefs(context: Context) {
         get() = p.getString("avatarUrl", null)
         set(v) = p.edit().putString("avatarUrl", v).apply()
 
-    /** The group's palette as the join screen showed it, comma separated; null on phones that joined before it was kept. */
-    var palette: List<String>?
-        get() = p.getString("palette", null)?.split(',')?.filter { it.isNotBlank() }
-        set(v) = p.edit().putString("palette", v?.joinToString(",")).apply()
-
-    /** Generated once and sent on every join attempt, so a retry never makes a second rider. */
+    /**
+     * Generated once and sent on every join attempt, so a retry never makes a
+     * second rider. The web join screens ask the app for it (bridge `deviceId()`).
+     */
     val deviceId: String
         get() = p.getString("deviceId", null) ?: UUID.randomUUID().toString().also {
             p.edit().putString("deviceId", it).commit()
@@ -123,10 +121,14 @@ class Prefs(context: Context) {
         get() = p.getString("lastUploadProblem", null)
         set(v) = p.edit().putString("lastUploadProblem", v).apply()
 
+    /**
+     * Sign out: everything but the server address. The device id goes too:
+     * the server answers a device it knows with that device's rider, so
+     * joining as someone else in the same group needs a new one.
+     */
     fun forget() {
         val keepServer = p.getString("server", null)
-        val keepDevice = deviceId
-        p.edit().clear().putString("deviceId", keepDevice).apply {
+        p.edit().clear().apply {
             if (keepServer != null) putString("server", keepServer)
         }.commit()
     }

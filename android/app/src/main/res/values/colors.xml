@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#10294D</color>
+    <!-- Design system "page": behind full pages that are not the map. -->
+    <color name="page">#F4F5F7</color>
 </resources>

@@ -266,7 +266,7 @@ object Updater {
         }
         val state = Prefs(context).session().state
         val charging = charging(context)
-        if (TrackerService.instance != null && !state.active) {
+        if (TrackerService.instance != null && !state.running) {
             // START is still finding where you are, or the day is closing: look again in a bit.
             DebugLog.log("Update $name waits: the tracker is starting or finishing")
             installSoon(context, delayMin = 2, needsCharger = false)

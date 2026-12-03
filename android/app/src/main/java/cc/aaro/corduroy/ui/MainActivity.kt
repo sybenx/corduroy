@@ -1,22 +1,27 @@
 package cc.aaro.corduroy.ui
 
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import cc.aaro.corduroy.BuildConfig
 import cc.aaro.corduroy.core.Json
 import cc.aaro.corduroy.data.Api
 import cc.aaro.corduroy.data.Prefs
@@ -26,12 +31,21 @@ import cc.aaro.corduroy.tracker.StatusHub
 import cc.aaro.corduroy.tracker.TrackerService
 import cc.aaro.corduroy.update.Updater
 import cc.aaro.corduroy.upload.Uploads
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.concurrent.thread
 
+/**
+ * The only activity. It opens straight to the web map (which also holds
+ * joining and You); the one native screen is Setup, over the map.
+ */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        // Light bars over light pages, like the map.
+        val clear = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(clear, clear), navigationBarStyle = SystemBarStyle.light(clear, clear))
         super.onCreate(savedInstanceState)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        takeTestServer(intent)
         takeMapPath(intent)
         setContent { CorduroyTheme { App() } }
         Updater.start(this)
@@ -42,6 +56,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         takeMapPath(intent)
         takeInstall(intent)
+    }
+
+    /**
+     * Test builds only: `adb shell am start -S -n cc.aaro.corduroy/.ui.MainActivity --es server http://10.0.2.2:7490`
+     * points the app at another server (the old Join screen's Server field).
+     */
+    private fun takeTestServer(i: android.content.Intent?) {
+        if (!BuildConfig.DEBUG) return
+        val s = i?.getStringExtra("server")?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return
+        Prefs(this).server = s
+        DebugLog.log("Server set to $s (test build)")
     }
 
     /** "An update is ready. Tap to install." was tapped. */
@@ -86,20 +111,24 @@ class MainActivity : ComponentActivity() {
         // A day that was cut short by the phone (killed, rebooted, permission back)
         // picks up again the moment the app is opened.
         val s = prefs.session()
-        if (s.state.active && TrackerService.instance == null && Health.hasLocation(this)) {
+        if (s.state.running && TrackerService.instance == null && Health.hasLocation(this)) {
             DebugLog.log("App opened with tracking interrupted: resuming")
-            TrackerService.send(this, TrackerService.ACTION_RESUME)
+            runCatching { TrackerService.send(this, TrackerService.ACTION_RESUME) }
         }
         if (StatusHub.session.value == null) StatusHub.session.value = s
+        if (ConfigHub.riderName.value == null) ConfigHub.riderName.value = prefs.riderName
         ConfigHub.refresh(prefs)
     }
 }
 
 object ConfigHub {
-    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val version = MutableStateFlow(0)
 
     /** Where a tapped chat alert wants the map to open. */
-    val mapPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val mapPath = MutableStateFlow<String?>(null)
+
+    /** The rider's name, for Setup's "You're in, ..." (it arrives a moment after joining). */
+    val riderName = MutableStateFlow<String?>(null)
 
     /** Fetch the tracker settings (resorts, their pages, tunables); at most once a minute unless [now]. */
     fun refresh(prefs: Prefs, now: Boolean = false) {
@@ -110,13 +139,15 @@ object ConfigHub {
                 val r = Api(prefs.server, token).trackerConfig(10_000)
                 if (r.ok) {
                     val cfg = Json.parseConfig(r.body)
-                    // While tracking, never let an unusable config replace the day's on disk.
-                    if (cc.aaro.corduroy.core.ConfigRules.mayPersist(prefs.session().state.active, cfg)) {
+                    // While tracking or waiting, never let an unusable config replace the day's on disk.
+                    if (cc.aaro.corduroy.core.ConfigRules.mayPersist(prefs.session().state.running, cfg)) {
                         prefs.configJson = r.body
-                        ConfigHub.version.value++
+                        version.value++
                     } else {
                         DebugLog.log("New settings have no usable trip or area; keeping today's")
                     }
+                    // A tracker that is running (waiting for a resort added today, say) takes them now.
+                    TrackerService.takeConfig(cfg)
                 } else if (r.code == 401) {
                     DebugLog.log("Server no longer knows this phone (401)")
                     prefs.needsJoin = true
@@ -128,78 +159,66 @@ object ConfigHub {
     }
 }
 
+/** The map, with Setup and "Runs and lifts" over it when asked for. */
 @Composable
 fun App() {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember { Prefs(context) }
-    var screen by remember { mutableStateOf(if (prefs.joined) "home" else "join") }
-    val askedPath by ConfigHub.mapPath.collectAsState()
-    var mapPath by remember { mutableStateOf("/") }
-    // "Runs and lifts" over whatever is open: null = closed, "" = the home screen's pick, else a resort id.
+    val context = LocalContext.current
+    var setup by remember { mutableStateOf<SetupRequest?>(null) }
     var statusFor by remember { mutableStateOf<String?>(null) }
-    androidx.compose.runtime.LaunchedEffect(askedPath) {
-        val p = askedPath ?: return@LaunchedEffect
-        if (prefs.joined) {
-            mapPath = p
-            screen = "map"
-        }
-        ConfigHub.mapPath.value = null
-    }
-    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) {
-        when (screen) {
-            "join" -> JoinScreen(onJoined = {
-                screen = "home"
-                ConfigHub.refresh(prefs, now = true) // the resorts and their pages, right away
-            })
-            "map" -> {
-                BackHandler { screen = "home" }
-                key(mapPath) {
-                    MapScreen(path = mapPath, onClose = { screen = "home" }, onOpenStatus = { id -> statusFor = id })
-                }
+    val name by ConfigHub.riderName.collectAsState()
+    Box(Modifier.fillMaxSize()) {
+        MapScreen(
+            onOpenSetup = { req ->
+                statusFor = null
+                // A Start waiting on Setup stays waiting when Setup is asked for again.
+                setup = setup?.takeIf { it.pendingStart && !req.pendingStart }?.copy(welcome = req.welcome) ?: req
+            },
+            onOpenStatus = { id -> statusFor = id },
+        )
+        setup?.let { req ->
+            key(req) {
+                SetupScreen(req, name, onStart = { startTracker(context, req.anyway) }, onDone = { setup = null })
             }
-            "you" -> YouScreen(onBack = { screen = "home" }, onLeave = { screen = "join" })
-            else -> HomeScreen(
-                onMaps = { mapPath = "/"; screen = "map" },
-                onYou = { screen = "you" },
-                onJoinAgain = { screen = "join" },
-                onStatus = { statusFor = "" },
-            )
         }
         statusFor?.let { id ->
-            key(id) { StatusScreen(resortId = id.ifEmpty { null }, onClose = { statusFor = null }) }
+            key(id) { StatusScreen(resortId = id, onClose = { statusFor = null }) }
         }
     }
 }
 
+/** Light only, in the design system's colors (the web map has no dark look either). */
 @Composable
 fun CorduroyTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val scheme = if (dark) {
-        darkColorScheme(
-            primary = Color(0xFFE8EEF4),
-            onPrimary = Color(0xFF10151B),
-            background = Color(0xFF0E1116),
-            surface = Color(0xFF0E1116),
-            surfaceVariant = Color(0xFF1A1F26),
-            onSurface = Color(0xFFE8EEF4),
-            onSurfaceVariant = Color(0xFFAAB4BF),
-            outline = Color(0xFF3A434E),
-        )
-    } else {
-        lightColorScheme(
-            primary = Color(0xFF1B2430),
-            onPrimary = Color.White,
-            background = Color(0xFFF7F8FA),
-            surface = Color(0xFFF7F8FA),
-            surfaceVariant = Color(0xFFECEFF3),
-            onSurface = Color(0xFF10151B),
-            onSurfaceVariant = Color(0xFF55606C),
-            outline = Color(0xFFC5CCD4),
-        )
-    }
+    val scheme = lightColorScheme(
+        primary = Color(0xFF1B1F26),
+        onPrimary = Color.White,
+        background = Color(0xFFF4F5F7),
+        surface = Color(0xFFFFFFFF),
+        surfaceVariant = Color(0xFFEEF0F3),
+        onSurface = Color(0xFF1B1F26),
+        onSurfaceVariant = Color(0xFF687080),
+        outline = Color(0x29141A24),
+        error = Color(0xFFD8333A),
+        // Plain white and gray, never Material's default tints (dialogs use surfaceContainerHigh).
+        primaryContainer = Color(0xFFEEF0F3),
+        onPrimaryContainer = Color(0xFF1B1F26),
+        secondary = Color(0xFF3B424D),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFEEF0F3),
+        onSecondaryContainer = Color(0xFF1B1F26),
+        surfaceTint = Color.Transparent,
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = Color.White,
+        surfaceContainer = Color.White,
+        surfaceContainerHigh = Color.White,
+        surfaceContainerHighest = Color(0xFFEEF0F3),
+    )
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-/** The colors riders pick are data; these are only for START and STOP. */
-val GoGreen = Color(0xFF1F9D55)
-val StopRed = Color(0xFFD64545)
+/** A screen over the map takes every touch, so none reaches the map underneath. */
+fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent()
+    }
+}

@@ -8,6 +8,6 @@ package cc.aaro.corduroy.core
 object ConfigRules {
     fun usable(cfg: TrackerConfig?): Boolean = cfg != null && cfg.resorts.any { it.usable }
 
-    /** Anything may be saved while idle (it only feeds START's checks); while tracking only a usable one. */
-    fun mayPersist(active: Boolean, cfg: TrackerConfig?): Boolean = cfg != null && (!active || usable(cfg))
+    /** Anything may be saved while idle; while the tracker runs (recording or waiting) only a usable one. */
+    fun mayPersist(running: Boolean, cfg: TrackerConfig?): Boolean = cfg != null && (!running || usable(cfg))
 }

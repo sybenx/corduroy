@@ -4,10 +4,9 @@
 Usage: emulator_status_test.py [screenshot-dir] [--fresh]
 
 The fake server gives its first resort a status page (/status-page) that
-carries FR.TerrainStatusFeed like the real ones. Checks: the home screen's
-"Runs and lifts" opens it and the lists are shared once per visit, Refresh
-shares again, and the web map's window.CorduroyApp.openStatus opens the
-same screen over the map, with Back returning to the map.
+carries FR.TerrainStatusFeed like the real ones. Checks: the map page's
+window.CorduroyApp.openStatus opens it over the map, the lists are shared
+once per visit, Refresh shares again, and Back returns to the map.
 """
 
 import os
@@ -17,7 +16,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from emulator_route_test import (  # noqa: E402
-    ADB, SERIAL, adb, find, prepare, server_state, step, tap, ui_nodes, wait_for,
+    ADB, SERIAL, adb, button, find, on_screen, prepare, server_state, step, tap, wait_for,
 )
 
 OUT = next((a for a in sys.argv[1:] if not a.startswith("--")), "/tmp")
@@ -38,12 +37,13 @@ def main():
     prepare(fresh="--fresh" in sys.argv)
     before = len(shares())
 
-    step("home: Runs and lifts opens the resort's page and shares its lists once")
-    tap(find(text="Runs and lifts", timeout=30))
+    step("the map's Lift status opens the resort's page over the map and shares its lists once")
+    button("Lift status", timeout=30)
     wait_for("lists shared", lambda: len(shares()) == before + 1, 30)
     s = shares()[-1]
     assert (s["lifts"], s["runs"], s["open_runs"]) == (4, 8, 2), s
     assert s["source_time"] == 1796267707802, s
+    find(text="Runs and lifts", timeout=10)
     find(contains="Eagle Run", timeout=10)
     shot("status-page")
     time.sleep(6)
@@ -54,24 +54,17 @@ def main():
     tap(find(contains="Refresh"))
     wait_for("shared again", lambda: len(shares()) == before + 2, 30)
 
-    step("Back returns home")
+    step("Back returns to the map")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    find(contains="Open the map", timeout=15)
+    wait_for("the status screen closed", lambda: not on_screen("Runs and lifts"), 15)
+    find(text="Hesh test map", timeout=15)
+    shot("back-on-the-map")
 
-    step("MAPS: the web map's button opens the same screen over the map")
-    tap(find(contains="Open the map"))
-    time.sleep(4)
-    tap(find(text="Lift status", timeout=20))
-    wait_for("shared from the map", lambda: len(shares()) == before + 3, 30)
-    find(text="Runs and lifts", timeout=10)
-    shot("status-from-map")
+    step("a second visit shares again")
+    button("Lift status")
+    wait_for("shared on the second visit", lambda: len(shares()) == before + 3, 30)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    find(contains="Corduroy test map", timeout=15)
-    assert not any((n.get("text") or "") == "Runs and lifts" for n in ui_nodes()), "the status screen is still up"
-    step("  Back returned to the map")
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    find(contains="Open the map", timeout=15)
-    shot("home-with-status-button")
+    wait_for("the status screen closed", lambda: not on_screen("Runs and lifts"), 15)
     step("PASS")
 
 
