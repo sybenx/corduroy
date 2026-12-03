@@ -137,9 +137,11 @@ export function GroupSheet() {
                 <li key={r.id}>
                   <Avatar r={r} size={32} />
                   <div class="list-main"><b>{r.name}{r.id === meId ? ' (you)' : ''}</b>{r.organizer && <small>Organizer</small>}</div>
-                  <button class="link" disabled={busy === 'org' + r.id} onClick={() => void run('org' + r.id, async () => { await api.setOrganizer(r.id, !r.organizer); await afterGroupChange(); })}>
-                    {r.organizer ? 'Not organizer' : 'Make organizer'}
-                  </button>
+                  {(r.id !== meId || riders.filter((x) => x.organizer).length > 1) && (
+                    <button class="link" disabled={busy === 'org' + r.id} onClick={() => void run('org' + r.id, async () => { await api.setOrganizer(r.id, !r.organizer); await afterGroupChange(); })}>
+                      {r.id === meId ? 'Step down as organizer' : r.organizer ? 'Remove as organizer' : 'Make organizer'}
+                    </button>
+                  )}
                   {r.id !== meId && <button class="link danger" onClick={() => { setError(null); setConfirm({ kind: 'rider', rider: r }); }}>Remove</button>}
                 </li>
               ))}

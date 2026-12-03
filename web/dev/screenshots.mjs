@@ -494,6 +494,37 @@ try {
     await startMock('full');
   }
 
+  if (want('look')) {
+    // With trips around: look at another resort's map, then back to the trip.
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
+      await page.locator('.topbar-text').click();
+      await page.waitForSelector('.popover .resorts .day-row', { timeout: 8000 });
+      await shot('look-picker', 300);
+      await page.locator('.popover .resorts .day-row', { hasText: 'Silver Fork' }).click();
+      const switched = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Silver Fork'
+        && document.querySelector('.topbar-sub')?.textContent?.includes('Looking around')
+        && window.corduroyMap?.querySourceFeatures('boundary').length > 0
+        && window.corduroyMap?.querySourceFeatures('runs').length === 0
+        && !document.querySelector('.rdot'), null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(switched, 'with trips present, picking a resort shows its map ("Looking around")');
+      ok(await page.locator('.empty .save-offline').count() === 1, 'the resort can be saved for no signal from there');
+      await shot('look', 600);
+      await page.locator('.empty .btn', { hasText: 'Go live' }).click();
+      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && document.querySelector('.tl-time b')?.textContent === 'Now'
+        && window.corduroyMap?.querySourceFeatures('runs').length > 0, null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(back, 'Go live returns to the trip people are on');
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
+      await page.locator('.topbar-text').click();
+      await page.waitForSelector('.popover .resorts .day-row', { timeout: 8000 });
+      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 });
+      await shot('look', 1200);
+    });
+  }
+
   if (want('organizer')) {
     // Group settings for organizers; leaving; the welcome link; mobile data.
     const call = (method, path, token, body) => fetch(BASE + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -522,6 +553,8 @@ try {
       await theo.locator('.link', { hasText: 'Make organizer' }).click();
       await page.waitForFunction(() => [...document.querySelectorAll('.group-sheet .list li')].some((li) => li.textContent.includes('Theo') && li.textContent.includes('Organizer')), null, { timeout: 5000 }).catch(() => {});
       ok((await (await call('GET', '/api/group')).json()).riders.find((r) => r.name === 'Theo').organizer, 'make another rider an organizer');
+      ok(await page.locator('.group-sheet .list li', { hasText: 'Maya' }).locator('.link', { hasText: 'Step down as organizer' }).count() === 1
+        && await theo.locator('.link', { hasText: 'Remove as organizer' }).count() === 1, 'your own toggle reads "Step down as organizer" once there is another organizer');
 
       await page.locator('.group-sheet .list li', { hasText: 'Sam' }).locator('.link', { hasText: 'Remove' }).click();
       const q = await page.locator('.confirm-q').textContent();

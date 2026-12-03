@@ -1,5 +1,6 @@
 import type { Trip } from '../api';
-import { openTrip, showDay } from '../live';
+import { useEffect } from 'preact/hooks';
+import { loadResorts, lookAround, openTrip, showDay } from '../live';
 import { isLive, serverNow, update } from '../store';
 import { dayName, localDate, rangeLabel } from '../time';
 import { Avatar, useEscape, useStore } from './common';
@@ -16,10 +17,11 @@ export function TopBar() {
   if (!s.online) pill = { cls: 'pill warn', text: 'Offline' };
   else if (s.stream === 'retrying') pill = { cls: 'pill warn', text: 'Reconnecting' };
   else if (s.stream === 'live' && live) pill = { cls: 'pill live', text: 'Live' };
-  const canPick = s.trips.length > 0;
+  const canPick = s.trips.length > 0 || s.resorts.length > 1;
   let sub = '';
   if (s.date && s.trip) sub = s.trip.status === 'past' ? `${dayName(s.date, s.today, 'short')} · ${rangeLabel(s.trip.start_date, s.trip.end_date, s.today)}` : dayName(s.date, s.today, 'short');
   else if (s.phase === 'no-trip') sub = 'Nothing yet';
+  else if (!s.trip && s.lookResort) sub = 'Looking around';
   else if (s.phase === 'loading') sub = 'Loading map';
   return (
     <header class="topbar glass">
@@ -45,6 +47,7 @@ export function TopBar() {
 export function DayPicker() {
   const s = useStore();
   useEscape(() => update({ panel: null }), s.panel === 'days');
+  useEffect(() => { if (s.panel === 'days' && !s.resorts.length) void loadResorts(); }, [s.panel]);
   if (s.panel !== 'days') return null;
   const pick = (t: Trip, d: string) => {
     update({ panel: null });
@@ -85,6 +88,20 @@ export function DayPicker() {
             </section>
           );
         })}
+        {s.resorts.length > 0 && (
+          <section class="trip resorts" aria-label="Resorts">
+            <div class="trip-head"><b>Resorts</b><small>Look around</small></div>
+            {s.resorts.map((r) => {
+              const on = !s.trip && s.lookResort === r.id;
+              return (
+                <button key={r.id} class={`day-row${on ? ' is-on' : ''}`} aria-pressed={on} onClick={() => { update({ panel: null }); lookAround(r.id); }}>
+                  <span>{r.name}</span>
+                  {r.hidden && <small class="muted">Hidden</small>}
+                </button>
+              );
+            })}
+          </section>
+        )}
       </div>
     </>
   );

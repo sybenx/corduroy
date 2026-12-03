@@ -102,10 +102,10 @@ export function refreshTripsSoon(delay = 1500) {
       const { trips } = await api.trips();
       setTrips(trips);
       const cur = state.trips.find((t) => t.status === 'current');
-      if (!state.trip) {
+      if (!state.trip && !state.lookResort) {
         const t = pickTrip(state.trips);
         if (t) void useTrip(t);
-      } else if (cur && cur.id !== state.trip.id && !state.userPickedTrip) {
+      } else if (cur && state.trip && cur.id !== state.trip.id && !state.userPickedTrip) {
         // Riding started at another resort, or a new trip began: follow it.
         state.trip = null;
         void useTrip(cur);
@@ -121,13 +121,39 @@ export function refreshTripsSoon(delay = 1500) {
 /** Before any trip: show a resort to look around (the only one, or the picked one). */
 export async function lookAtResort(id: string) {
   update({ lookResort: id });
-  try { localStorage.setItem('corduroy.lookResort', id); } catch { /* fine */ }
+  // Remembered for this visit only.
+  try { sessionStorage.setItem('corduroy.lookResort', id); } catch { /* fine */ }
   const pkg = await keepTrying(() => api.pkg(id), { label: 'resort package', stillWanted: () => state.lookResort === id && !state.trip });
   if (!pkg || state.lookResort !== id || state.trip) return;
   resortShown = id;
   update({ pkg });
   await showResort(pkg);
   void checkSaved(pkg);
+}
+
+/** With trips around: leave the trip and look at any resort's map (say, Vail). */
+export function lookAround(id: string) {
+  dayReq++;
+  state.trip = null;
+  state.tracks.clear(); state.segments.clear(); state.events.clear(); state.media.clear(); state.stats.clear();
+  state.tracksRev++;
+  update({ date: null, days: [], viewTime: null, selected: null, following: false, mediaZipUrl: null, phase: state.trips.length ? 'ready' : 'no-trip' });
+  void lookAtResort(id);
+}
+
+/** From looking around back to the current trip, or the latest one. */
+export function backToTrip() {
+  const t = pickTrip(state.trips);
+  update({ lookResort: null });
+  state.userPickedTrip = false;
+  if (t) { state.trip = null; void useTrip(t); }
+}
+
+export async function loadResorts() {
+  try {
+    const res = await api.resorts();
+    update({ resorts: [...res.resorts].sort((a, b) => a.name.localeCompare(b.name)) });
+  } catch (e) { console.warn('resorts', e); }
 }
 
 /** After an organizer change: fetch riders and trips again, and move off anything removed. */
@@ -178,7 +204,7 @@ async function showEmptyState() {
   update({ resorts });
   // The resort looked at last time (maybe saved for no signal), else the first.
   let last: string | null = null;
-  try { last = localStorage.getItem('corduroy.lookResort'); } catch { /* fine */ }
+  try { last = sessionStorage.getItem('corduroy.lookResort'); } catch { /* fine */ }
   const first = resorts.find((r) => r.id === last) ?? resorts[0];
   if (first && !state.lookResort) void lookAtResort(first.id);
 }
@@ -292,6 +318,7 @@ export async function reloadDay() {
 
 /** Back to the right-hand end of today. */
 export function goLive() {
+  if (!state.trip) { backToTrip(); return; }
   // Looking at another trip while one is on today: back to that one.
   const cur = state.trips.find((t) => t.status === 'current');
   if (cur && state.trip?.id !== cur.id) {
@@ -343,7 +370,7 @@ function onEvent(e: StreamEvent) {
       if (e.last_seen) { state.lastSeen.clear(); for (const ls of e.last_seen) state.lastSeen.set(ls.rider_id, ls); }
       snapshots++;
       // The group's current trip, unless the viewer picked another to look at.
-      if (e.trip && (!state.userPickedTrip || !state.trip || state.trip.id === e.trip.id)) {
+      if (e.trip && !(state.lookResort && !state.trip) && (!state.userPickedTrip || !state.trip || state.trip.id === e.trip.id)) {
         if (!state.trips.some((t) => t.id === e.trip!.id)) refreshTripsSoon(0);
         void useTrip(e.trip);
       }
