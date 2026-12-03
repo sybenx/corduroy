@@ -74,8 +74,9 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 - Battery, last upload and points waiting, whether the live spot is getting through.
 - **Photos**: whether the ones taken today are on the map, or waiting for signal or Wi-Fi. A
   **Turn on** button if Photos was never allowed.
-- **Upload over cell data**: off by default, so the full track uploads on Wi-Fi. The live spot on
-  the map always uses cell data.
+- **Upload photos and videos over cell**: off by default, so full-size photos and videos wait for
+  Wi-Fi. Your track always uploads as you go, over any network (a ski day is a megabyte or two), and
+  the live spot and photo previews always show.
 - **MAPS** opens the group map in the browser (add it to the Home Screen from there).
 - When this install stops working, and a warning two days before.
 - The gear button: who you are, the server, **Send the tracking log**, and the recent log.
@@ -109,9 +110,11 @@ tracking. Nothing from outside the resort plus buffer is stored or sent.
 - **Can't record** (Location off, Precise Location off, iOS holding back background location, the
   app swiped away): the map is told at once with the contract's `fault`, on every ping while it
   lasts, and the next ping without it clears it.
-- **Every fix** goes into a local database with barometric pressure, and goes up in gzip NDJSON
-  batches (at most `batch_max_points`) on Wi-Fi, or on cell when allowed. Points are deleted only
-  after the server answers 200.
+- **Every fix** goes into a local database with barometric pressure, and goes up as it goes in gzip
+  NDJSON batches (at most `batch_max_points`) over any network (contract 0.5.2): every 3 minutes
+  while tracking, as soon as a batch is full, and at the stop. Points are deleted only after the
+  server answers 200. Events and photo previews also go over any network; only full-size photos and
+  videos wait for Wi-Fi unless the toggle is on.
 - **Battery** at or below `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the
   GPS off in between, and `low_power` on pings. While charging, neither battery rule applies.
 - START refuses with a reason: "You're not at a resort Corduroy has a map for. The closest is
@@ -146,7 +149,7 @@ without a position goes up without one.
 
 - A small preview (a 1280 px JPEG, a still frame for a video) goes up first, on any network, so it
   is on the map within a minute. The full-size file follows on Wi-Fi, or on cell data when
-  **Upload over cell data** is on, one item at a time from start to finish. Every preview goes
+  **Upload photos and videos over cell** is on, one item at a time from start to finish. Every preview goes
   before any full-size file.
 - Uploads go in pieces of at most `max_chunk_bytes` and pick up where they stopped after no signal,
   a closed app or a phone restart (the contract's resumable upload).
@@ -156,8 +159,9 @@ without a position goes up without one.
   sent, only with at least 1 GB left free, and only one copy at a time (deleted once it is up);
   a video is read where it lies, so it needs no copy. A full size that can't be read for a day
   is given up (logged); its preview stays.
-- When tracking is off and the app goes to the background, the next piece is handed to iOS, which
-  sends it with the app closed (on Wi-Fi unless cell data is allowed) and wakes the app to hand
+- When tracking is off and the app goes to the background, what is left of the track goes to iOS
+  to finish over any network, and the next full-size piece is handed over too, which iOS sends with
+  the app closed (on Wi-Fi unless the toggle allows cell) and wakes the app to hand
   over the one after. That is one 8 MiB piece per wake, and iOS spaces the wakes out, so full-size
   files mostly finish while Corduroy is open on Wi-Fi; the closed-app path is a slow backstop.
 - Needs Photos set to **Full Access**. With "only the photos you pick", new photos stay invisible
