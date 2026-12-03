@@ -52,6 +52,17 @@ Pages:
   open in Snow. Contours come from the saved terrain, so they draw with no
   signal. `node dev/look-snow.mjs <server> "Vail"` takes read-only
   screenshots of a real resort in Snow (only GETs pass through).
+- **Runs and lifts**: when someone has shared the resort's run and lift
+  status (`GET /api/resorts/{id}/status`, reloaded on the `resort_status`
+  stream event), closed runs and lifts draw faded and thinner (closed lifts
+  dashed), groomed runs get a fine white dash, and lifts on hold or opening
+  later get "on hold" / "opens later" at their label, in Snow and Satellite.
+  A chip under the header ("Run status from 8:12 AM") opens the list: lifts
+  with their state, runs by area with open or closed and groomed, names the
+  map does not know included. "Runs and lifts" in the mountain button's menu
+  (shown when the resort has a `status_url`) calls
+  `window.CorduroyApp.openStatus(resortId)` inside the Android app, else
+  opens the resort's page in a new tab.
 - **Live is the right-hand end of the timeline.** The bottom card holds the
   time, the day's slider (chat and photo marks on it) and LIVE. The slider only
   moves when dragged. LIVE lights up when the view is in the past and jumps
@@ -172,6 +183,7 @@ for Maya. Options:
 | `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
 | `MOCK_TRIPS=none` | No trips yet (the "Nothing yet" screen). |
 | `MOCK_RESORTS=1` | Only Juniper Ridge (default: three resorts, two with only a boundary). |
+| `MOCK_STATUS=none` | Nobody has shared run status yet (default: a made-up status from two hours ago, with names the map does not know). |
 | `MOCK_STEP_MS=200` | Denser tracks (default one fix every 3 s), for performance checks. |
 
 `POST /dev/control` with JSON `{ "freeze": true }` (open streams go silent
@@ -188,8 +200,8 @@ npm run shots -- replay chat                # only some groups
 ```
 
 Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
-`retry`, `stream`, `sw`, `offline`, `you`, `trips`, `organizer`, `3d`,
-`boundary`. Starts the mock, drives headless Chromium
+`retry`, `stream`, `sw`, `offline`, `you`, `trips`, `look`, `organizer`,
+`snow`, `3d`, `status`, `boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
 width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
 others: the token handover, the day top-up after `day_updated`, LIVE and the
@@ -241,6 +253,9 @@ What the page relies on from the app:
 - A `DownloadListener` for Save, Save the whole day and `/corduroy.apk` links
   (they are plain links; `download=1` makes the server send them as files).
 - Fragment `#token=` or `window.Corduroy.setToken(...)` for the token (above).
+- Optional `window.CorduroyApp.openStatus(resortId)`: "Runs and lifts" calls
+  it to open the resort's status page in the app (which can read and share
+  it). Without it the page opens `status_url` in a new tab.
 
 ## Resort packages
 

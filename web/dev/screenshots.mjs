@@ -120,14 +120,14 @@ try {
     await session('phone', PHONE, '/', async (page, shot) => {
       await dragTo(page, 0.55);
       ok(await page.locator('.live-btn.is-lit').count() === 1, 'LIVE lights up when looking back');
-      ok(await page.locator('.banner').count() === 1, 'riding-now banner shows while looking back');
+      ok(await page.locator('.riding-now').count() === 1, 'riding-now banner shows while looking back');
       const t1 = await page.locator('.tl-time b').textContent();
       await page.waitForTimeout(3000);
       ok(t1 === await page.locator('.tl-time b').textContent(), 'slider stays put until dragged');
       await shot('replay', 600);
       await page.locator('.live-btn').click();
       await page.waitForTimeout(500);
-      ok(await page.locator('.tl-time b').textContent() === 'Now' && await page.locator('.banner').count() === 0, 'LIVE jumps back to now');
+      ok(await page.locator('.tl-time b').textContent() === 'Now' && await page.locator('.riding-now').count() === 0, 'LIVE jumps back to now');
     });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
       await dragTo(page, 0.4);
@@ -637,6 +637,109 @@ try {
       await tapChip(page, 'Theo');
       await shot('3d-rider', 3000);
     });
+  }
+
+  if (want('status')) {
+    // Run and lift status shared from the resort's page (contract 0.7).
+    const feat = (page, src, name) => page.evaluate(([src, name]) => {
+      const f = window.corduroyMap.querySourceFeatures(src).find((x) => x.properties.name === name);
+      return f ? f.properties : null;
+    }, [src, name]);
+    // Frame the marked runs and lifts: closed, groomed and on hold.
+    const frameMarks = (page) => page.evaluate(() => {
+        const m = window.corduroyMap;
+        const names = ['Whiskey Jack', 'Long Shot', 'Little Bear', 'Lodgepole'];
+        // Tracks hidden for this one picture so the runs underneath show.
+        for (const id of ['tracks', 'tracks-casing', 'tracks-edge', 'tracks-edge-casing', 'tracks-future', 'tracks-tail', 'tracks-tail-casing']) if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', 'none');
+        document.querySelectorAll('.maplibregl-marker').forEach((el) => { el.style.visibility = 'hidden'; });
+        const pts = [...m.querySourceFeatures('runs'), ...m.querySourceFeatures('lifts')]
+          .filter((f) => names.includes(f.properties.name))
+          .flatMap((f) => (f.geometry.type === 'LineString' ? f.geometry.coordinates : f.geometry.coordinates.flat()));
+        const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+        m.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: { top: 230, bottom: 300, left: 20, right: 100 }, duration: 0 });
+      });
+    await session('phone', PHONE, '/', async (page, shot) => {
+      ok(await page.waitForSelector('.status-chip', { timeout: 15_000 }).then(() => true, () => false)
+        && (await page.locator('.status-chip').textContent()).startsWith('Run status from'), 'a chip under the header: "Run status from ..."');
+      // The chip can show before the map has drawn; wait for the marks.
+      await page.waitForFunction(() => window.corduroyMap.querySourceFeatures('runs').some((f) => f.properties.closed === true), null, { timeout: 30_000 }).catch(() => {});
+      const wj = await feat(page, 'runs', 'Whiskey Jack');
+      const kestrel = await feat(page, 'runs', 'Kestrel');
+      const gondola = await feat(page, 'lifts', 'Ridge Gondola');
+      const bear = await feat(page, 'lifts', 'Little Bear');
+      ok(wj?.closed === true && kestrel?.groomed === true && gondola?.lstatus === 'hold' && bear?.lstatus === 'closed', 'closed runs and lifts, groomed runs and a lift on hold are marked on the map');
+      await frameMarks(page);
+      await shot('status-map', 2500);
+      await page.locator('.status-chip').click();
+      await page.waitForSelector('.status-sheet');
+      const text = await page.locator('.status-sheet').textContent();
+      ok(text.includes('Summit Platter') && text.includes('Hidden Chute') && text.includes('Front Side') && text.includes('East Ridge') && text.includes('Groomed'),
+        'the list shows lifts and runs by area, groomed ones, and names not on the map');
+      await shot('status-list', 400);
+      await page.locator('.status-sheet .dialog-head .icon-btn').click();
+      // Someone shares a newer status: the map and chip follow.
+      const stUrl = BASE + '/api/resorts/6f1c1b1e-1a2b-4c3d-8e9f-0000000000a1/status';
+      const prev = await (await fetch(stUrl)).json();
+      const strip = ({ osm_ids, ...x }) => x;
+      await fetch(stUrl, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer dev-token' },
+        body: JSON.stringify({
+          source_time: Date.now(), lifts: prev.lifts.map(strip),
+          runs: prev.runs.map((r) => strip(r.name === 'Whiskey Jack' ? { ...r, open: true, groomed: true } : r)),
+        }),
+      });
+      const updated = await page.waitForFunction(() => {
+        const f = window.corduroyMap.querySourceFeatures('runs').find((x) => x.properties.name === 'Whiskey Jack');
+        return f && f.properties.closed === false;
+      }, null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(updated, 'a newly shared status updates the map on its own');
+    });
+    // "Runs and lifts": the Android app's bridge when it is there, else a new tab.
+    await session('phone', PHONE, '/', async (page) => {
+      await page.waitForTimeout(1500);
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.map-menu .menu-row', { hasText: 'Runs and lifts' }).click();
+      ok(await page.evaluate(() => window.__opened) === '6f1c1b1e-1a2b-4c3d-8e9f-0000000000a1', 'in the Android app, "Runs and lifts" asks the app to open the page');
+    }, { setup: (ctx) => ctx.addInitScript(() => { window.CorduroyApp = { openStatus: (id) => { window.__opened = id; } }; }) });
+    await session('desktop', DESKTOP, '/', async (page, shot, ctx) => {
+      await page.waitForTimeout(1500);
+      await page.locator('.ctl[title="Map"]').click();
+      const popup = ctx.waitForEvent('page', { timeout: 8000 }).catch(() => null);
+      await page.locator('.map-menu .menu-row', { hasText: 'Runs and lifts' }).click();
+      const p = await popup;
+      ok(!!p && p.url().includes('/dev/status-page'), 'elsewhere, "Runs and lifts" opens the resort page in a new tab');
+      await p?.close();
+      // A resort with no status page: no button, no chip.
+      await page.keyboard.press('Escape');
+      await page.locator('.topbar-text').click();
+      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 });
+      await page.waitForTimeout(1200);
+      await page.locator('.ctl[title="Map"]').click();
+      ok(await page.locator('.map-menu .menu-row', { hasText: 'Runs and lifts' }).count() === 0 && await page.locator('.status-chip').count() === 0, 'no status page: no button and no chip');
+      await page.locator('.scrim.clear').click({ position: { x: 8, y: 300 } });
+      await page.locator('.empty .btn', { hasText: 'Go live' }).click();
+      await page.waitForSelector('.status-chip', { timeout: 15_000 });
+      await page.locator('.status-chip').click();
+      await page.waitForSelector('.status-sheet');
+      await shot('status-list', 500);
+    });
+    // The same marks on the satellite look (the made-up area with photos).
+    stopMock();
+    await startMock('3d');
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.waitForSelector('.status-chip', { timeout: 30_000 });
+      await page.locator('.ctl[title="Map"]').click();
+      const sw = page.locator('.map-menu input[role="switch"]');
+      if (await sw.count() && await sw.isChecked()) await sw.click();
+      await page.locator('.look-sat').click();
+      await page.locator('.scrim.clear').click({ position: { x: 8, y: 300 } });
+      await page.waitForFunction(() => window.corduroyMap.getPitch() < 1 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 60_000 });
+      await frameMarks(page);
+      await shot('status-map-satellite', 4000);
+    });
+    stopMock();
+    await startMock('full');
   }
 
   if (want('snow')) {
