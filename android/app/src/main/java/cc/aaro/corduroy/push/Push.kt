@@ -55,6 +55,8 @@ class ChatPushService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        // Signed out on this phone: the old group's messages are not for whoever joins next.
+        if (Prefs(this).token == null) return
         val d = message.data
         val title = d["title"] ?: message.notification?.title ?: "Hesh"
         val body = d["body"] ?: message.notification?.body ?: return

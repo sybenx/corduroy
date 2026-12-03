@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -60,17 +61,23 @@ import kotlin.math.max
 /**
  * The foreground service (type location) that runs the tracker all day.
  *
- * It starts from the START tap, while the app is on screen, and stays in the
- * foreground through Paused, so going back to Riding never needs a background
- * service start (which Android 12+ restricts). START_STICKY plus the saved
- * session bring it back after the system kills the process; the boot receiver,
- * the wake-up alarm (at least every watchdog_s) and the watchdog job bring it
- * back after a reboot or a long sleep, or tell the rider it can't.
+ * It starts from the Start tap, while the app is on screen, and stays in the
+ * foreground through Waiting and Paused, so arriving or going back to Riding
+ * never needs a background service start (which Android 12+ restricts).
+ * START_STICKY plus the saved session bring it back after the system kills
+ * the process; the boot receiver, the wake-up alarm (at least every
+ * watchdog_s) and the watchdog job bring it back after a reboot or a long
+ * sleep, or tell the rider it can't.
  */
 class TrackerService : Service(), TrackerPorts, BatterySource {
 
     companion object {
         const val ACTION_START = "cc.aaro.corduroy.action.START"
+
+        /** Start anyway (contract 0.8.1): no battery stop for the rest of the rider's day, then START. */
+        const val ACTION_START_ANYWAY = "cc.aaro.corduroy.action.START_ANYWAY"
+
+        /** STOP, Stop for today, or Cancel while waiting (or while START is still finding the rider). */
         const val ACTION_STOP = "cc.aaro.corduroy.action.STOP"
         const val ACTION_TICK = "cc.aaro.corduroy.action.TICK"
         const val ACTION_RESUME = "cc.aaro.corduroy.action.RESUME"
@@ -120,6 +127,9 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     private lateinit var netLock: PowerManager.WakeLock
     private var ready = false
     private var starting = false
+
+    /** Bumped by every START and every cancel, so a late answer from an old START does nothing. */
+    private var startGen = 0
     private var battery: Battery? = null
     private var lastFixAt = 0L
     private var noFixLogged = false
@@ -130,6 +140,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     private var lastHeartbeat = 0L
     private var lastFaultCheck = 0L
     private var locationWasOn: Boolean? = null
+    private var shownState: TrackerState? = null
+    private var configTryAt = 0L
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -185,19 +197,24 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             return START_NOT_STICKY
         }
         when (action) {
-            ACTION_START -> handleStart()
+            ACTION_START -> handleStart(anyway = false)
+            ACTION_START_ANYWAY -> handleStart(anyway = true)
             ACTION_STOP -> {
                 ensureMachine()
-                if (machine.session.state.active) machine.stopByUser() else finishNow()
+                when {
+                    starting -> cancelStart()
+                    machine.session.state.running -> machine.stopByUser()
+                    else -> finishNow()
+                }
             }
             ACTION_TICK -> {
                 ensureMachine()
                 machine.tick()
-                if (!machine.session.state.active) finishNow()
+                if (!machine.session.state.running) finishNow()
             }
             else -> {
                 ensureMachine()
-                if (!machine.session.state.active) finishNow() else afterActive()
+                if (!machine.session.state.running) finishNow() else afterActive()
             }
         }
         return START_STICKY
@@ -282,15 +299,28 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         publish()
     }
 
-    /** Things that run whenever a session is (still) active in this process. */
+    /** Things that run whenever the tracker is (still) running in this process: recording or waiting. */
     private fun afterActive() {
-        if (!machine.session.state.active) return
+        if (!machine.session.state.running) return
         refreshFault()
         WatchdogWorker.schedule(this)
         // Clear any batch an older version queued for wifi only: track now goes on any network.
         Uploads.kickPoints(this, replace = true)
-        media.start(machine.session.startedAt)
+        // Photos count from when recording began at a resort; none while waiting on the road.
+        if (machine.session.state.active) media.start(machine.session.startedAt) else media.stop()
         heartbeat(force = true)
+    }
+
+    /** The state changed (posted, so it runs after the machine call that changed it). */
+    private fun transitioned(from: TrackerState) {
+        if (!ready) return
+        val now = machine.session.state
+        when {
+            // Reached a resort while waiting: photos, uploads and checks as for any START.
+            from == TrackerState.WAITING && now.active -> afterActive()
+            // A drive-by: back to waiting.
+            from.active && now == TrackerState.WAITING -> media.stop()
+        }
     }
 
     private fun heartbeat(force: Boolean = false) {
@@ -302,7 +332,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     }
 
     private fun refreshFault() {
-        if (!ready || !machine.session.state.active) return
+        if (!ready || !machine.session.state.running) return
         val f = PhoneChecks.runningFault(this)
         if (f != machine.session.fault) {
             machine.setFault(f)
@@ -312,76 +342,112 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
     // ------------------------------------------------------------------ START / STOP
 
-    private fun handleStart() {
+    /**
+     * START (or Start anyway). Refused only for the battery or when every
+     * resort's day is over; anywhere else it records at the resort the rider
+     * is at, or waits for one (contract 0.8.0).
+     */
+    private fun handleStart(anyway: Boolean) {
         ensureMachine()
-        if (machine.session.state.active || starting) return
+        if (anyway) machine.allowLowBattery()
+        if (machine.session.state.running || starting) return
         starting = true
+        val gen = ++startGen
         main.removeCallbacks(ticker)
         main.post(ticker)
+        StatusHub.startingSince.value = System.currentTimeMillis()
         StatusHub.starting.value = true
+        StatusHub.refusal.value = null
         StatusHub.message.value = null
         refreshNotification()
         io.launch {
             val fresh = fetchConfig(timeoutMs = 6000)
             val cfg = fresh ?: prefs.config()
             main.post {
-                val blocker = machine.startBlocker(cfg)
-                if (blocker != null) {
-                    refused(blocker)
+                if (gen != startGen || !starting) return@post
+                machine.startRefusal(cfg)?.let {
+                    DebugLog.log("START refused: ${it.why}")
+                    refused(it)
                     return@post
                 }
                 if (!Health.locationOn(this@TrackerService)) {
-                    refused("Location is turned off. Turn it on, then tap START.")
+                    // No position to be had: wait. The map shows location is off; checks look again once it's on.
+                    DebugLog.log("START with location off: waiting for it")
+                    startResult(machine.start(cfg, null))
                     return@post
                 }
                 DebugLog.log("START: finding the phone's position")
                 val budget = (cfg?.tunables?.startFixTimeoutS ?: 20) * 1000L
-                locateAndStart(cfg, fresh = false, deadline = System.currentTimeMillis() + budget)
+                locateAndStart(cfg, fresh = false, deadline = System.currentTimeMillis() + budget, gen = gen)
             }
         }
     }
 
     /**
      * A recent cached position makes START instant. If that one says
-     * "outside", look again with a fresh fix before saying no: the rider may
+     * "outside", look again with a fresh fix before waiting: the rider may
      * have just arrived. Both looks together stay within start_fix_timeout_s.
      */
-    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean, deadline: Long) {
+    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean, deadline: Long, gen: Int) {
         val left = max(3000L, deadline - System.currentTimeMillis())
         location.current(left, if (fresh) 0 else 20_000) { loc ->
             main.post {
+                if (gen != startGen || !starting) return@post
                 val fix = loc?.let(::toFix)
                 if (fix != null) DebugLog.log("START ${if (fresh) "fresh" else "recent"} fix: acc ${fix.acc?.toInt()} m")
                 val outside = fix != null && cfg != null && machine.pickResort(cfg, fix) == null
                 if (!fresh && outside && deadline - System.currentTimeMillis() > 3000) {
-                    locateAndStart(cfg, fresh = true, deadline = deadline)
+                    locateAndStart(cfg, fresh = true, deadline = deadline, gen = gen)
                     return@post
                 }
-                when (val r = machine.start(cfg, fix)) {
-                    is StartResult.Refused -> refused(r.why)
-                    StartResult.Started -> {
-                        starting = false
-                        StatusHub.starting.value = false
-                        Notifications.clearProblem(this@TrackerService)
-                        NotificationManagerCompat.from(this@TrackerService).cancel(Notifications.ID_STOPPED)
-                        afterActive()
-                        publish()
-                    }
-                }
+                startResult(machine.start(cfg, fix))
             }
         }
     }
 
-    private fun refused(why: String) {
+    private fun startResult(r: StartResult) {
+        when (r) {
+            is StartResult.Refused -> refused(r)
+            StartResult.Started, StartResult.Waiting -> {
+                starting = false
+                StatusHub.starting.value = false
+                StatusHub.refusal.value = null
+                Notifications.clearProblem(this)
+                NotificationManagerCompat.from(this).cancel(Notifications.ID_STOPPED)
+                afterActive()
+                publish()
+            }
+        }
+    }
+
+    /**
+     * START didn't go ahead. A battery or day-over refusal is a state the map
+     * shows (with Start anyway for the battery); anything else is a short note.
+     */
+    private fun refused(r: StartResult.Refused) {
         starting = false
         StatusHub.starting.value = false
-        StatusHub.message.value = why
-        if (!machine.session.state.active) finishNow()
+        StatusHub.message.value = r.why
+        if (r.reason != null) {
+            StatusHub.refusal.value = StatusHub.Refusal(r.reason, System.currentTimeMillis())
+        } else {
+            Toast.makeText(this, r.why, Toast.LENGTH_LONG).show()
+        }
+        if (!machine.session.state.running) finishNow()
+    }
+
+    /** STOP or Cancel while START is still finding the rider: nothing started, nothing to send. */
+    private fun cancelStart() {
+        DebugLog.log("START cancelled")
+        startGen++
+        starting = false
+        StatusHub.starting.value = false
+        finishNow()
     }
 
     private fun finishNow() {
         // A START that arrived after the stop was queued wins.
-        if (starting || (ready && machine.session.state.active)) return
+        if (starting || (ready && machine.session.state.running)) return
         DebugLog.log("Service stopping")
         main.removeCallbacks(ticker)
         location.stop()
@@ -405,7 +471,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (ready && machine.session.state.active) {
+            if (ready && machine.session.state.running) {
                 machine.tick()
                 watchGps()
                 heartbeat()
@@ -415,8 +481,25 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                     lastFaultCheck = now
                     refreshFault()
                 }
+                if (machine.session.state == TrackerState.WAITING && machine.session.checking) refreshConfigWhileWaiting()
             }
             main.postDelayed(this, 2000)
+        }
+    }
+
+    /**
+     * While waiting, a check is the moment to pick up new settings (a resort
+     * added, or none saved yet): at most one try a minute, and only when the
+     * saved copy is missing or 10 minutes old, as when the network comes back.
+     */
+    private fun refreshConfigWhileWaiting() {
+        val now = System.currentTimeMillis()
+        if (now - configTryAt < 60_000) return
+        if (machine.config != null && now - prefs.configAt < 10 * 60 * 1000L) return
+        configTryAt = now
+        io.launch {
+            val cfg = fetchConfig(timeoutMs = 15_000) ?: return@launch
+            main.post { if (ready) machine.updateConfig(cfg) }
         }
     }
 
@@ -538,7 +621,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             val r = Api(prefs.server, token).trackerConfig(timeoutMs)
             if (r.ok) {
                 val cfg = Json.parseConfig(r.body)
-                if (ConfigRules.mayPersist(prefs.session().state.active, cfg)) {
+                if (ConfigRules.mayPersist(prefs.session().state.running, cfg)) {
                     prefs.configJson = r.body
                 } else {
                     DebugLog.log("New settings have no usable trip or area; keeping today's on disk too")
@@ -665,7 +748,11 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     // ------------------------------------------------------------------ status
 
     private fun publish() {
-        StatusHub.session.value = machine.session
+        val s = machine.session
+        val from = shownState
+        shownState = s.state
+        if (from != null && from != s.state) main.post { transitioned(from) }
+        StatusHub.session.value = s
         refreshNotification()
     }
 
@@ -677,6 +764,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         return when (s.state) {
             TrackerState.RIDING -> "Recording" to (if (s.lowPower) "Battery saver on. " else "") + s.reason
             TrackerState.PAUSED -> "Paused" to s.reason
+            TrackerState.WAITING -> "Ready when you get there" to
+                (if (s.lowPower) "Battery saver on. " else "") + "Recording begins when you reach a mountain."
             else -> "Hesh" to s.reason
         }
     }
@@ -735,7 +824,7 @@ class AlarmReceiver : BroadcastReceiver() {
             return
         }
         DebugLog.init(context)
-        if (Prefs(context).session().state.active) {
+        if (Prefs(context).session().state.running) {
             DebugLog.log("Alarm found the tracker gone: restarting it")
             TrackerService.sendFromBackground(context, TrackerService.ACTION_TICK)
         }
@@ -747,7 +836,7 @@ class BootReceiver : BroadcastReceiver() {
         DebugLog.init(context)
         val s = Prefs(context).session()
         DebugLog.log("Phone event: ${intent.action?.substringAfterLast('.')}; tracker was ${s.state}")
-        if (!s.state.active) return
+        if (!s.state.running) return
         TrackerService.sendFromBackground(context, TrackerService.ACTION_RESUME)
     }
 }

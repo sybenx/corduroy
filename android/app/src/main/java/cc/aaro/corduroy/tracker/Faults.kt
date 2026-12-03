@@ -2,6 +2,8 @@ package cc.aaro.corduroy.tracker
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import androidx.work.Constraints
@@ -14,11 +16,13 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import cc.aaro.corduroy.core.Battery
 import cc.aaro.corduroy.core.Json
 import cc.aaro.corduroy.core.LivePing
 import cc.aaro.corduroy.core.Preflight
 import cc.aaro.corduroy.core.StateEvent
 import cc.aaro.corduroy.core.TrackerFault
+import cc.aaro.corduroy.core.TrackerState
 import cc.aaro.corduroy.data.Api
 import cc.aaro.corduroy.data.EventRow
 import cc.aaro.corduroy.data.Prefs
@@ -59,6 +63,15 @@ object PhoneChecks {
         val bm = c.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
     }
+
+    /** Level and charger right now, from the last battery broadcast (nothing stays registered). Any thread. */
+    fun battery(c: Context): Battery? {
+        val i = runCatching { c.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+        val level = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        if (level < 0 || scale <= 0) return batteryPercent(c)?.let { Battery(it, false) }
+        return Battery((level * 100 / scale).coerceIn(0, 100), i!!.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
+    }
 }
 
 /**
@@ -72,7 +85,7 @@ object FaultReporter {
         val s = prefs.session()
         val (title, text) = faultText(fault)
         Notifications.problem(c, title, text)
-        if (!s.state.active || prefs.reportedFault == fault.wire) return
+        if (!s.state.running || prefs.reportedFault == fault.wire) return
         prefs.reportedFault = fault.wire
         DebugLog.log("Can't record (${fault.wire}); telling the map")
         val req = OneTimeWorkRequestBuilder<FaultWorker>()
@@ -91,9 +104,11 @@ class FaultWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val prefs = Prefs(applicationContext)
         val token = prefs.token ?: return Result.success()
         val s = prefs.session()
-        if (!s.state.active) return Result.success()
+        if (!s.state.running) return Result.success()
+        val waiting = s.state == TrackerState.WAITING
         val dao = TrackDb.get(applicationContext).dao()
-        if (runAttemptCount == 0) {
+        // Waiting goes by live ping only (contract 0.8.3): no state event for it.
+        if (runAttemptCount == 0 && !waiting) {
             val e = StateEvent(UUID.randomUUID().toString(), at, s.state, null, s.lowPower, fault, s.resortId)
             runCatching { dao.insertEvent(EventRow(e.id, e.t, Json.event(e).toString())) }
             Uploads.kickEvents(applicationContext)
@@ -107,9 +122,9 @@ class FaultWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             state = s.state,
             reason = null,
             lowPower = s.lowPower,
-            fix = s.lastFix?.takeIf { now - s.lastFixAt <= stale },
+            fix = if (waiting) null else s.lastFix?.takeIf { now - s.lastFixAt <= stale },
             fault = fault,
-            resortId = s.resortId,
+            resortId = if (waiting) null else s.resortId,
         )
         return try {
             val r = Api(prefs.server, token).live(Json.live(ping))
@@ -123,15 +138,18 @@ class FaultWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 /**
  * Second line behind the wake-up alarm: every 15 minutes, if tracking should
  * be on but the tracker has been quiet for watchdog_s, restart it, or tell the
- * rider it stopped.
+ * rider it stopped. A waiting tracker is quiet when a waiting check is more
+ * than watchdog_s late (contract 0.8.0).
  */
 class WatchdogWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val c = applicationContext
         DebugLog.init(c)
         val prefs = Prefs(c)
-        if (!prefs.session().state.active || TrackerService.instance != null) return Result.success()
-        val quiet = System.currentTimeMillis() - prefs.lastAliveAt
+        val s = prefs.session()
+        if (!s.state.running || TrackerService.instance != null) return Result.success()
+        val now = System.currentTimeMillis()
+        val quiet = if (s.state == TrackerState.WAITING) now - s.nextCheckAt else now - prefs.lastAliveAt
         val limit = (prefs.config()?.tunables?.watchdogS ?: 600) * 1000
         if (quiet < limit) return Result.success()
         DebugLog.log("Watchdog: tracker quiet for ${quiet / 1000} s")
