@@ -128,4 +128,15 @@ enum ServerAddress {
         guard let url = URL(string: s), let host = url.host, !host.isEmpty else { return nil }
         return url
     }
+
+    /// The group map in the browser, signed in as this rider: `<server>/#token=<token>`. The web map
+    /// reads the token once and cleans the address bar; a fragment never goes to the server.
+    static func mapLink(server: String, token: String?) -> URL? {
+        guard let base = normalize(server) else { return nil }
+        guard let token, !token.isEmpty else { return base }
+        // Strict: the page reads it with URLSearchParams, which would turn a "+" into a space.
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let encoded = token.addingPercentEncoding(withAllowedCharacters: allowed) ?? token
+        return URL(string: base.absoluteString + "/#token=" + encoded)
+    }
 }

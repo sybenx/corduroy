@@ -36,6 +36,8 @@ final class Uploader: ObservableObject {
     private var batchCap = Int.max
     private var lastSentState: TrackerState?
     private(set) var statePingOwed = false
+    /// A rough-fix START's waiting ping goes first and alone (0.8.5).
+    private var gate = PingGate()
     private var bgDelegate: BackgroundUploadDelegate?
     private lazy var bgSession: URLSession = makeBackgroundSession()
 
@@ -58,6 +60,7 @@ final class Uploader: ObservableObject {
 
     func sendPing(_ p: LivePing) {
         guard let api = model.api(), !model.needsRejoin else { return }
+        guard gate.mayPing(p) else { return }  // goes once the waiting ping before it is answered
         let stateChange = p.state != lastSentState
         lastSentState = p.state
         let task = BackgroundTask.begin("ping")
@@ -72,12 +75,42 @@ final class Uploader: ObservableObject {
             } catch let e as APIClient.Failure {
                 lastPingFailed = true
                 if e.status == 401 { model.markUnauthorized() }
-                if stateChange || p.state != .riding { statePingOwed = true }
-                log.add("ping", "failed: \(e)")
+                // A server from before contract 0.8.0 turns Waiting down: sending it again won't help.
+                let unknownState = p.state == .waiting && (e.status == 400 || e.status == 422)
+                if !unknownState && (stateChange || p.state != .riding) { statePingOwed = true }
+                log.add("ping", "failed: \(e)\(unknownState ? " (this server doesn't know Waiting yet)" : "")")
             } catch {
                 lastPingFailed = true
                 log.add("ping", "failed: \(error)")
             }
+        }
+    }
+
+    /// A rough-fix START's `waiting` ping (0.8.5). It goes out alone: the riding state event and the
+    /// pings and uploads asked for until it is answered wait for it, so the server sees the waiting
+    /// ping first. If it can't be sent it is dropped, never sent after them.
+    func sendLeadPing(_ p: LivePing) {
+        guard let api = model.api(), !model.needsRejoin else { return }
+        guard gate.lead() else {
+            log.add("ping", "waiting ping dropped: the one before it is still out")
+            return
+        }
+        lastSentState = p.state
+        let task = BackgroundTask.begin("ping")
+        Task {
+            defer { task.end() }
+            do {
+                try await api.postLive(p)
+                lastPingAt = Date()
+                lastPingFailed = false
+                log.add("ping", "waiting batt \(p.batt)% no fix, before riding (START on a rough fix)")
+            } catch {
+                if (error as? APIClient.Failure)?.status == 401 { model.markUnauthorized() }
+                log.add("ping", "waiting ping failed: \(error); dropped, riding goes on")
+            }
+            let held = gate.answered()
+            if held.upload { flush(reason: "after the waiting ping", force: true, batches: held.batches) }
+            for q in held.pings { sendPing(q) }
         }
     }
 
@@ -109,6 +142,11 @@ final class Uploader: ObservableObject {
     /// blocking. Whatever doesn't make it stays queued (events) or is simply late (the ping).
     func sendBeforeExit(ping: LivePing?, events: [EventIn], timeout: TimeInterval) {
         guard let api = model.api(), !model.needsRejoin else { return }
+        guard !gate.holding else {
+            // Nothing may overtake a waiting ping still out (0.8.5): the events stay queued.
+            log.add("upload", "closing: a waiting ping is still out; the rest goes on the next launch")
+            return
+        }
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = timeout
         c.timeoutIntervalForResource = timeout
@@ -165,6 +203,7 @@ final class Uploader: ObservableObject {
     /// cut a one-point batch). Any network will do.
     func flush(reason: String, force: Bool = false, batches: Bool = true) {
         guard store != nil, model.identity != nil, !model.needsRejoin, network.isOnline else { return }
+        guard gate.mayUpload(batches: batches) else { return }  // runs once the waiting ping is answered
         if pumping {
             // Asked again mid-upload (a state change, say): go once more right after.
             if force {
@@ -195,6 +234,8 @@ final class Uploader: ObservableObject {
     private func sendEvents() async {
         guard let store, let api = model.api() else { return }
         for _ in 0..<20 {
+            // A waiting ping went out meanwhile (0.8.5): the rest goes after its answer.
+            guard gate.mayUpload(batches: false) else { return }
             let evs = store.pendingEvents(limit: 200)
             guard !evs.isEmpty else { return }
             do {
@@ -318,7 +359,8 @@ final class Uploader: ObservableObject {
             store.setBatchBackground(b.id, true)
             handed += 1
         }
-        let evs = store.pendingEvents(limit: 500)
+        // Events never overtake a waiting ping still out (0.8.5); they go after its answer.
+        let evs = gate.holding ? [] : store.pendingEvents(limit: 500)
         if !evs.isEmpty, let body = try? APIClient.encoder().encode(APIClient.EventsBody(events: evs)) {
             let file = paths.batches.appendingPathComponent("events-\(UUID().uuidString.lowercased()).json")
             if (try? body.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil {

@@ -39,7 +39,7 @@ final class AccountService: ObservableObject {
             riders = me.group.riders
             serverPalette = me.group.palette
             loadProblem = nil
-            model.riderChanged(me.rider, group: me.group.name, palette: me.group.palette)
+            model.riderChanged(me.rider, group: me.group.name, palette: me.group.palette, groupCode: me.groupCode)
             refreshPalette()
         } catch {
             if (error as? APIClient.Failure)?.status == 401 { model.markUnauthorized() }

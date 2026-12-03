@@ -48,18 +48,24 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
 
     // MARK: - What the rider sees
 
-    func trackingEnded(_ reason: StopReason, body: String) {
-        let title = reason == .dayOver ? "Tracking ended for today" : "Tracking ended"
+    func trackingEnded(_ reason: StopReason, waiting: Bool, body: String) {
+        let title: String
+        if waiting {
+            title = "Hesh stopped waiting"
+        } else {
+            title = reason == .dayOver ? "Recording stopped for today" : "Recording stopped"
+        }
         post(ID.stop, title: title, body: body)
         disarmWatchdog()
     }
 
     /// The safety net: a notification scheduled `seconds` ahead and pushed back every minute
-    /// while tracking runs. If the app dies or stalls, it goes off and the rider knows.
-    func armWatchdog(after seconds: Int) {
+    /// while the tracker runs. If the app dies or stalls, it goes off and the rider knows.
+    func armWatchdog(after seconds: Int, waiting: Bool) {
         let c = UNMutableNotificationContent()
-        c.title = "Tracking stopped"
-        c.body = "Hesh stopped recording. Open it to keep tracking."
+        c.title = waiting ? "Hesh stopped waiting" : "Recording stopped"
+        c.body = waiting ? "Hesh can't tell when you reach the mountain. Open it so recording starts when you get there."
+                         : "Hesh stopped recording. Open it to keep going."
         c.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(60, seconds)), repeats: false)
         center.add(UNNotificationRequest(identifier: ID.watchdog, content: c, trigger: trigger)) { [log] err in
@@ -71,13 +77,14 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         center.removePendingNotificationRequests(withIdentifiers: [ID.watchdog])
     }
 
-    /// Swiped away (or closed by iOS) while tracking. The process is about to end, so this waits
+    /// Swiped away (or closed by iOS) while on. The process is about to end, so this waits
     /// (at most 2 s, off the main queue's callbacks) until iOS has the notification.
-    func appClosedWhileTracking() {
+    func appClosedWhileTracking(waiting: Bool) {
         disarmWatchdog()
         let c = UNMutableNotificationContent()
         c.title = "Hesh was closed"
-        c.body = "Tracking stopped. Open Hesh to keep recording your day."
+        c.body = waiting ? "It won't start recording at the mountain. Open Hesh to keep waiting."
+                         : "Recording stopped. Open Hesh to keep recording your day."
         c.sound = .default
         let done = DispatchSemaphore(value: 0)
         center.add(UNNotificationRequest(identifier: ID.closed, content: c, trigger: nil)) { _ in done.signal() }
@@ -86,8 +93,8 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
     }
 
-    /// Tracking came back by itself after the app was closed. Replaces the bad news, if it was shown.
-    func resumedAfterRestart() {
+    /// The tracker came back by itself after the app was closed. Replaces the bad news, if it was shown.
+    func resumedAfterRestart(waiting: Bool) {
         center.getDeliveredNotifications { [weak self] delivered in
             let ids = Set(delivered.map(\.request.identifier))
             let hadBadNews = ids.contains(ID.closed) || ids.contains(ID.watchdog)
@@ -95,7 +102,11 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 guard let self else { return }
                 self.center.removeDeliveredNotifications(withIdentifiers: [ID.closed, ID.watchdog])
                 if hadBadNews {
-                    self.post(ID.resumed, title: "Tracking again", body: "Hesh is recording your day again.")
+                    if waiting {
+                        self.post(ID.resumed, title: "Waiting again", body: "Hesh starts recording when you reach the mountain.")
+                    } else {
+                        self.post(ID.resumed, title: "Recording again", body: "Hesh is recording your day again.")
+                    }
                 }
             }
         }
@@ -109,10 +120,10 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         switch p {
         case .whileUsing:
             post(ID.permission, title: "Location is set to While Using",
-                 body: "Tracking keeps going for now. Set Location to Always so Hesh can restart by itself.")
+                 body: "Hesh keeps going for now. Set Location to Always so Hesh can restart by itself.")
         case .locationOff:
             post(ID.permission, title: "Location is off for Hesh",
-                 body: "Tracking can't record. Turn Location back on for Hesh in Settings.")
+                 body: "Your dot stopped. Turn Location back on and Hesh picks up where you left off.")
         case .approximate:
             post(ID.permission, title: "Precise Location is off",
                  body: "Your runs won't show up. Turn on Precise Location for Hesh in Settings.")

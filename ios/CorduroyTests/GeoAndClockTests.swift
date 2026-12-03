@@ -59,6 +59,15 @@ final class GeoTests: XCTestCase {
     func testDistance() {
         XCTAssertEqual(Geo.distance(lat1: 30, lon1: -140, lat2: 30.001, lon2: -140), 111.2, accuracy: 0.2)
     }
+
+    func testEnclosingCircleHoldsTheBoundaryAndBuffer() {
+        // Test Peak: a 2 km square, so the corners are 1414 m from the middle, plus the 500 m buffer.
+        let b = Boundary(geoJSON: TestResort.boundary, bufferM: TestResort.bufferM)!
+        let c = b.enclosingCircle()
+        XCTAssertEqual(c.lat, TestResort.centerLat, accuracy: 1e-6)
+        XCTAssertEqual(c.lon, TestResort.centerLon, accuracy: 1e-6)
+        XCTAssertEqual(c.radiusM, 1414 + 500, accuracy: 5)
+    }
 }
 
 final class ResortClockTests: XCTestCase {

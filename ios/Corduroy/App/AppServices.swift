@@ -112,6 +112,7 @@ final class AppServices {
             uploader?.cellSettingChanged()
             media?.cellSettingChanged()
         }
+        model.onSharePhotosChanged = { [weak media] in media?.sharePhotosChanged() }
         tracker.onTrackingChanged = { [weak media] tracking, at in
             if tracking { media?.trackingStarted(at: at) } else { media?.trackingStopped(at: at) }
         }
@@ -159,8 +160,11 @@ final class AppServices {
                 return
             }
         }
-        if d.bool(forKey: "CorduroyTestStart"), model.identity != nil, !tracker.isTracking {
+        if d.bool(forKey: "CorduroyTestStart"), model.identity != nil, !tracker.isActive {
             tracker.startTapped()
+        }
+        if let scene = d.string(forKey: "CorduroyTestScene"), model.identity != nil {
+            tracker.showTestScene(scene)
         }
         #endif
     }

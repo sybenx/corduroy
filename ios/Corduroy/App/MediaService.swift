@@ -100,15 +100,34 @@ final class MediaService: NSObject, ObservableObject {
     // MARK: - Tracking windows
 
     func trackingStarted(at t: Int64) {
+        tracking = true
+        guard model.sharePhotos else {
+            log.add("media", "sharing photos is off, so none go to the map")
+            return
+        }
         do {
             try store?.openMediaWindow(at: t)
         } catch {
             log.add("media", "could not note the start for photos: \(error)")
         }
-        tracking = true
         updateObserver()
         log.add("media", canRead ? "photos and videos taken from now on go to the map"
                                  : "photos not allowed (\(MediaService.accessName(access))), so none go to the map")
+    }
+
+    /// "Share photos you take while skiing" changed. Off: the window closes now, so nothing taken
+    /// while off is ever picked up, even after it is turned back on. On: a new window from now.
+    func sharePhotosChanged() {
+        let now = nowMs()
+        if model.sharePhotos {
+            if tracking { try? store?.openMediaWindow(at: now) }
+            log.add("media", "sharing photos on")
+        } else {
+            if tracking { sweep(reason: "sharing turned off") }  // the ones taken before still go
+            try? store?.closeMediaWindow(at: now)
+            log.add("media", "sharing photos off")
+        }
+        updateObserver()
     }
 
     func trackingStopped(at t: Int64) {
@@ -127,7 +146,8 @@ final class MediaService: NSObject, ObservableObject {
         let now = nowMs()
         self.tracking = tracking
         if tracking, let start = sessionStart {
-            try? store?.openMediaWindow(at: start)  // no-op when one is open
+            // No-op when one is open; none while sharing is off.
+            if model.sharePhotos { try? store?.openMediaWindow(at: start) }
         } else if !tracking {
             try? store?.closeMediaWindow(at: now)  // left open by a crash
         }
@@ -141,7 +161,7 @@ final class MediaService: NSObject, ObservableObject {
     }
 
     private func updateObserver() {
-        let want = tracking && canRead
+        let want = tracking && canRead && model.sharePhotos
         guard want != observing else { return }
         if want {
             PHPhotoLibrary.shared().register(self)

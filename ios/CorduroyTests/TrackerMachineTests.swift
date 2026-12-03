@@ -31,14 +31,25 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 17, 30))
     }
 
-    func testStartRefusedWhenOutside() {
+    func testStartOutsideGoesWaiting() {
+        // 0.8.0: START works anywhere; away from every resort it waits for one.
         let h = Harness()
-        let r = h.start(east: 2500)
-        guard case .outside(let nearest, let meters)? = r else { return XCTFail("expected outside, got \(String(describing: r))") }
-        XCTAssertEqual(nearest, "Test Peak")
-        XCTAssertEqual(meters ?? 0, 1000, accuracy: 5)
-        XCTAssertEqual(h.m.state, .off)
-        XCTAssertTrue(h.out.isEmpty, "a refused START sends and records nothing")
+        XCTAssertNil(h.start(east: 2500))
+        XCTAssertEqual(h.m.state, .waiting)
+        XCTAssertTrue(h.m.isActive)
+        XCTAssertFalse(h.m.isTracking)
+        XCTAssertEqual(h.m.gpsMode, .keepAlive, "GPS off between checks")
+        XCTAssertEqual(h.transitions.map(\.1), [.waiting])
+        XCTAssertEqual(h.transitions.first?.2.kind, .waiting)
+        XCTAssertTrue(h.events.isEmpty, "Waiting goes by live ping only")
+        XCTAssertTrue(h.records.isEmpty)
+        XCTAssertEqual(h.pings.count, 1, "a ping on entering Waiting")
+        XCTAssertEqual(h.pings.first?.state, .waiting)
+        XCTAssertNil(h.pings.first?.fix, "never a fix while waiting")
+        XCTAssertNil(h.pings.first?.resortId, "no resort while waiting")
+        XCTAssertNil(h.m.s.sessionResort)
+        XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 17, 30), "waits until the last resort's day is over")
+        XCTAssertEqual(h.m.s.nextWindowAt, h.now + 300_000, "first check after waiting_check_s")
     }
 
     func testStartWithPoorFixJustOutsideStillStarts() {
@@ -46,6 +57,7 @@ final class TrackerMachineTests: XCTestCase {
         // 200 m past the buffer, but the fix is only good to 300 m: could be inside, so START works.
         XCTAssertNil(h.start(east: 1700, acc: 300))
         XCTAssertEqual(h.m.state, .riding)
+        XCTAssertTrue(h.m.s.fromWaiting, "0.8.5: as if arriving from waiting, since it may be a drive-by")
         XCTAssertTrue(h.records.isEmpty, "that fix is outside, so it is not recorded")
         XCTAssertTrue(h.pings.isEmpty, "no inside fix yet, so the riding ping waits")
         XCTAssertTrue(h.m.s.pingPending)
@@ -57,9 +69,10 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertNotNil(h.pings.first?.fix)
     }
 
-    func testStartWithPoorFixFarOutsideRefused() {
+    func testStartWithPoorFixFarOutsideWaits() {
         let h = Harness()
-        guard case .outside? = h.start(east: 3000, acc: 300) else { return XCTFail() }
+        XCTAssertNil(h.start(east: 3000, acc: 300), "outside even counting its error")
+        XCTAssertEqual(h.m.state, .waiting)
     }
 
     func testStartRefusedWithoutConfig() {
@@ -69,7 +82,7 @@ final class TrackerMachineTests: XCTestCase {
 
     func testStartRefusedWhenTheServerHasNoResorts() {
         let h = Harness(config: TestResort.config(resorts: []))
-        XCTAssertEqual(h.start(), .outside(nearest: nil, meters: nil))
+        XCTAssertEqual(h.start(), .noResorts, "nothing to wait for")
         XCTAssertTrue(h.out.isEmpty)
     }
 
@@ -90,12 +103,12 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertFalse(h.m.boundary!.contains(h.fix(north: 0)))
     }
 
-    func testStartOutsideEveryResortNamesTheNearest() {
+    func testStartBetweenResortsWaitsForEither() {
         let h = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(), TestResort.farResort]))
-        guard case .outside(let nearest, let meters)? = h.start(north: 15_000) else { return XCTFail() }
-        XCTAssertEqual(nearest, "Far Peak", "4 km from Far Peak's edge, 14 km from Test Peak's")
-        XCTAssertEqual(meters ?? 0, 3_500, accuracy: 20, "past its 500 m buffer")
+        XCTAssertNil(h.start(north: 15_000))
+        XCTAssertEqual(h.m.state, .waiting)
         XCTAssertNil(h.m.s.sessionResort)
+        XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 17, 30), "Test Peak closes last (Far Peak's day ends 16:30)")
     }
 
     func testOverlappingResortsPickTheNearestBoundary() {
@@ -180,7 +193,10 @@ final class TrackerMachineTests: XCTestCase {
     func testStartRefusedOnLowBatteryUnlessCharging() {
         let h = Harness()
         h.battery(9)
+        h.out = []
         XCTAssertEqual(h.start(), .batteryLow(pct: 9))
+        XCTAssertTrue(h.out.isEmpty, "a refused START sends nothing (0.8.1: the stopped card shows, no ping)")
+        XCTAssertEqual(h.m.state, .off)
         h.battery(10)
         XCTAssertEqual(h.start(), .batteryLow(pct: 10), "at or below the percent (0.3.2: phones report 5% steps)")
         h.battery(9, charging: true)
@@ -195,9 +211,12 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertTrue(badClose.out.isEmpty)
     }
 
-    func testStartWithoutFixRefused() {
+    func testStartWithoutFixWaits() {
+        // 0.8.0: no fix after start_fix_timeout_s goes to Waiting; the checks find the rider.
         let h = Harness()
-        XCTAssertEqual(h.m.start(fix: nil, now: h.now), .noFix)
+        XCTAssertNil(h.startWithoutFix())
+        XCTAssertEqual(h.m.state, .waiting)
+        XCTAssertEqual(h.pings.map(\.state), [.waiting])
     }
 
     func testStartWhileTrackingRefused() {
@@ -677,6 +696,7 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.s.stopReason, .lowBattery)
         XCTAssertEqual(h.notifies, [.lowBattery])
         XCTAssertEqual(h.pings.last?.batt, 10)
+        XCTAssertEqual(h.m.s.note?.battery, 10, "the card says the level it stopped at")
     }
 
     func testLowBatteryStopsPaused() {
@@ -685,6 +705,7 @@ final class TrackerMachineTests: XCTestCase {
         h.battery(9)
         XCTAssertEqual(h.m.state, .stopped)
         XCTAssertEqual(h.m.s.stopReason, .lowBattery)
+        XCTAssertEqual(h.m.s.note?.battery, 9)
     }
 
     func testChargingNeverStopsOrSlows() {

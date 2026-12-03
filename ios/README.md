@@ -1,10 +1,11 @@
 # Hesh for iPhone
 
-The iPhone app of Hesh Ski Tracker. Tap START at the bottom of the mountain and put the phone away: it records every
-run and every jump, shows you on the group map, puts the photos and videos you take on the map,
-pauses when you stop, picks up again when you move, and ends by itself when you leave the resort or
-the day is over. MAPS opens the group map. Runs and lifts opens the resort's own status page, and
-what it says shows up on the group map too.
+The iPhone app of Hesh Ski Tracker. Tap **Start skiing** from anywhere, on the way or at the
+mountain, and put the phone away: it waits until you get there, then records every run and every
+jump, shows you on the group map, puts the photos and videos you take on the map, pauses while
+you're at lunch, picks up again when you move, and stops by itself when you leave the resort or the
+lifts close. **Open the map** opens the group map in Safari, already signed in. **Runs and lifts**
+opens the resort's own status page, and what it says shows up on the group map too.
 
 Everything it does follows `schema/openapi.yaml`. All timings and thresholds come from the server
 (`/api/tracker/config`), so the build never needs changing to retune the day.
@@ -56,75 +57,116 @@ Notes:
 
 ## First launch: what to tap
 
-1. **Group code**: type the code. **Server** is already `https://ski.aaro.cc`; change it only if
-   the server moved. Tap **Continue**.
-2. Type your **name** and pick a **color** (taken colors are greyed out), tap **Join**. On a second
-   phone for the same person, tap your name under "Already joined on another phone?" instead.
-3. **Ready for the mountain**: tap **Continue** and answer the questions in order:
-   - Location: **Allow While Using App**
-   - Then: **Change to Always Allow** (this is what keeps tracking going in a pocket all day)
-   - Motion & Fitness: **Allow**
+1. **Group code**: type the code and tap **Continue**. The server is already `https://ski.aaro.cc`;
+   tap **Change** under the button only if the server moved.
+2. **Who are you on the mountain?**: add a picture if you like, type your **name**, pick a
+   **color** (colors someone has are faded), tap **Join the group**. On a second phone for the same
+   person, tap **Joined before on another phone? Pick your name** instead.
+3. **You're in**: tap **Allow** on each row, then **Continue**:
+   - Location, all the time: **Allow While Using App**, then **Change to Always Allow** (this is
+     what keeps recording going in a pocket all day)
+   - Motion: **Allow**
    - Notifications: **Allow**
-   - Photos: **Allow Full Access** (so photos and videos taken while tracking show up on the map)
-4. Done. On the mountain, tap **START**.
+   - Photos: **Allow Full Access** (so photos and videos taken while skiing show up on the map)
+
+   Anything skipped can be done later from **You > Permissions**.
+4. Done. On the way to the mountain, tap **Start skiing**.
 
 Check once in **Settings > Hesh**: Location is **Always** with **Precise Location** on, and
 **Background App Refresh** is on. The app also says so on its main screen if any of these are off.
 
 ## What the rider sees
 
-Two huge buttons fill most of the screen, near-black **START** on top and light grey **MAPS** below,
-with a small status above them and, when the resort has a status page, a small **Runs and lifts**
-button below:
+One light screen with the Hesh art at the top. The iPhone records; the map lives in Safari.
 
-- **START** becomes **STOP** while tracking, with a live dot (pulsing while Riding) and "Recording at
-  Test Peak". One tap on STOP only asks ("Stop tracking?"), so a tap in a pocket can't end the day.
-- **MAPS** opens the group map in the browser (add it to the Home Screen from there).
-- **Runs and lifts**, a small button under MAPS, opens the resort's own run and lift status page
-  inside the app, when an organizer has set one (`status_url`, contract 0.7.0). Which resort: while
-  tracking, the one you are at; otherwise the one nearest where the phone last was, then the one
+- **The top bar**: the group's name, one line on whether your day is getting through ("Live just
+  now", "No signal, saved on the phone", "Uploaded 2 min ago"), and your picture, which opens
+  **You**.
+- **The card at the bottom** follows the day:
+  - **Start skiing**, with what happens underneath ("Tap it from anywhere. It begins when you
+    reach Test Peak and stops on its own."). Nothing to pick first: no trip, no dates.
+  - **Ready when you get there** while waiting for the mountain, with **Cancel**.
+  - **Recording since 9:12 AM**, a live dot (pulsing while moving, a pause badge at lunch) and
+    "Stops on its own at 4:00 PM or when you leave.", with **Stop**. Stop only asks ("Done for the
+    day?": **Keep recording** or **Stop for today**), so a tap in a pocket can't end the day.
+  - After Hesh stopped on its own: "Recording stopped at 4:12 PM" and why (you left the resort,
+    the lifts closed), with **See your day** (the map) and **Start again**.
+- **Open the map**, above that card, opens the group map in Safari signed in as you (the link
+  carries this phone's token: `<server>/#token=...`). Add it to the Home Screen from there.
+- **Runs and lifts**, under Open the map, opens the resort's own run and lift status page inside the
+  app, when an organizer has set one (`status_url`, contract 0.7.0). Which resort: while
+  recording, the one you are at; otherwise the one nearest where the phone last was, then the one
   you last rode. Once the page is up and you are looking at it, the app reads the run and lift
   lists on it and sends them to the group map ("Shared with the group", for a few seconds), once
   per visit and again after the refresh button. It is an ordinary visit to the page: the phone's
   own browser, nothing changed. Today this reads Vail Resorts pages (`FR.TerrainStatusFeed`); any
   other page still opens, there is just nothing to share from it.
-- The status: the state (Off, Riding, Paused, Stopped) and why ("No movement since 12:03 PM. Picks
-  up again when you move.", "You left Test Peak at 4:40 PM."), then battery, last upload and the
-  live spot in one short line, and when this install stops working. Before START there is nothing
-  to pick: no trip, no dates. Problems that need a tap (Location off, Precise Location off, the
-  install running out) show as small rows above the buttons.
-- Your picture and name, top left, open **You**: change the picture (the photo picker, no Photos
-  permission needed), remove it, change your name or color (colors someone else has are greyed
-  out; a name someone has gets "Someone in your group already has that name."), and **Show my
-  photos and videos to people without the code**. Each change goes up at once.
-- The gear, top right: **Photos and videos** (whether today's are on the map, a **Turn on** button
-  if Photos was never allowed, and **Upload photos and videos over cell**, off by default, so
-  full-size photos and videos wait for Wi-Fi; "Your track always uploads as you go."), the group
-  and server, **Send the tracking log**, and the recent log.
+- **Cards that need you**, under the top bar, each with the button that fixes it:
+  - Location off (or Precise Location off) while on: "Your dot stopped at 1:12 PM", **Turn on
+    location** and **Done for today**. Hesh picks up by itself once location is back.
+  - Battery saver: "Saving battery at 18%. Your dot now moves every 30 seconds instead of every
+    second, so the phone lasts the day." **Got it**.
+  - Battery stop: "Recording stopped at 9%", so the phone can still call or text, with **Start
+    anyway** and **OK**.
+  - A Start that could not begin: battery too low (with **Start anyway**), the lifts closed
+    everywhere for today, can't reach the server yet, no mountain yet.
+  - Smaller rows for the rest (Location set to While Using, notifications or Background App Refresh
+    off, the install running out, the phone's clock off).
+- **You**: your picture (tap to change or remove it; the photo picker needs no Photos permission),
+  name and color (colors someone has are faded; a name someone has gets "Someone in your group
+  already has that name."), what Hesh is doing right now with **Stop** or **Cancel**, **Share
+  photos you take while skiing**, **Show them to people who are just watching**, **Use cell data
+  for photos and videos** (off: previews still go right away, full size waits for wifi), the group
+  code with **Copy**, the server, **Permissions**, **Tracking details** (photos and videos,
+  **Send the tracking log**, what the tracker is doing right now, the recent log), and **Join as
+  someone else**. Each change goes up at once.
 
 ## How tracking works
 
 | State | GPS | Moves on when |
 | --- | --- | --- |
-| Off | off | START, inside any resort Hesh has a map for (boundary plus buffer) |
+| Off | off | Start skiing, anywhere: Riding inside a resort Hesh has a map for (boundary plus buffer), else Waiting |
+| Waiting | about 100 m, a best-accuracy check every `waiting_check_s` | a good fix (no worse than `outside_min_accuracy_m`) inside a resort whose day isn't over: Riding; every resort's day over: Stopped |
 | Riding | best accuracy, about 1 fix a second | no movement for `pause_after_still_s`: Paused |
 | Paused | coarse only, short GPS checks | movement: Riding, no tap needed |
-| Stopped | off | START only |
+| Stopped | off | Start skiing only |
 
 **Which resort.** Nobody enters a trip or dates: the server builds trips from the days people ride
-(contract 0.5.0). The config lists every resort with a map; START picks the one whose boundary plus
-buffer the rider is in (the nearest boundary if two overlap). That session resort is kept with the
-session (also across a relaunch), rules the outside stop and day over below, and its id rides on
-every live ping and every state and jump event, so the server files the day before any point
-arrives. A fresher copy of it from the server (a retuned lifts-close) applies at once; a config
-without it leaves the session alone.
+(contract 0.5.0). The config lists every resort with a map; the session resort is the one whose
+boundary plus buffer the rider is in at Start, or arrives in while Waiting (the nearest boundary if
+two overlap). It is kept with the session (also across a relaunch), rules the outside stop and day
+over below, and its id rides on every live ping and every state and jump event, so the server files
+the day before any point arrives. A fresher copy of it from the server (a retuned lifts-close)
+applies at once; a config without it leaves the session alone.
 
-Tracking stops for exactly four reasons: clearly outside the resort plus buffer for
+**Waiting** (contract 0.8.0). Start skiing works anywhere. Away from every resort Hesh waits: a
+ping after every check with no position and no resort (`state: waiting`), so the map can show
+you're on the way. Arriving inside a resort whose day isn't over starts Riding there,
+no tap. Cancel sends just the stopped ping. When every resort's day is over, Waiting stops with
+`day_over`.
+
+**Good fix** (0.8.5): accuracy no worse than `outside_min_accuracy_m`, for arriving while Waiting,
+the outside stop, movement by distance and the lift ride below. `good_fix_accuracy_m` is only the
+sharper bar that ends a GPS check early (and that a speed reading needs), so a 40 m fix in a
+gondola cabin or a lodge still arrives.
+
+**Drive-bys** (0.8.1, 0.8.5). A session begun from Waiting counts as a ski day from the first lift
+ride (a good fix inside the resort at least `drive_by_climb_m` above the session's lowest one, by
+barometer, else by GPS; only fixes inside count, roads climb away from resorts too) or once it has
+spent `drive_by_dwell_s` inside, Riding and Paused added up, whenever the outside timer isn't
+running (a beginner day on the magic carpet). Leaving before that goes back to Waiting with a state
+event naming the resort just left, so the server can set that stretch aside. Leaving after it
+stops as below. A Start on a rough fix that is inside only thanks to its error counts as begun from
+Waiting too: its waiting ping goes first and alone, and the riding state event and pings go once
+that ping is answered (a waiting ping that can't be sent is dropped, never sent after them).
+
+Recording stops for exactly four reasons: clearly outside the resort plus buffer for
 `outside_stop_s` (only fixes better than `outside_min_accuracy_m` count; one bad fix does nothing;
-the timer runs on its own, so it stops on time even when no more fixes come, also while Paused),
-the day is over (lifts close plus `day_over_after_min`, in the resort's timezone), STOP, or battery
-at or below `battery_stop_pct`. Every stop except STOP shows a notification. Stillness never stops
-tracking. Nothing from outside the resort plus buffer is stored or sent.
+the timer runs on its own, so it stops on time even when no more fixes come, also while Paused; a
+drive-by waits again instead), the day is over (lifts close plus `day_over_after_min`, in the
+resort's timezone), Stop, or battery at or below `battery_stop_pct`. Every stop except Stop shows a
+notification. Stillness never stops recording. Nothing from outside the resort plus buffer is
+stored or sent.
 
 - **Live ping** every `live_interval_s` while Riding, on every state change, and after every GPS
   check while Paused, so a long lunch shows as a break on the map, not as a lost phone.
@@ -137,10 +179,15 @@ tracking. Nothing from outside the resort plus buffer is stored or sent.
   server answers 200. Events and photo previews also go over any network; only full-size photos and
   videos wait for Wi-Fi unless the toggle is on.
 - **Battery** at or below `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the
-  GPS off in between, and `low_power` on pings. While charging, neither battery rule applies.
-- START refuses with a reason: "You're not at a resort Hesh has a map for. The closest is
-  Test Peak, 12 miles away.", lifts closed for today at that resort, battery too low, can't find
-  you, or the resort's setup (timezone, lifts-close) can't be read. Nothing else: any day works.
+  GPS off in between, and `low_power` on pings (the battery saver card says so). At or below
+  `battery_stop_pct` recording stops with `low_battery`, so the phone can still call or text.
+  **Start anyway** turns that stop off until the rider's local day ends (contract 0.8.1): the
+  session resort's date while recording, the phone's own otherwise, so it is never dated by the last
+  session's resort. The saver still applies. While charging, neither battery rule applies.
+- Start skiing refuses only when it can't work: battery at or below `battery_stop_pct` (with Start
+  anyway), every resort's day already over, no config from the server yet, no resort maps at all,
+  or the resort's setup (timezone, lifts-close) can't be read. A refusal for battery or day over
+  shows the matching stopped card and sends nothing. Any day and any place works.
 - A batch the server can't read at all (422) is set aside with its points kept, so the batches
   after it still go up; it gets another try on the next launch.
 
@@ -160,8 +207,10 @@ phone dropped in the lift line is not a jump). Each jump goes up as a `jump` eve
 
 ### Photos and videos
 
-Photos and videos taken with this phone's camera between START and the stop show up on the group
-map by themselves (contract 0.3.4). Left out: anything taken before START or after the stop,
+Photos and videos taken with this phone's camera while recording show up on the group map by
+themselves (contract 0.3.4), as long as **Share photos you take while skiing** is on in You. Left
+out: anything taken before recording began (also while Waiting), after the stop or while the
+switch was off,
 screenshots and screen recordings, saves from chats or the web (no camera details in the file),
 items that reach the phone long after they were taken (synced or shared by someone else, iOS 26 and
 later), photos from another iPhone model once this phone's camera is known, and anything whose own
@@ -192,6 +241,16 @@ without a position goes up without one.
 
 iOS suspends apps it thinks are idle. The tracker never gives it the chance:
 
+- **Waiting:** the same 100 m keep-alive location as Paused (below), so iOS keeps the app running
+  and its timer opens a best-accuracy check every `waiting_check_s`. The coarse fixes in between
+  work as a free geofence: a good one inside a resort is the arrival, and a rough one near a resort
+  whose day isn't over brings the next check forward (at most every half interval). With Always,
+  a region around each of the nearest resorts (up to 19: the circle around the boundary plus
+  buffer, as large as iOS allows) also triggers a check and relaunches the app if iOS ended it;
+  significant-change monitoring is the backstop. After a relaunch a check starts right away. The
+  safety net below covers Waiting too, timed from the next check due. Regions or significant
+  changes alone were not enough: iOS would suspend the app between events, and the checks and
+  pings would stop.
 - **Riding:** continuous best-accuracy location with background updates on, automatic pausing off,
   and the blue location indicator, so the rider can always see it is on. On iOS 17 and later a
   background activity session is held, and on iOS 18 and later a location service session.
@@ -221,11 +280,11 @@ What the rider is told in each odd case:
 
 | Case | What happens |
 | --- | --- |
-| Swiped away in the app switcher | Tracking stops. A notification right away: "Hesh was closed. Tracking stopped. Open Hesh to keep recording your day." The map is told within 2 s (`app_closed`). Opening the app picks up without START. iOS documents relaunching a swiped-away app for location events, but iOS 26 is reported not to, so the app doesn't promise it. |
+| Swiped away in the app switcher | Tracking stops. A notification right away: "Hesh was closed. Tracking stopped. Open Hesh to keep recording your day." The map is told within 2 s (`app_closed`). Opening the app picks up without a tap. iOS documents relaunching a swiped-away app for location events, but iOS 26 is reported not to, so the app doesn't promise it. |
 | iOS suspends the app anyway | The log says `asleep for N min (iOS suspended the app)` when it wakes. Past 10 minutes the safety-net notification has gone off, so it is replaced with "Tracking again". |
 | Location changed to While Using | Tracking keeps going while the app is alive; notification and on-screen note to set Always. |
-| Location turned off | Notification: tracking can't record. Paused until it is back. |
-| Precise Location turned off | Notification and note: runs won't show up. START asks for precise location for the session. A relaunch by iOS with it off posts the notification too. |
+| Location turned off | Notification, the `location_off` fault on pings, and the card "Your dot stopped at 1:12 PM" with **Turn on location**. Also while Waiting. Hesh picks up by itself when location is back. |
+| Precise Location turned off | Notification and note: runs won't show up. Start skiing asks for precise location for the session. A relaunch by iOS with it off posts the notification too. |
 | Low Power Mode | Tracking runs as normal, but iOS can't relaunch the app; the screen says so. |
 | Background App Refresh off | Same: the screen asks to turn it on. |
 | Airplane mode, no signal | GPS keeps working; fixes are saved and go up later; live pings resume with signal. |
@@ -256,21 +315,29 @@ numbers: every live ping line in the log carries the battery level.
 The simulator does not suspend apps the way a phone does, so before the trip, with the test resort
 drawn around home:
 
-1. Tap START, lock the phone, put it in a pocket and walk for 5 minutes.
+1. Tap **Start skiing**, lock the phone, put it in a pocket and walk for 5 minutes.
 2. Sit still for 5 minutes, then walk again for 5 minutes.
-3. Open the gear sheet and tap **Send the tracking log**. Expect `riding -> paused` about two minutes
+3. Open **You > Tracking details** and tap **Send the tracking log**. Expect `riding -> paused` about two minutes
    into sitting, a `GPS check` line every so often while sitting, and `paused -> riding` within a
    minute of walking again. The map should show the walk.
 4. Swipe Hesh away in the app switcher: the "Hesh was closed" notification should appear
-   at once. Open it again: tracking carries on without START.
+   at once. Open it again: tracking carries on without a tap.
+5. Waiting: from home, outside the test resort, tap **Start skiing**. It says "Ready when you get
+   there". Lock the phone, drive or walk into the test resort, and recording should start on its
+   own (`waiting -> riding` in the log, the dot on the map).
 
 ## Troubleshooting
 
-Gear button > **Send the tracking log** shares a text file: a status header (permissions, Low Power
+**You > Tracking details > Send the tracking log** shares a text file: a status header (permissions, Low Power
 Mode, battery, server, tunables, points waiting) and the rolling log (state changes and why, GPS mode
 changes, pings, uploads, permission changes, relaunches). Useful lines:
 
 - `state riding -> paused: still after 120 s`, `state paused -> riding: moved 84 m`
+- `waiting check: ±12 m fix, not at an open resort; next in 60 s`, `state waiting -> riding`
+- `left Test Peak before a lift ride, 3 min there: waiting again` (a drive-by), `first lift ride:
+  140 m up by barometer; leaving the resort now ends the day`, `15 min at Test Peak; leaving it now
+  ends the day`
+- `Start anyway: no battery stop for the rest of 2026-12-03`
 - `gps keepAlive -> high` (a GPS check starts), `GPS check: ±5 m fix, no movement; next in 40 s`
 - `restart-on-move on` (relaunch backstop armed), `left the pause spot region`
 - `launch by iOS for a location event` and `picking up the paused session after launch`
@@ -302,12 +369,27 @@ simulator fails background uploads at once, which the tests below rely on.
 
 `CorduroyUITests` holds the UI tests. `PhotosAccessUITests` opens the app and answers the Photos
 question with "Allow Full Access" (recent simulators ignore `simctl privacy grant photos`); the
-photo test below runs it. `AccountUITests` edits yourself on the You screen and checks that STOP
-asks first; `Tools/sim_you_test.py` runs both against the mock server (with another rider already
-in the group), screenshots the main and You screens, and checks what the server got:
+photo test below runs it. `AccountUITests` edits yourself on the You screen, checks that Stop
+asks first, that Start skiing away from every resort waits and Cancel goes straight back, and that
+Open the map opens Safari; `Tools/sim_you_test.py` runs them against the mock server (with another
+rider already in the group, the phone inside Test Peak or far from it as each test needs),
+screenshots the main screen, Safari and You, and checks what the server got (waiting pings with
+no position and no resort, a stopped ping after Cancel):
 
 ```bash
 python3 Tools/sim_you_test.py --out /tmp/corduroy-you
+```
+
+**Every screen.** `Tools/sim_screens.py` builds and installs a Debug app and screenshots each
+screen: joining (code, then name, color and picture), permissions before and after, Start skiing,
+every tracker state set with `-CorduroyTestScene` (waiting, recording, paused, saver,
+location-off, auto-stopped, left, battery-stop, battery-refused, day-over-refused,
+location-refused), "Done for the day?", You, and then the real thing: Start skiing far from every
+resort, then the phone moved into Test Peak. It checks the waiting and riding pings the mock server
+got.
+
+```bash
+python3 Tools/sim_screens.py --out /tmp/corduroy-screens
 ```
 
 `RunsAndLiftsUITests` opens Runs and lifts, wanders to another page on the site, refreshes, closes
@@ -361,11 +443,14 @@ The same GPX works in Xcode (Debug > Simulate Location) against the mock server:
 
 Debug builds accept launch arguments for this test (`-CorduroyTestServer`, `-CorduroyTestJoin
 "code|name|#color"`, `-CorduroyTestSkipSetup YES`, `-CorduroyTestStart YES`, and
-`-CorduroyTestQuiet YES` to skip the questions after START, for screenshots,
+`-CorduroyTestQuiet YES` to skip the questions after Start skiing, for screenshots,
 `-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours,
 `-CorduroyTestAskPhotos YES` to ask the Photos question at launch, `-CorduroyTestAvatar YES` to
-send a made-up picture after joining, `-CorduroyTestShowYou YES` to open the You screen, and
-`-CorduroyTestShowStatus YES` to open Runs and lifts as soon as there is a page). Release builds, which is
+send a made-up picture after joining, `-CorduroyTestShowYou YES` to open the You screen,
+`-CorduroyTestShowStopConfirm YES` to open "Done for the day?", `-CorduroyTestCode TEST` to go
+straight to the name step of joining, `-CorduroyTestScene <name>` to show one tracker state for a
+screenshot (the tracker does not run it; names as above), and `-CorduroyTestShowStatus YES` to
+open Runs and lifts as soon as there is a page). Release builds, which is
 what Run installs on a phone, leave them out.
 
 Layout: `Corduroy/Core` (rules, boundary math, jump detector, media plan, store, codecs; plain

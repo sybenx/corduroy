@@ -81,6 +81,17 @@ struct Boundary: Equatable {
 
     func contains(_ f: Fix) -> Bool { contains(lat: f.lat, lon: f.lon) }
 
+    /// A circle holding the whole boundary plus its buffer, for a platform geofence: centered on the
+    /// middle of the vertices' bounding box.
+    func enclosingCircle() -> (lat: Double, lon: Double, radiusM: Double) {
+        let all = polygons.flatMap { $0.flatMap { $0 } }
+        let lats = all.map(\.lat), lons = all.map(\.lon)
+        let lat = ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2
+        let lon = ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2
+        let r = all.map { Geo.distance(lat1: lat, lon1: lon, lat2: $0.lat, lon2: $0.lon) }.max() ?? 0
+        return (lat, lon, r + bufferM)
+    }
+
     private static func inside(_ rings: [[(lon: Double, lat: Double)]], lat: Double, lon: Double) -> Bool {
         guard let outer = rings.first, pointInRing(outer, lat: lat, lon: lon) else { return false }
         for hole in rings.dropFirst() where pointInRing(hole, lat: lat, lon: lon) { return false }

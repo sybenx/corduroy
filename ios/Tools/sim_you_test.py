@@ -11,9 +11,12 @@ What it does:
      name (plain answer), a free name, a color (the taken one greyed out), the photos switch,
      removing the picture.
   4. Allows Location, puts the phone inside Test Peak, runs AccountUITests/testStopAsksFirst: one
-     tap on STOP only asks; tracking stops only after "Stop".
-  5. Screenshots: the main screen before START, while riding, and the "You" screen.
-  6. Checks what the mock server got, removes the app and the test runner again.
+     tap on Stop only asks ("Done for the day?"); it stops only after "Stop for today".
+  5. Puts the phone far from every resort, runs AccountUITests/testStartAwayWaitsAndCancels: START
+     waits for the mountain (0.8.0) and Cancel goes straight back.
+  6. Runs AccountUITests/testOpenTheMap: "Open the map" opens the web map in Safari.
+  7. Screenshots: the main screen before START, Safari with the map link, riding, and "You".
+  8. Checks what the mock server got, removes the app and the test runner again.
 """
 import argparse
 import json
@@ -26,6 +29,8 @@ import time
 
 BUNDLE = "cc.aaro.corduroy"
 RUNNER = "cc.aaro.corduroy.uitests.xctrunner"
+SAFARI = "com.apple.mobilesafari"
+AWAY = "30.5,-140.0"  # about 55 km from Test Peak and from Far Peak
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -138,8 +143,21 @@ def main():
         simctl("io", udid, "screenshot", os.path.join(args.out, "1-main-off.png"))
         simctl("terminate", udid, BUNDLE)
 
-        print("UI test: STOP asks first")
+        print("UI test: Stop asks first")
         results["stop"] = ui_test("testStopAsksFirst", udid, build, args.out, server, action="test-without-building")
+
+        simctl("location", udid, "set", AWAY)
+        time.sleep(2)
+        print("UI test: Start skiing away waits for the mountain, Cancel")
+        results["wait"] = ui_test("testStartAwayWaitsAndCancels", udid, build, args.out, server,
+                                  action="test-without-building")
+        print("UI test: Open the map")
+        results["map"] = ui_test("testOpenTheMap", udid, build, args.out, server, action="test-without-building")
+        time.sleep(3)
+        simctl("io", udid, "screenshot", os.path.join(args.out, "4-open-the-map.png"))
+        simctl("terminate", udid, SAFARI, check=False)
+        simctl("location", udid, "set", "30.0,-140.0")
+        time.sleep(2)
 
         simctl("launch", udid, BUNDLE, "-CorduroyTestStart", "YES", "-CorduroyTestQuiet", "YES")
         time.sleep(10)
@@ -151,6 +169,7 @@ def main():
     finally:
         if udid:
             simctl("terminate", udid, BUNDLE, check=False)
+            simctl("terminate", udid, SAFARI, check=False)
             simctl("location", udid, "clear", check=False)
             simctl("uninstall", udid, BUNDLE, check=False)
             simctl("uninstall", udid, RUNNER, check=False)
@@ -173,12 +192,25 @@ def report(entries, results):
     puts = [e for e in entries if e.get("method") == "PUT" and e.get("path") == "/api/me/avatar"]
     deletes = [e for e in entries if e.get("method") == "DELETE" and e.get("path") == "/api/me/avatar"]
     violations = [v for e in entries for v in e.get("violation", [])]
+    pings = [e["ping"] for e in entries if e.get("path") == "/api/live" and "ping" in e]
+    waiting = [p for p in pings if p.get("state") == "waiting"]
+    # Cancel from Waiting: the ping after the last waiting one is a stopped ping naming no resort.
+    after = None
+    for i, p in enumerate(pings):
+        if p.get("state") == "waiting" and i + 1 < len(pings) and pings[i + 1].get("state") != "waiting":
+            after = pings[i + 1]
     def patched(key, value, status):
         return any(p.get("status") == status and p.get("body", {}).get(key) == value for p in patches)
     checks = [
         ("UI test: taken name answered in plain words, free name, color, photos switch, picture removed",
          results.get("edit", False)),
-        ("UI test: one tap on STOP only asks; it stops after Stop", results.get("stop", False)),
+        ("UI test: one tap on Stop only asks; it stops after Stop for today", results.get("stop", False)),
+        ("UI test: Start skiing away waits for the mountain; Cancel goes back", results.get("wait", False)),
+        ("UI test: Open the map opens Safari", results.get("map", False)),
+        ("waiting pings went out without a fix or a resort", bool(waiting) and all(
+            "fix" not in p and "resort_id" not in p for p in waiting)),
+        ("Cancel sent one stopped ping naming no resort", after is not None and after.get("state") == "stopped"
+            and "resort_id" not in after),
         ("the taken name was refused by the server (409)", patched("name", "Taken Name", 409)),
         ("the free name was saved", patched("name", "Renamed Rider", 200)),
         ("the color was saved", patched("color", "#43a047", 200)),
@@ -191,6 +223,7 @@ def report(entries, results):
     print("\n==== you test summary ====")
     print(f"PATCH /api/me: {[(p.get('status'), p.get('body')) for p in patches]}")
     print(f"pictures: {len(puts)} up, {len(deletes)} removed")
+    print(f"live pings: {[p.get('state') for p in pings]}")
     for v in violations[:10]:
         print(f"  violation: {v}")
     ok = True

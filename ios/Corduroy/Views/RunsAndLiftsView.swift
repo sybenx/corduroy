@@ -63,25 +63,27 @@ struct RunsAndLiftsView: View {
     private var failed: some View {
         VStack(spacing: 14) {
             Text("The page didn't open.")
-                .font(.headline)
+                .hesh(17, .bold)
+                .foregroundStyle(Hesh.text)
             Text("Check your signal and try again.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .hesh(15)
+                .foregroundStyle(Hesh.muted)
             Button("Try again") { page.refresh() }
-                .buttonStyle(.borderedProminent)
-                .tint(Palette.startFill)
+                .buttonStyle(HeshButtonStyle(kind: .primary))
+                .frame(maxWidth: 220)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
+        .background(Hesh.page)
     }
 
     private var sharedNote: some View {
         Label("Shared with the group", systemImage: "checkmark")
-            .font(.footnote.weight(.semibold))
+            .hesh(13.5, .semibold)
+            .foregroundStyle(.white)
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
+            .padding(.vertical, 9)
+            .background(Capsule().fill(Hesh.text).shadow(color: .black.opacity(0.25), radius: 10, y: 6))
             .padding(.bottom, 18)
             .transition(.opacity)
             .allowsHitTesting(false)  // the page's own buttons underneath still work

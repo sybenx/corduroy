@@ -11,15 +11,30 @@ import UIKit
 ///   keeps iOS from suspending the app; the motion chip, a timer and short best-accuracy checks decide
 ///   when to ride. (Not 3 km accuracy: since iOS 16.4 an app at that accuracy with significant-change
 ///   monitoring on may be suspended.)
+/// - Waiting (on the way to the mountain): the same 100 m keep-alive as Paused, so the app stays
+///   alive for a best-accuracy check every `waiting_check_s`. Between checks the coarse fixes work
+///   like a geofence (one near a resort brings the check forward, a good one inside is an arrival),
+///   and with Always, iOS geofences around the nearest resorts relaunch the app if it was ended.
+///   Region monitoring or significant-change alone would let iOS suspend the app between events,
+///   so the checks (and the pings the map counts on) would stop.
 /// - If iOS still ends the app, significant-change monitoring and a region around the pause spot
 ///   relaunch it (needs Always), it restores its state and carries on. A notification scheduled ten
 ///   minutes ahead and pushed back every minute fires if the app ever goes quiet.
 @MainActor
 final class TrackerController: NSObject, ObservableObject {
+    /// Why the last START didn't turn the tracker on, for the screen.
+    enum StartProblem: Equatable {
+        case refused(StartRefusal)
+        /// Location is off for Hesh (or for the whole phone).
+        case locationOff
+        /// Only approximate location: Hesh can't tell runs or resorts apart.
+        case approximate
+    }
+
     @Published private(set) var snapshot: MachineState
     @Published private(set) var starting = false
     @Published private(set) var startMessage: String?
-    @Published private(set) var refusal: String?
+    @Published private(set) var problem: StartProblem?
     @Published private(set) var authStatus: CLAuthorizationStatus = .notDetermined
     @Published private(set) var preciseLocation = true
     @Published private(set) var motionStatus: CMAuthorizationStatus = CMMotionActivityManager.authorizationStatus()
@@ -30,7 +45,12 @@ final class TrackerController: NSObject, ObservableObject {
     @Published private(set) var lastFixAt: Date?
     @Published private(set) var lastFixAccuracy: Double?
 
+    /// Riding or Paused: recording a session at a resort.
     var isTracking: Bool { machine.isTracking }
+    /// Waiting, Riding or Paused: on until STOP or Cancel.
+    var isActive: Bool { machine.isActive }
+    /// Location Services are on for the whole phone.
+    var locationServicesEnabled: Bool { locationServicesOn }
     var config: TrackerConfig? { machine.config }
     var clock: ResortClock? { machine.clock }
     /// Where the phone last knew it was, however old (nil without location access). Asks for no fix.
@@ -83,6 +103,7 @@ final class TrackerController: NSObject, ObservableObject {
     private var lastPersist = Date.distantPast
     private var recordedSinceCount = 0
     private var handOffAfterProcess = false
+    private var lastTransitionFrom: TrackerState?
     private var observers: [NSObjectProtocol] = []
 
     // START flow
@@ -97,6 +118,13 @@ final class TrackerController: NSObject, ObservableObject {
     /// Region drawn around the pause spot: leaving it wakes the app if iOS had ended it.
     private let pauseRegionRadiusM: CLLocationDistance = 150
     private let regionID = "pause-spot"
+    /// Regions drawn around resorts while Waiting: entering one checks right away (and relaunches
+    /// the app if iOS had ended it). iOS watches at most 20 regions per app.
+    private let resortRegionPrefix = "resort:"
+    private let maxResortRegions = 19
+    private var resortRegionIDs: Set<String> = []
+    private var resortRegionsFor: Int?
+    private var configGeneration = 0
     /// A START fix older than this is not trusted.
     private let startFixMaxAgeMs: Int64 = 15_000
 
@@ -130,28 +158,31 @@ final class TrackerController: NSObject, ObservableObject {
 
     /// Every launch, including a background relaunch by iOS for a location event.
     func launched(byLocationEvent: Bool) {
-        // A pause-spot region left by the last run: remember it so it is replaced or removed.
+        // Regions left by the last run: remember them so they are replaced or removed.
         if let r = manager.monitoredRegions.first(where: { $0.identifier == regionID }) as? CLCircularRegion {
             regionCenter = r.center
         }
-        if machine.isTracking {
+        resortRegionIDs = Set(manager.monitoredRegions.map(\.identifier).filter { $0.hasPrefix(resortRegionPrefix) })
+        if machine.isActive {
             beginSessions()  // first thing: on a background launch iOS ends a session not re-taken at once
-            log.add("tracker", "picking up the \(machine.state.rawValue) session after launch")
+            log.add("tracker", "picking up the \(machine.state.rawValue) session after launch"
+                    + (byLocationEvent ? " (iOS relaunched Hesh for a location event)" : ""))
             machine.restore(now: nowMs())
             // Running again, so "app closed" no longer holds; the map hears it on the next ping.
             if machine.s.fault == .appClosed { machine.setFault(currentFault(), now: nowMs()) }
             process("restore")
-            if machine.isTracking {
-                notifier.resumedAfterRestart()
+            if machine.isActive {
+                notifier.resumedAfterRestart(waiting: machine.state == .waiting)
                 if manager.accuracyAuthorization == .reducedAccuracy { notifier.permissionProblem(.approximate) }
             }
         }
-        if !machine.isTracking {
-            // Not tracking (or the restore just stopped it, say for day over): nothing may stay
+        if !machine.isActive {
+            // Not on (or the restore just stopped it, say for day over): nothing may stay
             // registered from the last run, or iOS keeps waking the app for nothing.
             manager.stopMonitoringSignificantLocationChanges()
             for r in manager.monitoredRegions { manager.stopMonitoring(for: r) }
             regionCenter = nil
+            resortRegionIDs = []
             slcOn = false
             endSessions()
             notifier.disarmWatchdog()
@@ -165,9 +196,9 @@ final class TrackerController: NSObject, ObservableObject {
 
     func appWillTerminate() {
         persist(force: true)
-        if machine.isTracking {
-            log.add("app", "closed while tracking (swiped away, or ended by iOS)")
-            notifier.appClosedWhileTracking()
+        if machine.isActive {
+            log.add("app", "closed while \(machine.state.rawValue) (swiped away, or ended by iOS)")
+            notifier.appClosedWhileTracking(waiting: machine.state == .waiting)
             // Tell the map right away (contract fault app_closed); the event also stays queued.
             machine.setFault(.appClosed, now: nowMs())
             var ping: LivePing?
@@ -213,7 +244,7 @@ final class TrackerController: NSObject, ObservableObject {
 
     private func enteredBackground() {
         persist(force: true)
-        if !machine.isTracking { uploader.handOffToBackground(reason: "app closed to the background") }
+        if !machine.isActive { uploader.handOffToBackground(reason: "app closed to the background") }
     }
 
     private func enteringForeground() {
@@ -225,10 +256,11 @@ final class TrackerController: NSObject, ObservableObject {
         Task { await model.refreshConfig(reason: "back on screen") }
         uploader.flush(reason: "back on screen", force: true)
         refreshLocationServices()
-        if machine.isTracking { notifier.clearClosedNotices() }
+        if machine.isActive { notifier.clearClosedNotices() }
     }
 
     func configUpdated(_ c: TrackerConfig) {
+        configGeneration += 1
         machine.setConfig(c, now: nowMs())
         process("config")
     }
@@ -240,22 +272,32 @@ final class TrackerController: NSObject, ObservableObject {
     // MARK: - START / STOP
 
     func startTapped() {
-        guard !starting, !machine.isTracking else { return }
+        guard !starting, !machine.isActive else { return }
         Task { await runStart() }
     }
 
+    /// Start anyway (0.8.1), from the battery stop card: no battery stop for the rest of the day.
+    func startAnywayTapped() {
+        guard !starting, !machine.isActive else { return }
+        machine.allowLowBattery(now: nowMs())
+        process("Start anyway")
+        persist(force: true)
+        Task { await runStart() }
+    }
+
+    /// STOP while recording, Cancel while waiting.
     func stopTapped() {
-        guard machine.isTracking else { return }
+        guard machine.isActive else { return }
         machine.stop(now: nowMs())
         process("STOP")
     }
 
-    func clearRefusal() { refusal = nil }
+    func clearProblem() { problem = nil }
 
     private func runStart() async {
         starting = true
-        refusal = nil
-        startMessage = "Getting your trip…"
+        problem = nil
+        startMessage = "Getting ready…"
         defer {
             starting = false
             startMessage = nil
@@ -290,14 +332,14 @@ final class TrackerController: NSObject, ObservableObject {
         case .authorizedAlways, .authorizedWhenInUse:
             break
         default:
-            refusal = "Location is off for Hesh. Turn it on in Settings, then tap START."
+            problem = .locationOff
             log.add("tracker", "START refused: location permission \(Texts.authName(manager.authorizationStatus))")
             return
         }
         if manager.accuracyAuthorization == .reducedAccuracy {
             await requestFullAccuracy()
             if manager.accuracyAuthorization == .reducedAccuracy {
-                refusal = "Turn on Precise Location for Hesh in Settings, then tap START."
+                problem = .approximate
                 log.add("tracker", "START refused: approximate location only")
                 return
             }
@@ -313,7 +355,7 @@ final class TrackerController: NSObject, ObservableObject {
         if let r = machine.start(fix: fix, now: nowMs()) {
             return refuse(r)
         }
-        log.add("tracker", "START: riding (fix ±\(Int(fix?.acc ?? -1)) m)")
+        log.add("tracker", "START: \(machine.state.rawValue) (fix \(fix.map { "±\(Int($0.acc ?? -1)) m" } ?? "none in time"))")
         process("START")
         #if DEBUG
         if defaults.bool(forKey: "CorduroyTestQuiet") { return }  // screenshots in a headless simulator
@@ -322,7 +364,7 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func refuse(_ r: StartRefusal) {
-        refusal = Texts.refusal(r, clock: machine.clock)
+        problem = .refused(r)
         log.add("tracker", "START refused: \(r)")
     }
 
@@ -335,6 +377,40 @@ final class TrackerController: NSObject, ObservableObject {
             await authWait.wait(timeout: 180) { () }
         }
         await askRemainingPermissions()
+    }
+
+    /// Setup's Location row: While Using first, then Always right away (iOS asks for Always once).
+    func askLocation() async {
+        if manager.authorizationStatus == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+            await authWait.wait(timeout: 180) { () }
+        }
+        if manager.authorizationStatus == .authorizedWhenInUse, !defaults.bool(forKey: "askedAlways") {
+            defaults.set(true, forKey: "askedAlways")
+            manager.requestAlwaysAuthorization()
+            await waitForPrompt()
+        }
+        authorizationChanged()
+    }
+
+    /// iOS shows the Always question only once; after that the answer is changed in Settings.
+    var canAskAlways: Bool { !defaults.bool(forKey: "askedAlways") }
+
+    /// Motion has nothing to ask on a phone without the motion chip (the simulator).
+    var motionAvailable: Bool { CMMotionActivityManager.isActivityAvailable() }
+
+    /// Setup's Motion row.
+    func askMotion() async {
+        if CMMotionActivityManager.isActivityAvailable(), CMMotionActivityManager.authorizationStatus() == .notDetermined {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                activity.queryActivityStarting(from: Date(timeIntervalSinceNow: -600), to: Date(), to: .main) { _, _ in
+                    c.resume()
+                }
+            }
+            log.add("permission", "motion \(Texts.motionName(CMMotionActivityManager.authorizationStatus()))")
+        }
+        motionStatus = CMMotionActivityManager.authorizationStatus()
+        applyHardware()
     }
 
     /// Always (once, after When In Use), Motion, Notifications. Each waits for the one before.
@@ -385,13 +461,18 @@ final class TrackerController: NSObject, ObservableObject {
                 record(f)
             case .ping(let p):
                 uploader.sendPing(p)
+            case .leadPing(let p):
+                uploader.sendLeadPing(p)
             case .event(let e):
                 uploader.queue(event: e)
             case .notifyStop(let r, let at):
-                notifier.trackingEnded(r, body: Texts.stopNotice(r, at: at, resort: machine.s.sessionResort?.resort,
-                                                                  config: machine.config, clock: machine.clock))
+                let waited = lastTransitionFrom == .waiting
+                notifier.trackingEnded(r, waiting: waited,
+                                       body: Texts.stopNotice(r, at: at, waited: waited, battery: machine.s.note?.battery,
+                                                              resort: machine.s.sessionResort?.resort, clock: machine.clock))
             case .transition(let from, let to, let note):
                 transitioned = true
+                lastTransitionFrom = from
                 log.add("state", "\(from.rawValue) -> \(to.rawValue): \(Texts.noteLog(note))")
                 transitionHappened(from: from, to: to)
             case .lowPowerChanged(let on):
@@ -416,34 +497,43 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func transitionHappened(from: TrackerState, to: TrackerState) {
-        switch to {
-        case .riding, .paused:
-            if from == .off || from == .stopped {
-                beginSessions()
-                notifier.clearClosedNotices()
-                lastTickAt = nil  // no "asleep" from the time it was off
-                updateFault()
-                onTrackingChanged?(true, machine.s.sessionStart ?? nowMs())
-            }
-        case .stopped:
+        func on(_ s: TrackerState) -> Bool { s == .waiting || s == .riding || s == .paused }
+        func recording(_ s: TrackerState) -> Bool { s == .riding || s == .paused }
+        if on(to) && !on(from) {
+            beginSessions()
+            notifier.clearClosedNotices()
+            lastTickAt = nil  // no "asleep" from the time it was off
+            lastWatchdogArm = .distantPast  // re-armed for the new state below
+            updateFault()
+        }
+        if recording(to) && !recording(from) {
+            // Photos follow the session: from START at a resort, or from arriving while Waiting.
+            onTrackingChanged?(true, machine.s.sessionStart ?? nowMs())
+        } else if recording(from) && !recording(to) {
             onTrackingChanged?(false, machine.s.note?.t ?? nowMs())
+            // A drive-by back to Waiting, or a stop: the points so far go up now.
+            uploader.flush(reason: to == .waiting ? "waiting again" : "stopped", force: true)
+        }
+        if on(to) && on(from) && to != from && (to == .waiting || from == .waiting) {
+            lastWatchdogArm = .distantPast  // the safety net's timing differs while waiting
+        }
+        if to == .stopped {
             endSessions()
             notifier.disarmWatchdog()
             lastWatchdogArm = .distantPast
-            uploader.flush(reason: "stopped", force: true)
+            if !recording(from) { uploader.flush(reason: "stopped", force: true) }
             handOffAfterProcess = true
-        case .off:
-            break
         }
     }
 
     private func tick() {
         let now = nowMs()
-        if machine.isTracking, let gap = WakePlanner.sleptFor(lastTick: lastTickAt, now: now) {
-            // Ticks come at least once a minute while tracking; a long gap means iOS suspended us.
+        if machine.isActive, let gap = WakePlanner.sleptFor(lastTick: lastTickAt, now: now) {
+            // Ticks come at least once a minute while on; a long gap means iOS suspended us.
             log.add("app", "asleep for \(gap / 60_000) min (iOS suspended the app)")
             if gap >= Int64(machine.tunables?.watchdog ?? TunableDefaults.watchdogS) * 1000 {
-                notifier.resumedAfterRestart()  // the safety-net notice went off meanwhile: replace it
+                // The safety-net notice went off meanwhile: replace it.
+                notifier.resumedAfterRestart(waiting: machine.state == .waiting)
             }
         }
         lastTickAt = now
@@ -451,11 +541,11 @@ final class TrackerController: NSObject, ObservableObject {
         refreshBattery()
         machine.tick(now: now)
         process("tick")
-        if machine.isTracking {
+        if machine.isActive {
             uploader.maybePeriodicFlush()
             if uploader.statePingOwed { resendStatePingIfOwed() }
-            onTick?()
         }
+        if machine.isTracking { onTick?() }
     }
 
     private func record(_ f: Fix) {
@@ -474,7 +564,7 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func scheduleWake() {
-        guard machine.isTracking else {
+        guard machine.isActive else {
             wakeTimer?.invalidate()
             wakeTimer = nil
             return
@@ -494,9 +584,16 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func updateWatchdog() {
-        if machine.isTracking {
+        if machine.isActive {
             if Date().timeIntervalSince(lastWatchdogArm) >= 60 {
-                notifier.armWatchdog(after: machine.tunables?.watchdog ?? TunableDefaults.watchdogS)
+                var after = machine.tunables?.watchdog ?? TunableDefaults.watchdogS
+                let waiting = machine.state == .waiting
+                if waiting {
+                    // Quiet means a waiting check more than watchdog_s late (0.8.0), not just quiet.
+                    let due = machine.s.window?.deadline ?? machine.s.nextWindowAt ?? nowMs()
+                    after += Int(max(0, due - nowMs()) / 1000)
+                }
+                notifier.armWatchdog(after: after, waiting: waiting)
                 lastWatchdogArm = Date()
             }
         } else if lastWatchdogArm != .distantPast {
@@ -516,8 +613,69 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func publish() {
+        #if DEBUG
+        if testScene { return }
+        #endif
         if snapshot != machine.s { snapshot = machine.s }
     }
+
+    #if DEBUG
+    private var testScene = false
+
+    /// Screenshots in a headless simulator (`-CorduroyTestScene <name>`): one state of the main
+    /// screen's cards as the rider sees it, without skiing there. Shown only, never saved or sent;
+    /// the next launch is back to the real state.
+    func showTestScene(_ name: String) {
+        let now = nowMs()
+        let hour: Int64 = 3_600_000
+        var s = MachineState()
+        s.sessionResort = machine.config?.resorts.first
+        s.battery = BatteryReading(level: 64, charging: false)
+        switch name {
+        case "waiting":
+            s.state = .waiting
+            s.sessionResort = nil
+            s.waitingSince = now - 600_000
+        case "recording", "paused", "saver", "location-off":
+            s.state = name == "paused" ? .paused : .riding
+            s.sessionStart = now - 3 * hour
+            s.dayOverAt = now + 4 * hour
+            if name == "saver" {
+                s.lowPower = true
+                s.battery = BatteryReading(level: 18, charging: false)
+            }
+            if name == "location-off" {
+                s.fault = .locationOff
+                s.lastFixT = now - 4 * 60_000
+            }
+        case "auto-stopped", "left":
+            s.state = .stopped
+            s.stopReason = name == "left" ? .boundary : .dayOver
+            s.sessionStart = now - 7 * hour
+            s.note = TransitionNote(kind: name == "left" ? .boundary : .dayOver, t: now - 1_200_000)
+        case "battery-stop":
+            s.state = .stopped
+            s.stopReason = .lowBattery
+            s.sessionStart = now - 5 * hour
+            s.battery = BatteryReading(level: 9, charging: false)
+            s.note = TransitionNote(kind: .lowBattery, t: now - 120_000, battery: 9)
+        case "battery-refused":
+            s.battery = BatteryReading(level: 9, charging: false)
+            problem = .refused(.batteryLow(pct: 9))
+        case "day-over-refused":
+            problem = .refused(.dayOver(at: now - hour / 2))
+        case "location-refused":
+            problem = .locationOff
+        default:
+            log.add("test", "no test scene called \(name)")
+            return
+        }
+        testScene = true
+        battery = s.battery
+        snapshot = s
+        log.add("test", "showing test scene \(name)")
+    }
+    #endif
 
     // MARK: - Hardware
 
@@ -554,13 +712,14 @@ final class TrackerController: NSObject, ObservableObject {
         }
 
         let always = manager.authorizationStatus == .authorizedAlways
-        let wantSLC = tracking && always && CLLocationManager.significantLocationChangeMonitoringAvailable()
+        let wantSLC = machine.isActive && always && CLLocationManager.significantLocationChangeMonitoringAvailable()
         if wantSLC != slcOn {
             if wantSLC { manager.startMonitoringSignificantLocationChanges() } else { manager.stopMonitoringSignificantLocationChanges() }
             slcOn = wantSLC
             log.add("gps", "restart-on-move \(wantSLC ? "on" : "off")")
         }
         updatePauseRegion(always: always)
+        updateResortRegions(always: always)
 
         if tracking { startMotion() } else { stopMotion() }
         if machine.state == .riding || collectingStartFix { startBarometer() } else { stopBarometer() }
@@ -609,6 +768,41 @@ final class TrackerController: NSObject, ObservableObject {
             for r in manager.monitoredRegions where r.identifier == regionID { manager.stopMonitoring(for: r) }
             regionCenter = nil
         }
+    }
+
+    /// While Waiting with Always: a geofence around each of the nearest resorts. Entering one checks
+    /// right away, and relaunches Hesh if iOS had ended it. Worked out again only when the state, the
+    /// permission or the config changes, not on every fix.
+    private func updateResortRegions(always: Bool) {
+        let wanted = machine.state == .waiting && always && CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)
+        let key = wanted ? configGeneration : nil
+        guard key != resortRegionsFor || (!wanted && !resortRegionIDs.isEmpty) else { return }
+        resortRegionsFor = key
+        var want: [CLCircularRegion] = []
+        if wanted, let resorts = machine.config?.resorts {
+            let maxR = manager.maximumRegionMonitoringDistance
+            let here = manager.location
+            let circles = resorts.compactMap { r -> (id: String, center: CLLocationCoordinate2D, radius: Double)? in
+                guard let b = Boundary(geoJSON: r.boundary, bufferM: r.resort.bufferM) else { return nil }
+                let c = b.enclosingCircle()
+                return (r.resort.id, CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon), min(c.radiusM, maxR))
+            }
+            func gap(_ c: (id: String, center: CLLocationCoordinate2D, radius: Double)) -> Double {
+                guard let here else { return 0 }
+                return here.distance(from: CLLocation(latitude: c.center.latitude, longitude: c.center.longitude)) - c.radius
+            }
+            want = circles.sorted { gap($0) < gap($1) }.prefix(maxResortRegions).map { c in
+                let r = CLCircularRegion(center: c.center, radius: c.radius, identifier: resortRegionPrefix + c.id)
+                r.notifyOnEntry = true
+                r.notifyOnExit = false
+                return r
+            }
+        }
+        let ids = Set(want.map(\.identifier))
+        for r in manager.monitoredRegions where r.identifier.hasPrefix(resortRegionPrefix) { manager.stopMonitoring(for: r) }
+        for r in want { manager.startMonitoring(for: r) }
+        if ids != resortRegionIDs { log.add("gps", want.isEmpty ? "resort areas off" : "watching the areas around \(want.count) resorts") }
+        resortRegionIDs = ids
     }
 
     private func startMotion() {
@@ -777,12 +971,18 @@ final class TrackerController: NSObject, ObservableObject {
         }
         if st != .notDetermined { authWait.resumeAll(()) }
         refreshLocationServices()
-        guard machine.isTracking else { return }
+        guard machine.isActive else { return }
+        let allowed = st == .authorizedAlways || st == .authorizedWhenInUse
         if st != prevSt {
             if st == .denied || st == .restricted {
                 notifier.permissionProblem(.locationOff)
             } else if st == .authorizedWhenInUse && prevSt == .authorizedAlways {
                 notifier.permissionProblem(.whileUsing)
+            }
+            if allowed && !(prevSt == .authorizedAlways || prevSt == .authorizedWhenInUse) {
+                // Location is back: start the updates afresh so Hesh picks up where it left off.
+                log.add("gps", "location allowed again; picking up")
+                updating = false
             }
         }
         if prevPrecise && !precise { notifier.permissionProblem(.approximate) }
@@ -803,6 +1003,11 @@ final class TrackerController: NSObject, ObservableObject {
                 if on != self.locationServicesOn {
                     self.locationServicesOn = on
                     self.log.add("permission", "Location Services \(on ? "on" : "off") for the whole phone")
+                    if on && self.machine.isActive {
+                        // Back on: start the updates afresh so Hesh picks up where it left off.
+                        self.updating = false
+                        self.applyHardware()
+                    }
                 }
                 self.updateFault()
             }
@@ -823,7 +1028,7 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func updateFault() {
-        guard machine.isTracking else { return }
+        guard machine.isActive else { return }
         let f = currentFault()
         guard f != machine.s.fault else { return }
         machine.setFault(f, now: nowMs())
@@ -844,9 +1049,20 @@ final class TrackerController: NSObject, ObservableObject {
         process("region")
     }
 
+    private func regionEntered(_ region: CLRegion) {
+        guard region.identifier.hasPrefix(resortRegionPrefix) else { return }
+        let id = String(region.identifier.dropFirst(resortRegionPrefix.count))
+        log.add("gps", "entered the area around \(machine.config?.resorts.first { $0.resort.id == id }?.resort.name ?? "a resort")")
+        machine.cue(.resortArea, now: nowMs())
+        process("resort area")
+    }
+
     // MARK: - Battery and environment
 
     private func refreshBattery() {
+        #if DEBUG
+        if testScene { return }
+        #endif
         let d = UIDevice.current
         let level = d.batteryLevel < 0 ? nil : Int((d.batteryLevel * 100).rounded())
         let b = BatteryReading(level: level, charging: d.batteryState == .charging || d.batteryState == .full)
@@ -886,10 +1102,15 @@ extension TrackerController: CLLocationManagerDelegate {
         onMain { [weak self] in self?.regionExited(region) }
     }
 
+    nonisolated func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
+        onMain { [weak self] in self?.regionEntered(region) }
+    }
+
     nonisolated func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?,
                                      withError error: Error) {
         let message = error.localizedDescription
-        onMain { [weak self] in self?.log.add("gps", "pause spot region failed: \(message)") }
+        let name = region?.identifier ?? "a"
+        onMain { [weak self] in self?.log.add("gps", "region \(name) failed: \(message)") }
     }
 
     nonisolated func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
