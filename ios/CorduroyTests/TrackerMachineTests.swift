@@ -212,11 +212,13 @@ final class TrackerMachineTests: XCTestCase {
     }
 
     func testStartWithoutFixWaits() {
-        // 0.8.0: no fix after start_fix_timeout_s goes to Waiting; the checks find the rider.
+        // 0.8.0: no fix after start_fix_timeout_s goes to Waiting; the checks find the rider, the
+        // first one right away.
         let h = Harness()
         XCTAssertNil(h.startWithoutFix())
         XCTAssertEqual(h.m.state, .waiting)
         XCTAssertEqual(h.pings.map(\.state), [.waiting])
+        XCTAssertEqual(h.m.s.window?.purpose, .check)
     }
 
     func testStartWhileTrackingRefused() {

@@ -543,6 +543,12 @@ struct TrackerMachine {
             }
         }
         enterWaiting(now: now, kind: .waiting)
+        if fix == nil, s.state == .waiting {
+            // No fix in time (slow GPS at the lift, say): the first check runs now, not a full
+            // waiting_check_s later, so the first run isn't missed. A fix clearly outside keeps the gap.
+            emit(.log("no fix at START: looking again now"))
+            openWindow(.check, now: now)
+        }
         return nil
     }
 
