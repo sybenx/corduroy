@@ -169,8 +169,8 @@ The manifest's `attribution` lines carry these credits for the map to show.
   piste areas, so open bowls are centerlines only); 32 lifts, 31 named,
   covering the front side, Back Bowls and Blue Sky. No piste route relations.
 - Terrain: 1 m lidar (USGS project CO_Central_Western_2016, 7 tiles) covers
-  100% of the boundary. Tiles z8 to z14, about 3.7 m per pixel: 14.5 MB.
+  100% of the boundary. Tiles z8 to z14, about 3.7 m per pixel: 16.7 MB.
 - Imagery: NAIP 2023 at 0.3 m, photographed 31 August and 7 September 2023;
   tiles z10 to z16, about 0.9 m per pixel: 42.1 MB.
-- Package: 56.7 MB in all. Raising `imagery.max_zoom` to 17 (about 0.46 m per
+- Package: 59.0 MB in all. Raising `imagery.max_zoom` to 17 (about 0.46 m per
   pixel) would add roughly 130 MB and four times the photo download.
