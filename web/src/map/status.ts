@@ -12,13 +12,13 @@ let baseLifts: GeoJSON.FeatureCollection | null = null;
 let baseResort: string | null = null;
 let current: { resortId: string; status: ResortStatus | null } | null = null;
 
-/** Called when a resort's runs and lifts are loaded; a status that came first is drawn now. */
-export function setBase(map: MLMap, resortId: string, runs: GeoJSON.FeatureCollection, lifts: GeoJSON.FeatureCollection) {
+/** A resort's runs and lifts as loaded, returned with any status that came first (one setData each). */
+export function setBase(resortId: string, runs: GeoJSON.FeatureCollection, lifts: GeoJSON.FeatureCollection) {
   baseRuns = runs;
   baseLifts = lifts;
   baseResort = resortId;
-  if (current?.resortId === resortId) applyStatus(map, resortId, current.status);
-  else current = null;
+  if (current?.resortId !== resortId) current = null;
+  return decorate(current?.status ?? null);
 }
 
 export function clearBase() {
@@ -31,25 +31,33 @@ export function clearBase() {
 export function applyStatus(map: MLMap, resortId: string, status: ResortStatus | null) {
   current = { resortId, status };
   if (!baseRuns || !baseLifts || resortId !== baseResort) return;
-  const runState = new Map<string, { open: boolean; groomed: boolean }>();
-  const liftState = new Map<string, string>();
-  for (const r of status?.runs ?? []) for (const id of r.osm_ids) runState.set(id, { open: r.open, groomed: !!r.groomed });
-  for (const l of status?.lifts ?? []) for (const id of l.osm_ids) liftState.set(id, l.status);
-  const runs: GeoJSON.FeatureCollection = {
-    type: 'FeatureCollection',
-    features: baseRuns.features.map((f) => {
-      const st = runState.get(String(f.properties?.osm_id ?? ''));
-      return st ? { ...f, properties: { ...f.properties, closed: !st.open, groomed: st.open && st.groomed } } : f;
-    }),
-  };
-  const lifts: GeoJSON.FeatureCollection = {
-    type: 'FeatureCollection',
-    features: baseLifts.features.map((f) => {
-      const st = liftState.get(String(f.properties?.osm_id ?? ''));
-      return st ? { ...f, properties: { ...f.properties, lstatus: st } } : f;
-    }),
-  };
+  const { runs, lifts } = decorate(status);
   (map.getSource('runs') as GeoJSONSource | undefined)?.setData(runs);
   (map.getSource('lifts') as GeoJSONSource | undefined)?.setData(lifts);
 }
 
+function decorate(status: ResortStatus | null): { runs: GeoJSON.FeatureCollection; lifts: GeoJSON.FeatureCollection } {
+  const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+  if (!baseRuns || !baseLifts) return { runs: empty, lifts: empty };
+  if (!status) return { runs: baseRuns, lifts: baseLifts };
+  const runState = new Map<string, { open: boolean; groomed: boolean }>();
+  const liftState = new Map<string, string>();
+  for (const r of status.runs) for (const id of r.osm_ids) runState.set(id, { open: r.open, groomed: !!r.groomed });
+  for (const l of status.lifts) for (const id of l.osm_ids) liftState.set(id, l.status);
+  return {
+    runs: {
+      type: 'FeatureCollection',
+      features: baseRuns.features.map((f) => {
+        const st = runState.get(String(f.properties?.osm_id ?? ''));
+        return st ? { ...f, properties: { ...f.properties, closed: !st.open, groomed: st.open && st.groomed } } : f;
+      }),
+    },
+    lifts: {
+      type: 'FeatureCollection',
+      features: baseLifts.features.map((f) => {
+        const st = liftState.get(String(f.properties?.osm_id ?? ''));
+        return st ? { ...f, properties: { ...f.properties, lstatus: st } } : f;
+      }),
+    },
+  };
+}

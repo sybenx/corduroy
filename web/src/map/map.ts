@@ -148,9 +148,10 @@ export async function showResort(pkg: ResortPackage) {
   if (resortBounds) clearResort();
   const gen = ++showing;
   (map.getSource('boundary') as GeoJSONSource).setData(boundary);
-  (map.getSource('runs') as GeoJSONSource).setData(runs);
-  (map.getSource('lifts') as GeoJSONSource).setData(lifts);
-  setBase(map, pkg.resort.id, runs, lifts);
+  // With the run status already drawn in when it came first.
+  const shown = setBase(pkg.resort.id, runs, lifts);
+  (map.getSource('runs') as GeoJSONSource).setData(shown.runs);
+  (map.getSource('lifts') as GeoJSONSource).setData(shown.lifts);
   const stations: GeoJSON.Feature[] = [];
   for (const f of lifts.features) {
     if (f.geometry?.type === 'LineString' && f.geometry.coordinates.length > 1) {
