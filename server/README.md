@@ -90,6 +90,9 @@ docker exec corduroy node dist/cli.js resort create --name "<Resort>" \
 # picks a different one. Tile size and zoom range are passed on to the map.
 docker exec corduroy node dist/cli.js resort import --dir /data/import/<folder> [--id <resort id>]
 
+# Riders can also start and edit trips from the app; both follow the same
+# rules (no overlapping trips in a group, at most 60 days, resort fixed once
+# the trip has data).
 docker exec corduroy node dist/cli.js trip create --group "Family" --resort "<Resort>" --start 2026-12-07 --end 2026-12-12
 
 # Retune the trackers for one group without a reinstall (contract defaults otherwise).
