@@ -60,7 +60,8 @@ struct MainView: View {
     }
 
     private var title: String {
-        model.config?.trip?.resort.name ?? "Corduroy"
+        // While tracking, the resort this session is at; before START there is nothing to pick.
+        tracker.isTracking ? (tracker.snapshot.sessionResort?.resort.name ?? "Corduroy") : "Corduroy"
     }
 
     // MARK: - Status
@@ -82,7 +83,7 @@ struct MainView: View {
                     }
                 }
             }
-            Text(Texts.reason(s, config: tracker.config ?? model.config, clock: tracker.clock))
+            Text(Texts.reason(s, resort: s.sessionResort?.resort, clock: tracker.clock))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if s.lowPower && tracker.isTracking {

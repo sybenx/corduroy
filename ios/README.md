@@ -69,7 +69,8 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 ## What the rider sees
 
 - **START / STOP**, the state (Off, Riding, Paused, Stopped) and why ("No movement since 12:03 PM.
-  Picks up again when you move.", "You left Test Peak at 4:40 PM.").
+  Picks up again when you move.", "You left Test Peak at 4:40 PM."). While tracking, the title is
+  the resort you're at. Before START there is nothing to pick: no trip, no dates.
 - Battery, last upload and points waiting, whether the live spot is getting through.
 - **Photos**: whether the ones taken today are on the map, or waiting for signal or Wi-Fi. A
   **Turn on** button if Photos was never allowed.
@@ -83,10 +84,18 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 
 | State | GPS | Moves on when |
 | --- | --- | --- |
-| Off | off | START, inside the resort plus buffer, with a current trip |
+| Off | off | START, inside any resort Corduroy has a map for (boundary plus buffer) |
 | Riding | best accuracy, about 1 fix a second | no movement for `pause_after_still_s`: Paused |
 | Paused | coarse only, short GPS checks | movement: Riding, no tap needed |
 | Stopped | off | START only |
+
+**Which resort.** Nobody enters a trip or dates: the server builds trips from the days people ride
+(contract 0.5.0). The config lists every resort with a map; START picks the one whose boundary plus
+buffer the rider is in (the nearest boundary if two overlap). That session resort is kept with the
+session (also across a relaunch), rules the outside stop and day over below, and its id rides on
+every live ping and every state and jump event, so the server files the day before any point
+arrives. A fresher copy of it from the server (a retuned lifts-close) applies at once; a config
+without it leaves the session alone.
 
 Tracking stops for exactly four reasons: clearly outside the resort plus buffer for
 `outside_stop_s` (only fixes better than `outside_min_accuracy_m` count; one bad fix does nothing;
@@ -105,8 +114,9 @@ tracking. Nothing from outside the resort plus buffer is stored or sent.
   after the server answers 200.
 - **Battery** at or below `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the
   GPS off in between, and `low_power` on pings. While charging, neither battery rule applies.
-- START refuses with a reason: no trip, trip not started, lifts closed for today, battery too low,
-  can't find you, "You're 12 miles from Test Peak", or the trip's setup can't be read.
+- START refuses with a reason: "You're not at a resort Corduroy has a map for. The closest is
+  Test Peak, 12 miles away.", lifts closed for today at that resort, battery too low, can't find
+  you, or the resort's setup (timezone, lifts-close) can't be read. Nothing else: any day works.
 - A batch the server can't read at all (422) is set aside with its points kept, so the batches
   after it still go up; it gets another try on the next launch.
 
@@ -271,11 +281,12 @@ The photo test below runs it; plain `test` without `-only-testing` runs it too.
 
 **A ski day in the simulator.** `Tools/sim_route_test.py` boots a simulator headless (or reuses a
 booted one), starts `Tools/mock_server.py` (a stand-in server for the tracker endpoints, with fast
-tunables and a made-up resort in the North Pacific), installs a Debug build, grants Location, starts
+tunables and two made-up resorts in the North Pacific), installs a Debug build, grants Location, starts
 tracking, sends the app to the background, and plays `Tools/routes/test-peak-day.gpx`: ride, stand
 still, ride again, leave the resort. Midway it kills the app and opens it again. It then checks the
 state events (riding, paused, riding, stopped for boundary), that riding resumed within 30 s of
-moving again, the pings (riding pings with a fix, paused pings at most one check apart, no `fault`),
+moving again, the pings (riding pings with a fix, paused pings at most one check apart, no `fault`,
+the session resort's id on every ping and event),
 the uploaded batches and that nothing from outside the resort reached the server, and cleans up
 after itself.
 

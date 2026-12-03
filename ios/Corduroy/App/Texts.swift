@@ -14,14 +14,12 @@ enum Texts {
         }
     }
 
-    /// The line under the state: why it is in this state.
-    static func reason(_ s: MachineState, config: TrackerConfig?, clock: ResortClock?) -> String {
-        let resort = config?.trip?.resort.name
+    /// The line under the state: why it is in this state. `resort` is the session's (none before
+    /// the first START: any resort with a map works, so there is nothing to name).
+    static func reason(_ s: MachineState, resort session: ResortSummary?, clock: ResortClock?) -> String {
+        let resort = session?.name
         func at(_ t: Int64) -> String { clock?.timeText(t) ?? ResortClock(timeZone: .current).timeText(t) }
-        guard let note = s.note else {
-            if let resort { return "Tap START when you get to \(resort)." }
-            return "Tap START when you get to the mountain."
-        }
+        guard let note = s.note else { return "Tap START when you get to the mountain." }
         switch (s.state, note.kind) {
         case (.riding, .started): return "Started at \(at(note.t))."
         case (.riding, .moved): return "Moving again since \(at(note.t))."
@@ -31,7 +29,7 @@ enum Texts {
             return "No movement since \(at(stillSince)). Picks up again when you move."
         case (.stopped, .boundary): return "You left \(resort ?? "the resort") at \(at(note.t))."
         case (.stopped, .dayOver):
-            if let close = config?.trip?.resort.liftsClose, let clock,
+            if let close = session?.liftsClose, let clock,
                let closeAt = clock.dayOverAt(dayOf: note.t, liftsClose: close, afterMin: 0) {
                 return "Lifts closed at \(at(closeAt)). Tracking ended at \(at(note.t))."
             }
@@ -40,34 +38,33 @@ enum Texts {
         case (.stopped, .lowBattery): return "Battery got low at \(at(note.t))."
         case (.stopped, _): return "Tracking ended at \(at(note.t))."
         case (.off, _):
-            if let resort { return "Tap START when you get to \(resort)." }
             return "Tap START when you get to the mountain."
         }
     }
 
-    static func refusal(_ r: StartRefusal, resort: String?, clock: ResortClock?) -> String {
+    static func refusal(_ r: StartRefusal, clock: ResortClock?) -> String {
         switch r {
         case .alreadyTracking: return "Already tracking."
         case .noConfig: return "Can't reach the server yet. Connect to the internet once, then tap START."
-        case .noTrip: return "There's no trip right now."
-        case .tripNotStarted(let d): return "Your trip starts \(ResortClock.shortDate(d)). See you then."
-        case .tripOver: return "This trip is over."
         case .dayOver: return "The lifts are closed for today. Tap START tomorrow."
         case .batteryLow(let pct): return "Battery is at \(pct)%. Charge up to start tracking."
         case .noFix: return "Can't find your location yet. Step outside and tap START again."
-        case .outside(let m): return "You're \(distance(m)) from \(resort ?? "the resort"). START works once you're there."
-        case .badConfig: return "This trip's setup can't be read, so START can't tell when the day ends. Ask whoever runs the server to check the trip."
+        case .outside(let nearest, let m):
+            let base = "You're not at a resort Corduroy has a map for."
+            guard let nearest, let m else { return base }
+            return base + " The closest is \(nearest), \(distance(m)) away."
+        case .badConfig: return "This resort's setup can't be read, so START can't tell when the day ends. Ask whoever runs the server to check it."
         }
     }
 
-    static func stopNotice(_ r: StopReason, at t: Int64, config: TrackerConfig?, clock: ResortClock?) -> String {
-        let resort = config?.trip?.resort.name ?? "the resort"
+    static func stopNotice(_ r: StopReason, at t: Int64, resort session: ResortSummary?, config: TrackerConfig?, clock: ResortClock?) -> String {
+        let resort = session?.name ?? "the resort"
         func time(_ t: Int64) -> String { clock?.timeText(t) ?? ResortClock(timeZone: .current).timeText(t) }
         switch r {
         case .boundary:
             return "You left \(resort), so tracking stopped. Tap START if you're still skiing."
         case .dayOver:
-            if let close = config?.trip?.resort.liftsClose, let clock,
+            if let close = session?.liftsClose, let clock,
                let closeAt = clock.dayOverAt(dayOf: t, liftsClose: close, afterMin: 0) {
                 return "The lifts closed at \(time(closeAt)), so tracking stopped at \(time(t)). See you tomorrow."
             }

@@ -89,14 +89,13 @@ struct TransitionNote: Codable, Equatable {
 enum StartRefusal: Equatable {
     case alreadyTracking
     case noConfig
-    case noTrip
-    case tripNotStarted(startDate: String)
-    case tripOver
     case dayOver(at: Int64)
     case batteryLow(pct: Int)
     case noFix
-    case outside(meters: Double)
-    /// The trip's timezone or lifts-close time cannot be read (contract 0.3.2).
+    /// Outside every resort's boundary plus buffer (0.5.0). `nearest` is the closest resort with a
+    /// map and how far past its buffer the rider is; nil when the server has no resorts at all.
+    case outside(nearest: String?, meters: Double?)
+    /// The session resort's timezone or lifts-close time cannot be read (contract 0.3.2).
     case badConfig
 }
 
@@ -147,6 +146,9 @@ struct MachineState: Codable, Equatable {
     var lastSeenNow: Int64?
     /// Why the phone can't record right now, if it can't (contract `TrackerFault`).
     var fault: TrackerFault?
+    /// The resort picked at START (0.5.0): it governs the outside rule and day over for the whole
+    /// session, and its id goes on every ping and event. Kept after the stop for the last ping.
+    var sessionResort: TrackerResort?
 
     init() {}
 
@@ -177,6 +179,7 @@ struct MachineState: Codable, Equatable {
         battery = try? c.decodeIfPresent(BatteryReading.self, forKey: .battery)
         lastSeenNow = try? c.decodeIfPresent(Int64.self, forKey: .lastSeenNow)
         fault = try? c.decodeIfPresent(TrackerFault.self, forKey: .fault)
+        sessionResort = try? c.decodeIfPresent(TrackerResort.self, forKey: .sessionResort)
     }
 }
 
@@ -207,6 +210,7 @@ struct TrackerMachine {
         s = state
         self.makeID = makeID
         if let config { applyConfig(config) }
+        useSessionResort()
     }
 
     // MARK: - Read-only views
@@ -270,17 +274,28 @@ struct TrackerMachine {
         if let b = s.battery { battery(b, now: now) }
     }
 
-    private mutating func applyConfig(_ newConfig: TrackerConfig) {
-        var c = newConfig
-        // A running session keeps its trip and boundary if a refresh comes back without them.
-        if isTracking, let old = config, c.trip == nil || c.boundary == nil {
-            c.trip = old.trip
-            c.boundary = old.boundary
-        }
+    private mutating func applyConfig(_ c: TrackerConfig) {
         config = c
-        if let trip = c.trip {
-            clock = ResortClock(timezone: trip.resort.timezone)
-            boundary = c.boundary.flatMap { Boundary(geoJSON: $0, bufferM: trip.resort.bufferM) }
+        if let current = s.sessionResort {
+            // A fresher copy of the session resort (a retuned lifts-close, say) applies at once; a
+            // config without it leaves the session as it was.
+            if let fresh = c.resorts.first(where: { $0.resort.id == current.resort.id }), fresh != current {
+                s.sessionResort = fresh
+            }
+        } else if isTracking {
+            // A session from a build before 0.5.0 has no resort yet: the one it is in, else the only one.
+            let here = s.lastInside ?? s.anchor
+            s.sessionResort = here.flatMap { TrackerMachine.pickResort(c.resorts, fix: $0, outsideMinAccuracy: .infinity).resort }
+                ?? (c.resorts.count == 1 ? c.resorts.first : nil)
+        }
+        useSessionResort()
+    }
+
+    /// Boundary and clock come from the session resort (none before the first START).
+    private mutating func useSessionResort() {
+        if let r = s.sessionResort {
+            clock = ResortClock(timezone: r.resort.timezone)
+            boundary = Boundary(geoJSON: r.boundary, bufferM: r.resort.bufferM)
         } else {
             clock = nil
             boundary = nil
@@ -288,25 +303,45 @@ struct TrackerMachine {
     }
 
     private func computeDayOver(dayOf ms: Int64) -> Int64? {
-        guard let clock, let trip = config?.trip, let t = tunables else { return nil }
-        return clock.dayOverAt(dayOf: ms, liftsClose: trip.resort.liftsClose, afterMin: t.dayOverAfterMin)
+        guard let clock, let r = s.sessionResort, let t = tunables else { return nil }
+        return clock.dayOverAt(dayOf: ms, liftsClose: r.resort.liftsClose, afterMin: t.dayOverAfterMin)
+    }
+
+    /// What START makes of where the rider is (0.5.0): the resort whose boundary plus buffer contains
+    /// the fix (a rough fix only counts as outside when it is outside even counting its error); if
+    /// several do, the nearest boundary. Otherwise the nearest resort, for the refusal.
+    struct ResortPick: Equatable {
+        var resort: TrackerResort?
+        var nearest: String?
+        var metersPastBuffer: Double?
+    }
+
+    static func pickResort(_ resorts: [TrackerResort], fix: Fix, outsideMinAccuracy: Double) -> ResortPick {
+        let acc = fix.acc ?? .infinity
+        let slack = acc <= outsideMinAccuracy ? 0 : acc
+        var best: (TrackerResort, Double)?
+        var nearest: (TrackerResort, Double)?
+        for r in resorts {
+            guard let b = Boundary(geoJSON: r.boundary, bufferM: r.resort.bufferM) else { continue }
+            let out = b.distanceOutside(fix)
+            if out <= b.bufferM + slack {
+                if best == nil || out < best!.1 { best = (r, out) }
+            }
+            let past = out - b.bufferM
+            if nearest == nil || past < nearest!.1 { nearest = (r, past) }
+        }
+        if let best { return ResortPick(resort: best.0, nearest: best.0.resort.name, metersPastBuffer: nil) }
+        return ResortPick(resort: nil, nearest: nearest?.0.resort.name, metersPastBuffer: nearest.map { max(0, $0.1) })
     }
 
     // MARK: - START and STOP
 
-    /// Everything START needs except a location fix. Nil means "go find a fix".
+    /// Everything START needs before a location fix. Nil means "go find a fix". The resort, and
+    /// with it day over and the resort's timezone, is settled once the fix says where the rider is.
     func precheck(now: Int64) -> StartRefusal? {
         if isTracking { return .alreadyTracking }
         guard let c = config else { return .noConfig }
-        guard let trip = c.trip, boundary != nil, let clock else { return .noTrip }
-        // A timezone or lifts-close the phone can't read would make "day over" wrong: refuse (0.3.2).
-        guard clock.zoneKnown, let dayOver = computeDayOver(dayOf: now) else { return .badConfig }
-        switch clock.status(of: trip, at: now) {
-        case .upcoming: return .tripNotStarted(startDate: trip.startDate)
-        case .past: return .tripOver
-        case .current: break
-        }
-        if now >= dayOver { return .dayOver(at: dayOver) }
+        if c.resorts.isEmpty { return .outside(nearest: nil, meters: nil) }
         if let b = s.battery, !b.charging, let lvl = b.level, lvl <= c.tunables.batteryStopPct {
             return .batteryLow(pct: lvl)
         }
@@ -318,19 +353,29 @@ struct TrackerMachine {
     mutating func start(fix: Fix?, now: Int64) -> StartRefusal? {
         if let r = precheck(now: now) { return r }
         guard let fix else { return .noFix }
-        guard let b = boundary, let t = tunables else { return .noTrip }
+        guard let c = config else { return .noConfig }
+        let t = c.tunables
+        let pick = TrackerMachine.pickResort(c.resorts, fix: fix, outsideMinAccuracy: t.outsideMinAccuracyM)
+        guard let resort = pick.resort, let b = Boundary(geoJSON: resort.boundary, bufferM: resort.resort.bufferM) else {
+            return .outside(nearest: pick.nearest, meters: pick.metersPastBuffer)
+        }
+        // That resort's timezone and lifts-close must be readable, and its day not over (0.3.2, 0.5.0).
+        let resortClock = ResortClock(timezone: resort.resort.timezone)
+        guard resortClock.zoneKnown,
+              let dayOver = resortClock.dayOverAt(dayOf: now, liftsClose: resort.resort.liftsClose, afterMin: t.dayOverAfterMin) else {
+            return .badConfig
+        }
+        if now >= dayOver { return .dayOver(at: dayOver) }
         let out = b.distanceOutside(fix)
         let acc = fix.acc ?? .infinity
-        // A good fix must be inside. A poor fix only refuses when it is outside even counting its error.
-        let slack = acc <= t.outsideMinAccuracyM ? 0 : acc
-        if out > b.bufferM + slack { return .outside(meters: out - b.bufferM) }
 
         let prev = s.state
         var n = MachineState()
         n.battery = s.battery
         n.state = .riding
+        n.sessionResort = resort
         n.sessionStart = now
-        n.dayOverAt = computeDayOver(dayOf: now)
+        n.dayOverAt = dayOver
         n.lastMovementAt = now
         n.anchor = acc <= t.outsideMinAccuracyM ? fix : nil
         n.lastUsable = n.anchor
@@ -339,6 +384,7 @@ struct TrackerMachine {
         n.lowPower = lowPower(for: s.battery)
         n.note = TransitionNote(kind: .started, t: now)
         s = n
+        useSessionResort()
         emit(.transition(from: prev, to: .riding, note: n.note!))
         emit(.event(stateEvent(t: now)))
         if out <= b.bufferM && acc <= t.recordMaxAccuracy { record(fix) }
@@ -728,12 +774,18 @@ struct TrackerMachine {
         return LivePing(t: now, batt: min(100, max(0, s.battery?.level ?? 100)),
                         state: s.state == .off ? .stopped : s.state,
                         reason: s.state == .stopped ? s.stopReason : nil,
-                        lowPower: s.lowPower, fault: s.fault, fix: fix)
+                        lowPower: s.lowPower, fault: s.fault, resortId: s.sessionResort?.resort.id, fix: fix)
     }
 
     private func stateEvent(t: Int64, fault: TrackerFault? = nil) -> EventIn {
         EventIn(id: makeID(), t: t, type: "state", airtimeMs: nil, state: s.state,
-                reason: s.state == .stopped ? s.stopReason : nil, lowPower: s.lowPower, fault: fault)
+                reason: s.state == .stopped ? s.stopReason : nil, lowPower: s.lowPower, fault: fault,
+                resortId: s.sessionResort?.resort.id)
+    }
+
+    /// A jump event for this session (contract `jump`: `t` is takeoff).
+    func jumpEvent(takeoff: Int64, airtimeMs: Int) -> EventIn {
+        EventIn(id: makeID(), t: takeoff, type: "jump", airtimeMs: airtimeMs, resortId: s.sessionResort?.resort.id)
     }
 
     private mutating func emit(_ o: TrackerOutput) { outbox.append(o) }

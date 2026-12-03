@@ -76,15 +76,6 @@ final class ResortClockTests: XCTestCase {
         XCTAssertEqual(c.timeText(ms(2026, 12, 8, 17, 30)), "5:30 PM")
     }
 
-    func testTripStatusByDates() {
-        let c = ResortClock(timezone: "America/Denver")
-        let trip = TestResort.trip()
-        XCTAssertEqual(c.status(of: trip, at: ms(2026, 12, 6, 23, 59)), .upcoming)
-        XCTAssertEqual(c.status(of: trip, at: ms(2026, 12, 7, 0, 0)), .current)
-        XCTAssertEqual(c.status(of: trip, at: ms(2026, 12, 12, 23, 59)), .current)
-        XCTAssertEqual(c.status(of: trip, at: ms(2026, 12, 13, 0, 0)), .past)
-    }
-
     func testUnknownZoneFallsBack() {
         let c = ResortClock(timezone: "Mars/Olympus")
         XCTAssertFalse(c.zoneKnown)

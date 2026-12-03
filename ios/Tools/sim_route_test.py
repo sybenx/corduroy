@@ -334,6 +334,11 @@ def report(mock_log, app_log, restart, moved_again_at=None):
     # one GPS window apart (20 + 10 s on the mock server, plus slack for the simulator).
     paused_gaps = paused_ping_gaps(pings)
     checks.append(("paused pings at most 35 s apart", bool(paused_gaps[1]) and all(g <= 35 for g in paused_gaps[0])))
+    # 0.5.0: no trip to set up; START picked Test Peak and its id rides on everything.
+    test_peak = "6f1d2b3c-0000-4000-8000-000000000003"
+    checks.append(("every ping and event carries the session resort (Test Peak)",
+                   bool(pings) and bool(events) and all(p.get("resort_id") == test_peak for p in pings)
+                   and all(e.get("resort_id") == test_peak for e in events)))
     checks.append(("no fault while permissions are fine",
                    all(p.get("fault") in (None, "app_closed") for p in pings) and bool(pings)
                    and pings[-1].get("fault") is None))

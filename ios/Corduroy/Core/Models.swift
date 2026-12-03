@@ -1,6 +1,6 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.3.4). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.5.1). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
 /// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
@@ -182,20 +182,29 @@ struct ResortSummary: Codable, Equatable {
     }
 }
 
+/// A trip builds itself on the server from the group's ride days (contract 0.5.0). The tracker only
+/// shows it; nothing about START depends on it.
 struct Trip: Codable, Equatable {
     var id: String
     var groupId: String
     var resort: ResortSummary
     var startDate: String
     var endDate: String
+    var days: [String]?
     var status: String
 
     enum CodingKeys: String, CodingKey {
-        case id, resort, status
+        case id, resort, status, days
         case groupId = "group_id"
         case startDate = "start_date"
         case endDate = "end_date"
     }
+}
+
+/// A resort the server has a map for: tracking works inside its boundary plus buffer.
+struct TrackerResort: Codable, Equatable {
+    var resort: ResortSummary
+    var boundary: GeoJsonPolygon
 }
 
 /// GeoJSON Polygon or MultiPolygon, [lon, lat] order. Stored as a list of polygons, each a list of
@@ -236,17 +245,53 @@ struct GeoJsonPolygon: Codable, Equatable {
     }
 }
 
+/// Contract `TrackerConfig` (0.5.0): every resort with a map, the trip the rider is on today (if
+/// any, for show), and the tunables.
 struct TrackerConfig: Codable, Equatable {
     var riderId: String
     var serverTime: Int64
+    var resorts: [TrackerResort]
     var trip: Trip?
-    var boundary: GeoJsonPolygon?
     var tunables: Tunables
+
+    init(riderId: String, serverTime: Int64, resorts: [TrackerResort], trip: Trip? = nil, tunables: Tunables) {
+        self.riderId = riderId
+        self.serverTime = serverTime
+        self.resorts = resorts
+        self.trip = trip
+        self.tunables = tunables
+    }
 
     enum CodingKeys: String, CodingKey {
         case riderId = "rider_id"
         case serverTime = "server_time"
-        case trip, boundary, tunables
+        case resorts, trip, boundary, tunables
+    }
+
+    /// Also reads a config cached by an older build (a `trip` plus its `boundary`, before 0.5.0), so
+    /// START works offline right after the update.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        riderId = try c.decode(String.self, forKey: .riderId)
+        serverTime = try c.decode(Int64.self, forKey: .serverTime)
+        tunables = try c.decode(Tunables.self, forKey: .tunables)
+        trip = try? c.decodeIfPresent(Trip.self, forKey: .trip)
+        if let list = try c.decodeIfPresent([TrackerResort].self, forKey: .resorts) {
+            resorts = list
+        } else if let trip, let old = try? c.decodeIfPresent(GeoJsonPolygon.self, forKey: .boundary) {
+            resorts = [TrackerResort(resort: trip.resort, boundary: old)]
+        } else {
+            resorts = []
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(riderId, forKey: .riderId)
+        try c.encode(serverTime, forKey: .serverTime)
+        try c.encode(resorts, forKey: .resorts)
+        try c.encodeIfPresent(trip, forKey: .trip)
+        try c.encode(tunables, forKey: .tunables)
     }
 }
 
@@ -322,21 +367,24 @@ struct LivePing: Codable, Equatable {
     var reason: StopReason?
     var lowPower: Bool?
     var fault: TrackerFault?
+    /// The session resort (0.5.0): lets the server file the ride day before any point arrives.
+    var resortId: String?
     var fix: Point?
 
     init(t: Int64, batt: Int, state: TrackerState, reason: StopReason? = nil, lowPower: Bool? = nil,
-         fault: TrackerFault? = nil, fix: Point? = nil) {
+         fault: TrackerFault? = nil, resortId: String? = nil, fix: Point? = nil) {
         self.t = t; self.batt = batt; self.state = state; self.reason = reason
-        self.lowPower = lowPower; self.fault = fault; self.fix = fix
+        self.lowPower = lowPower; self.fault = fault; self.resortId = resortId; self.fix = fix
     }
 
     enum CodingKeys: String, CodingKey {
         case t, batt, state, reason, fix, fault
         case lowPower = "low_power"
+        case resortId = "resort_id"
     }
 }
 
-/// Contract `EventIn` (state events only in phase 1; jumps come in phase 2).
+/// Contract `EventIn`: state changes and jumps.
 struct EventIn: Codable, Equatable {
     var id: String
     var t: Int64
@@ -346,17 +394,20 @@ struct EventIn: Codable, Equatable {
     var reason: StopReason?
     var lowPower: Bool?
     var fault: TrackerFault?
+    /// The session resort (0.5.0).
+    var resortId: String?
 
     init(id: String, t: Int64, type: String, airtimeMs: Int? = nil, state: TrackerState? = nil,
-         reason: StopReason? = nil, lowPower: Bool? = nil, fault: TrackerFault? = nil) {
+         reason: StopReason? = nil, lowPower: Bool? = nil, fault: TrackerFault? = nil, resortId: String? = nil) {
         self.id = id; self.t = t; self.type = type; self.airtimeMs = airtimeMs; self.state = state
-        self.reason = reason; self.lowPower = lowPower; self.fault = fault
+        self.reason = reason; self.lowPower = lowPower; self.fault = fault; self.resortId = resortId
     }
 
     enum CodingKeys: String, CodingKey {
         case id, t, type, state, reason, fault
         case airtimeMs = "airtime_ms"
         case lowPower = "low_power"
+        case resortId = "resort_id"
     }
 }
 

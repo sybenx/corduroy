@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """A stand-in for the Corduroy server, for testing the iPhone tracker in the simulator.
 
-Speaks just the calls the tracker makes (schema/openapi.yaml 0.3.2): group/riders, join,
+Speaks just the calls the tracker makes (schema/openapi.yaml 0.5.1): group/riders, join,
 tracker/config, live, events, points/batch, and the chunked media upload (POST /api/media, HEAD and
 PATCH /api/media/{id}/{variant}). Every request is logged as one JSON line, and anything that breaks
 the contract's rules is logged with a "violation" field:
 
 - a riding ping without a fix, a reason on a non-stopped ping, a stopped ping without a reason
+- a live ping or a state/jump event without the session's `resort_id` (0.5.0)
 - any fix or point outside the boundary plus buffer
 - a batch that is not gzip NDJSON, or a line that is not a valid Point
 - a media chunk larger than max_chunk_bytes, an original sent before its preview is complete, a
   preview or original declared differently for the same id
 
-The resort is made up: a 2 km square in the North Pacific (30.0 N, 140.0 W) with a 500 m buffer.
-Tunables are fast so a full day plays out in minutes.
+The resorts are made up: Test Peak, a 2 km square in the North Pacific (30.0 N, 140.0 W) with a
+500 m buffer, and Far Peak, the same square 1 degree north. There is no trip to set up (0.5.0):
+START works at either. Tunables are fast so a full day plays out in minutes.
 
     python3 Tools/mock_server.py --port 8787 --log /tmp/corduroy-mock.jsonl
 """
@@ -73,12 +75,38 @@ def m_per_deg_lon(lat):
     return M_PER_DEG_LAT * math.cos(math.radians(lat))
 
 
-def boundary_ring():
+def boundary_ring(center_lat=CENTER_LAT):
     dlat = HALF_M / M_PER_DEG_LAT
-    dlon = HALF_M / m_per_deg_lon(CENTER_LAT)
-    s, n = CENTER_LAT - dlat, CENTER_LAT + dlat
+    dlon = HALF_M / m_per_deg_lon(center_lat)
+    s, n = center_lat - dlat, center_lat + dlat
     w, e = CENTER_LON - dlon, CENTER_LON + dlon
     return [[w, s], [e, s], [e, n], [w, n], [w, s]]
+
+
+FAR_RESORT_ID = "6f1d2b3c-0000-4000-8000-000000000004"
+
+
+def resort_summary(rid=RESORT_ID, name="Test Peak"):
+    return {"id": rid, "name": name, "timezone": TZ, "lifts_close": "23:59", "buffer_m": BUFFER_M,
+            "package_version": "test-1"}
+
+
+def resorts():
+    """Every resort with a map (0.5.0): Test Peak, and Far Peak a degree north."""
+    return [
+        {"resort": resort_summary(), "boundary": {"type": "Polygon", "coordinates": [boundary_ring()]}},
+        {"resort": resort_summary(FAR_RESORT_ID, "Far Peak"),
+         "boundary": {"type": "Polygon", "coordinates": [boundary_ring(CENTER_LAT + 1.0)]}},
+    ]
+
+
+def check_resort_id(item, what):
+    rid = item.get("resort_id")
+    if rid is None:
+        return [f"{what} without resort_id"]
+    if rid != RESORT_ID:
+        return [f"{what} with resort_id {rid}, not Test Peak where the session started"]
+    return []
 
 
 def outside_by(lat, lon):
@@ -99,13 +127,11 @@ def today():
 
 
 def trip():
+    """The trip the server built from ride days (0.5.1): yesterday and today at Test Peak."""
     d = today()
-    return {
-        "id": TRIP_ID, "group_id": GROUP_ID, "status": "current",
-        "start_date": (d - timedelta(days=1)).isoformat(), "end_date": (d + timedelta(days=2)).isoformat(),
-        "resort": {"id": RESORT_ID, "name": "Test Peak", "timezone": TZ, "lifts_close": "23:59",
-                   "buffer_m": BUFFER_M, "package_version": "test-1"},
-    }
+    days = [(d - timedelta(days=1)).isoformat(), d.isoformat()]
+    return {"id": TRIP_ID, "group_id": GROUP_ID, "status": "current", "start_date": days[0], "end_date": days[-1],
+            "days": days, "resort": resort_summary()}
 
 
 def group():
@@ -185,8 +211,8 @@ class Handler(BaseHTTPRequestHandler):
             rid = self.rider_for_token()
             if not rid:
                 return self.error(401, "unauthorized")
-            body = {"rider_id": rid, "server_time": int(time.time() * 1000), "trip": trip(),
-                    "boundary": {"type": "Polygon", "coordinates": [boundary_ring()]}, "tunables": TUNABLES}
+            body = {"rider_id": rid, "server_time": int(time.time() * 1000), "resorts": resorts(), "trip": trip(),
+                    "tunables": TUNABLES}
             write_log({"method": "GET", "path": u.path, "status": 200})
             return self.reply(200, body)
         if u.path == "/":
@@ -255,6 +281,7 @@ class Handler(BaseHTTPRequestHandler):
                 problems.append("batt missing or not an integer")
             if "fault" in ping and ping["fault"] not in FAULTS:
                 problems.append(f"bad fault {ping['fault']}")
+            problems += check_resort_id(ping, "ping")
             if "fix" in ping:
                 problems += check_point(ping["fix"], "ping fix")
             entry = {"method": "POST", "path": u.path, "status": 204, "ping": ping}
@@ -274,6 +301,7 @@ class Handler(BaseHTTPRequestHandler):
                 if e.get("id") in events_seen:
                     dup += 1
                     continue
+                problems += check_resort_id(e, f"{e.get('type')} event")
                 if e.get("type") == "jump":
                     air = e.get("airtime_ms")
                     if not isinstance(air, int) or air < TUNABLES["jump_min_airtime_ms"] or "state" in e:
