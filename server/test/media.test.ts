@@ -333,6 +333,14 @@ describe('media position', () => {
     expect(byId.get(later.id)).toMatchObject({ position_source: 'track', lat: pts[5].lat });
     expect(byId.get(exif.id)).toMatchObject({ position_source: 'exif', lat: 45.001 });
 
+    // EXIF in a resort nobody rode that day: filed on the rider's own trip, placed from the track.
+    const { createResort } = await import('../src/packages.js');
+    createResort(t.ctx.store, t.cfg.packagesDir, { name: 'North Peak', timezone: 'America/Denver', liftsClose: '16:00', bufferM: 200 },
+      { type: 'Polygon', coordinates: [[[-30.02, 45.1], [-29.98, 45.1], [-29.98, 45.13], [-30.02, 45.13], [-30.02, 45.1]]] });
+    const north = await photo(a, { taken_at: pts[5].t, lat: 45.11, lon: -30.0 });
+    const placed = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json().media.find((x: { id: string }) => x.id === north.id);
+    expect(placed).toMatchObject({ trip_id: t.trip.id, position_source: 'track', lat: pts[5].lat });
+
     // EXIF from outside the boundary is not used: the track places it instead, or nothing.
     const away = await photo(a, { taken_at: pts[5].t, lat: 45.5, lon: -30.5 });
     const awayNoTrack = await photo(a, { taken_at: pts[0].t - 3_600_000, lat: 45.5, lon: -30.5 });

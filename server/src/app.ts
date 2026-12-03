@@ -130,6 +130,13 @@ export function createContext(cfg: Config, log: { error: (o: object, m: string) 
   const secret = loadSecret(join(cfg.dataDir, 'secret.key'));
   mkdirSync(cfg.packagesDir, { recursive: true });
   mkdirSync(cfg.apkDir, { recursive: true });
+  // An open map hears about a new ride day or a merged trip right away.
+  filing.onDays = (groupId, tripId, days, merged) => {
+    for (const d of days) {
+      if (merged && d.riderId) processor.schedule({ tripId, day: d.day, riderId: d.riderId, groupId });
+      if (d.riderId) hub.broadcast(groupId, { type: 'day_updated', trip_id: tripId, date: d.day, rider_id: d.riderId });
+    }
+  };
   const media = new MediaService(db, store, seq, hub, secret, join(cfg.dataDir, 'media'), filing);
   const messages = new Messages(db, store, seq, hub, filing);
   return { cfg, db, store, seq, hub, processor, ingest, secret, media, messages, filing, push: undefined as unknown as Push };

@@ -6,7 +6,7 @@ import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerS
 import { TUNABLE_DEFAULTS } from './contract.js';
 import { validator } from './contract.js';
 import { haversine } from './geo.js';
-import { DayCache, type Filing } from './filing.js';
+import { DayCache, validTime, type Filing } from './filing.js';
 import type { Hub } from './hub.js';
 import type { Processor } from './processor.js';
 import type { GroupRow, RiderRow, Store } from './store.js';
@@ -16,6 +16,8 @@ export const SRC = { phone: 0, garmin: 1, owntracks: 2 } as const;
 export type SrcCode = 0 | 1 | 2;
 export const SRC_NAME = ['phone', 'garmin', 'owntracks'] as const;
 
+/** An event with no resort and no ride day yet waits this long for the rider's first point. */
+const PENDING_EVENT_MS = 10 * 60_000;
 /** Events newer than this go out on the stream one by one; older ones as a day update. */
 const LIVE_EVENT_WINDOW_MS = 10 * 60_000;
 /** OwnTracks counts as moving above this speed or this far from where it stopped. */
@@ -44,6 +46,8 @@ export interface LastSeenRow {
 export interface Touched { tripId: string; day: string; riderId: string; groupId: string }
 
 export class Ingest {
+  /** Events waiting for the rider's first point of the day, by rider. */
+  private pending = new Map<string, Array<{ e: EventIn; until: number }>>();
   private insertPoint;
   private insertEvent;
   private upsertLastSeen;
@@ -88,18 +92,23 @@ export class Ingest {
     const maxAcc = this.recordMaxAccuracy(rider);
     const days = new DayCache();
     const trips = new Map<string, string>();
+    const now = Date.now();
     const seq = this.seq.next();
     this.db.transaction(() => {
       for (const p of points) {
         // Defence in depth: trackers never send fixes this rough.
         if (p.acc !== undefined && p.acc > maxAcc) { rejected++; continue; }
+        // A broken clock would start a trip in 1970 or 3270.
+        if (!validTime(p.t, now)) { rejected++; continue; }
         const resort = this.filing.resortAt(p.lon, p.lat);
         if (!resort) { dropped++; continue; }
         const day = days.date(p.t, resort.row.timezone);
         const key = `${resort.row.id}|${day}`;
         let tripId = trips.get(key);
         if (!tripId) {
-          tripId = this.filing.rideDay(rider.group_id, resort.row.id, day).id;
+          const merges = this.filing.merges;
+          tripId = this.filing.rideDay(rider.group_id, resort.row.id, day, rider.id).id;
+          if (this.filing.merges !== merges) trips.clear(); // a cached trip may be gone
           trips.set(key, tripId);
         }
         const r = this.insertPoint.run(rider.id, src, p.t, tripId, day, p.lat, p.lon, p.alt ?? null, p.p ?? null, p.spd ?? null, p.acc ?? null, seq);
@@ -110,7 +119,12 @@ export class Ingest {
         } else duplicates++;
       }
     })();
-    for (const t of touched.values()) this.processor.schedule(t);
+    // A merge during this call may have moved some of these days to another trip.
+    for (const [k, t] of touched) {
+      if (!this.store.getTrip(t.tripId)) touched.delete(k);
+      else this.processor.schedule(t);
+    }
+    if (accepted && this.pending.has(rider.id)) this.filePending(rider);
     return { accepted, duplicates, dropped, rejected, touched };
   }
 
@@ -142,7 +156,21 @@ export class Ingest {
     return result;
   }
 
-  storeEvents(rider: RiderRow, events: unknown[]): BatchResult {
+  /** Files waiting events once the rider's points have made a ride day. */
+  private filePending(rider: RiderRow): void {
+    const now = Date.now();
+    const list = (this.pending.get(rider.id) ?? []).filter((p) => p.until >= now);
+    this.pending.delete(rider.id);
+    if (list.length) this.storeEvents(rider, list.map((p) => p.e), new Map(list.map((p) => [p.e.id.toLowerCase(), p.until])));
+  }
+
+  /**
+   * Stores events. One without a resort, sent before the rider's first point
+   * of the day, waits up to PENDING_EVENT_MS for that point (counted as
+   * accepted) instead of being dropped. `waiting` carries the deadlines of
+   * events being filed again.
+   */
+  storeEvents(rider: RiderRow, events: unknown[], waiting?: Map<string, number>): BatchResult {
     const isEvent = validator('EventIn');
     let accepted = 0, duplicates = 0, dropped = 0, rejected = 0;
     const now = Date.now();
@@ -155,21 +183,32 @@ export class Ingest {
         const e = raw as EventIn;
         if (e.type === 'jump' && e.airtime_ms === undefined) { rejected++; continue; }
         if (e.type === 'state' && e.state === undefined) { rejected++; continue; }
+        if (!validTime(e.t, now)) { rejected++; continue; }
         const id = e.id.toLowerCase();
         const exists = this.db.prepare('SELECT 1 FROM events WHERE id = ?').get(id);
-        if (exists) { duplicates++; continue; }
+        const queued = !waiting && (this.pending.get(rider.id) ?? []).some((p) => p.e.id.toLowerCase() === id);
+        if (exists || queued) { duplicates++; continue; }
         // With the session resort: that resort's ride day (made if needed).
         // Without: the trip the rider has points or events in that day.
         const resort = this.filing.resortById(e.resort_id);
         let at: { tripId: string; day: string } | null = null;
         if (resort) {
           const day = localDate(e.t, resort.row.timezone);
-          at = { tripId: this.filing.rideDay(rider.group_id, resort.row.id, day).id, day };
+          at = { tripId: this.filing.rideDay(rider.group_id, resort.row.id, day, rider.id).id, day };
         } else {
           const on = this.filing.riderTripOn(rider.id, rider.group_id, e.t);
           if (on) at = { tripId: on.trip.id, day: on.day };
         }
-        if (!at) { dropped++; continue; }
+        if (!at) {
+          const until = waiting?.get(id) ?? now + PENDING_EVENT_MS;
+          if (!resort && until > now) {
+            const list = this.pending.get(rider.id) ?? [];
+            list.push({ e, until });
+            this.pending.set(rider.id, list);
+            accepted++;
+          } else dropped++;
+          continue;
+        }
         const reason = e.type === 'state' && e.state === 'stopped' ? e.reason ?? null : null;
         const lowPower = e.type === 'state' && e.low_power !== undefined ? (e.low_power ? 1 : 0) : null;
         const fault = e.type === 'state' ? e.fault ?? null : null;
@@ -186,6 +225,8 @@ export class Ingest {
       this.processor.schedule(t);
       if (fresh.length < accepted) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
     }
+    // A day filed by these events may let waiting ones in.
+    if (!waiting && touched.size && this.pending.has(rider.id)) this.filePending(rider);
     return { accepted, duplicates, dropped, rejected };
   }
 
@@ -198,12 +239,13 @@ export class Ingest {
       // Nothing from outside every resort is recorded, not even as the dot.
       this.storePoints(rider, src, [ping.fix]);
       const rough = ping.fix.acc !== undefined && ping.fix.acc > this.recordMaxAccuracy(rider);
-      if (!rough && this.filing.resortAt(ping.fix.lon, ping.fix.lat)) fixJson = JSON.stringify(ping.fix);
+      if (!rough && validTime(ping.fix.t, now) && this.filing.resortAt(ping.fix.lon, ping.fix.lat)) fixJson = JSON.stringify(ping.fix);
     }
     // Riding at the session resort files the ride day even before a point lands.
     const resort = this.filing.resortById(ping.resort_id);
     if (ping.state === 'riding' && resort) {
-      this.filing.rideDay(rider.group_id, resort.row.id, localDate(Math.min(ping.t ?? now, now), resort.row.timezone));
+      const at = ping.t !== undefined && validTime(ping.t, now) ? Math.min(ping.t, now) : now;
+      this.filing.rideDay(rider.group_id, resort.row.id, localDate(at, resort.row.timezone), rider.id);
     }
     const row: LastSeenRow = {
       rider_id: rider.id,
@@ -243,6 +285,7 @@ export class Ingest {
     const batt = typeof m.batt === 'number' && Number.isInteger(m.batt) && m.batt >= 0 && m.batt <= 100 ? m.batt : null;
 
     if (p.acc !== undefined && p.acc > this.recordMaxAccuracy(rider)) return; // too rough to use
+    if (!validTime(p.t)) return; // a broken clock
     const prev = this.getLastSeen(rider.id);
     if (prev && prev.src === SRC.owntracks && prev.fix && JSON.parse(prev.fix).t > p.t) {
       // An older queued fix: keep it for the track, do not move the dot back.

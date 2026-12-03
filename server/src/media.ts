@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { DB, Seq } from './db.js';
 import type { S, StreamEvent } from './contract.js';
 import type { Hub } from './hub.js';
-import type { Filing } from './filing.js';
+import { validTime, type Filing } from './filing.js';
 import type { Store } from './store.js';
 
 export type Media = S['Media'];
@@ -171,12 +171,18 @@ export class MediaService {
       }
       return this.upload(this.get(id)!);
     }
+    if (!validTime(body.taken_at)) throw new MediaError(422, 'outside_trip', 'The time this was taken is not a real ride day.');
     // The rider's trip on the local date it was taken; an EXIF position inside
     // a resort picks that resort. Media never starts a ride day.
     const exifOk = typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180;
     const exifResort = exifOk ? this.filing.resortAt(body.lon!, body.lat!) : null;
-    const options = this.filing.tripsOn(groupId, body.taken_at, exifResort?.row.id);
-    const pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day)) ?? (exifResort ? options[0] : undefined);
+    let options = this.filing.tripsOn(groupId, body.taken_at, exifResort?.row.id);
+    let pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day)) ?? (exifResort ? options[0] : undefined);
+    if (!pick && exifResort) {
+      // EXIF says a resort nobody rode that day: trust the rider's own day instead.
+      options = this.filing.tripsOn(groupId, body.taken_at);
+      pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day));
+    }
     if (!pick) throw new MediaError(422, 'outside_trip', 'This was taken outside every ride day.');
     const at = { tripId: pick.trip.id, day: pick.day };
     let lat: number | null = null, lon: number | null = null;

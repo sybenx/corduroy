@@ -7,7 +7,10 @@ import { openDb } from './db.js';
 import { createResort, importPackage } from './packages.js';
 import { Store, type GroupRow, type ResortRow } from './store.js';
 import { isDate } from './time.js';
-import { createTrip, TripError } from './trips.js';
+import { createTrip, removeTrip, TripError } from './trips.js';
+import { join } from 'node:path';
+
+const dataDirOf = () => loadConfig().dataDir;
 
 const HELP = `Corduroy admin
 
@@ -25,6 +28,9 @@ const HELP = `Corduroy admin
 
   trip create --group GROUP --resort RESORT --start YYYY-MM-DD --end YYYY-MM-DD
                 (repair only: trips build themselves from what riders record)
+  trip remove --id TRIP_ID
+                (repair: removes the trip with its tracks, events, photos and videos;
+                 its messages stay, without a trip)
   trip list [--group GROUP]
 
   rider list [--group GROUP]
@@ -187,6 +193,14 @@ function run(store: Store, packagesDir: string, cmd: string, v: Values): void {
         throw err;
       }
       out(`trip ${t.id}: "${g.name}" at ${r.name}, ${start} to ${end}`);
+      return;
+    }
+    case 'trip remove': {
+      const id = need(v, 'id');
+      const trip = store.getTrip(id);
+      if (!trip) throw new UsageError(`no trip ${id}`);
+      const counts = removeTrip(store.db, join(dataDirOf(), 'media'), id);
+      out(`trip ${id} removed: ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(', ')}`);
       return;
     }
     case 'trip list': {

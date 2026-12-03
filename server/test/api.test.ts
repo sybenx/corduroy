@@ -483,7 +483,8 @@ describe('events', () => {
       { id: randomUUID(), t: now - 30 * 86_400_000, type: 'jump', airtime_ms: 300 }];
     let res = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events } });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ accepted: 2, duplicates: 0, dropped: 1, rejected: 3 });
+    // The month-old jump has no resort and no ride day: it waits (accepted) and is never filed.
+    expect(res.json()).toEqual({ accepted: 3, duplicates: 0, dropped: 0, rejected: 3 });
     res = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [jump, stop] } });
     expect(res.json()).toEqual({ accepted: 0, duplicates: 2, dropped: 0, rejected: 0 });
     res = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [] } });
