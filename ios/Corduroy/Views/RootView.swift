@@ -5,6 +5,7 @@ struct RootView: View {
     @ObservedObject var tracker: TrackerController
     @ObservedObject var uploader: Uploader
     @ObservedObject var media: MediaService
+    @ObservedObject var account: AccountService
 
     var body: some View {
         if model.identity == nil {
@@ -12,7 +13,8 @@ struct RootView: View {
         } else if !model.setupDone {
             SetupView(model: model, tracker: tracker, media: media)
         } else {
-            MainView(model: model, tracker: tracker, uploader: uploader, notifier: AppServices.shared.notifier, media: media)
+            MainView(model: model, tracker: tracker, uploader: uploader, notifier: AppServices.shared.notifier, media: media,
+                     account: account)
         }
     }
 }
