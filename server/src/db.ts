@@ -237,22 +237,39 @@ const MIGRATIONS: string[] = [
   ALTER TABLE last_seen ADD COLUMN fault TEXT;
   ALTER TABLE events ADD COLUMN fault TEXT;
   `,
+  // 6: contract 0.5, trips build themselves. A trip's days are the dates
+  // with data filed under it; its dates are its first and last ride day.
+  // Existing trips are recomputed from their data; trips without data go.
+  `
+  CREATE TABLE trip_days (trip_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (trip_id, day)) WITHOUT ROWID;
+  INSERT OR IGNORE INTO trip_days SELECT DISTINCT trip_id, day FROM points;
+  INSERT OR IGNORE INTO trip_days SELECT DISTINCT trip_id, day FROM events;
+  INSERT OR IGNORE INTO trip_days SELECT DISTINCT trip_id, day FROM media WHERE deleted = 0;
+  INSERT OR IGNORE INTO trip_days SELECT DISTINCT trip_id, day FROM messages WHERE trip_id IS NOT NULL AND day IS NOT NULL;
+  UPDATE trips SET
+    start_date = (SELECT MIN(day) FROM trip_days WHERE trip_id = trips.id),
+    end_date = (SELECT MAX(day) FROM trip_days WHERE trip_id = trips.id)
+  WHERE EXISTS (SELECT 1 FROM trip_days WHERE trip_id = trips.id);
+  DELETE FROM trips WHERE NOT EXISTS (SELECT 1 FROM trip_days WHERE trip_id = trips.id);
+  CREATE INDEX trips_resort ON trips(group_id, resort_id);
+  `,
 ];
 
-export function openDb(path: string): DB {
+/** Opens the database and brings it up to date (`upTo`: stop at that version, for tests). */
+export function openDb(path: string, upTo = MIGRATIONS.length): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
-  migrate(db);
+  migrate(db, upTo);
   return db;
 }
 
-function migrate(db: DB): void {
+function migrate(db: DB, upTo: number): void {
   const current = db.pragma('user_version', { simple: true }) as number;
-  for (let v = current; v < MIGRATIONS.length; v++) {
+  for (let v = current; v < Math.min(upTo, MIGRATIONS.length); v++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[v]);
       db.pragma(`user_version = ${v + 1}`);

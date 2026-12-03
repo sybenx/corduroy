@@ -54,7 +54,9 @@ export async function setup(over: Partial<Config> = {}): Promise<T> {
   const group = ctx.store.createGroup('Test family', CODE);
   const resort = createResort(ctx.store, cfg.packagesDir, { name: 'Example Peak', timezone: TZ, liftsClose: '16:00', bufferM: 200 }, BOUNDARY);
   const today = localDate(Date.now(), TZ);
+  // A trip in progress: it spans yesterday to tomorrow and someone rode today.
   const trip = ctx.store.createTrip(group.id, resort.id, addDays(today, -1), addDays(today, 1));
+  ctx.filing.addDay(trip.id, today);
   return {
     app, ctx, cfg, group, resort, trip, today, pushes,
     close: async () => {
@@ -69,6 +71,12 @@ export async function join(t: T, name: string, color: string, deviceId = randomU
   if (res.statusCode !== 200) throw new Error(`join failed ${res.statusCode} ${res.body}`);
   const body = res.json() as { token: string; rider: { id: string; name: string; color: string }; device_id: string };
   return { ...body, auth: { authorization: `Bearer ${body.token}` } };
+}
+
+/** The rider rode at the test resort at `at`: a state event with the session resort. */
+export async function rode(t: T, r: { auth: Record<string, string> }, at = Date.now() - 1000): Promise<void> {
+  const res = await t.app.inject({ method: 'POST', url: '/api/events', headers: r.auth, payload: { events: [{ id: randomUUID(), t: at, type: 'state', state: 'riding', resort_id: t.resort.id }] } });
+  if (res.json().accepted !== 1) throw new Error(`rode failed ${res.body}`);
 }
 
 export function ndjson(points: object[]): Buffer {

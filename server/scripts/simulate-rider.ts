@@ -3,7 +3,7 @@
 //   npx tsx scripts/simulate-rider.ts --server http://localhost:8080 --code "the code" --name Sim1
 //
 // Joins (same name = same rider on every run), then rides laps inside the
-// active trip's boundary: up a lift, down a zig-zag run with the odd jump,
+// first resort's boundary (or --resort NAME): up a lift, down a zig-zag run with the odd jump,
 // a short pause at the bottom. It sends live pings like the phone app does
 // and uploads the detailed track in gzipped batches. --backfill-min N first
 // uploads N minutes of history ending now, so the map has a track at once;
@@ -22,6 +22,7 @@ const { values: args } = parseArgs({
     name: { type: 'string', default: 'Sim Rider' },
     color: { type: 'string' },
     boundary: { type: 'string' },
+    resort: { type: 'string' },
     'backfill-min': { type: 'string', default: '0' },
     once: { type: 'boolean', default: false },
     seed: { type: 'string' },
@@ -29,7 +30,7 @@ const { values: args } = parseArgs({
 });
 
 if (!args.code) {
-  console.error('usage: simulate-rider --code CODE [--server URL] [--name NAME] [--color #rrggbb] [--boundary FILE] [--backfill-min N] [--once]');
+  console.error('usage: simulate-rider --code CODE [--server URL] [--name NAME] [--color #rrggbb] [--resort NAME] [--boundary FILE] [--backfill-min N] [--once]');
   process.exit(1);
 }
 
@@ -76,11 +77,13 @@ const { token, rider } = (await joined.json()) as { token: string; rider: { id: 
 console.log(`riding as ${rider.name} (${rider.color}), rider ${rider.id}`);
 
 const cfgRes = await api('GET', '/api/tracker/config', undefined, token);
-const cfg = (await cfgRes.json()) as { trip?: { id: string; status: string; resort: { name: string } }; boundary?: GeoJsonPolygon; tunables: { live_interval_s: number; batch_max_points: number } };
-if (!args.boundary && !cfg.boundary) { console.error('no current or upcoming trip, and no --boundary given'); process.exit(1); }
-if (cfg.trip?.status !== 'current') console.warn('warning: no trip covers today, so the server will drop everything sent');
-const boundary = args.boundary ? extractBoundary(JSON.parse(readFileSync(args.boundary, 'utf8'))) : cfg.boundary!;
-console.log(`resort: ${cfg.trip?.resort.name ?? '(from file)'}; live ping every ${cfg.tunables.live_interval_s} s`);
+const cfg = (await cfgRes.json()) as { resorts: Array<{ resort: { id: string; name: string }; boundary: GeoJsonPolygon }>; tunables: { live_interval_s: number; batch_max_points: number } };
+// Trips build themselves: riding inside a resort is all it takes.
+const session = args.resort ? cfg.resorts.find((r) => r.resort.name.toLowerCase() === args.resort!.toLowerCase()) : cfg.resorts[0];
+if (!session && !args.boundary) { console.error(args.resort ? `no resort named ${args.resort}` : 'the server has no resorts yet'); process.exit(1); }
+const boundary = args.boundary ? extractBoundary(JSON.parse(readFileSync(args.boundary, 'utf8'))) : session!.boundary;
+const resortId = session?.resort.id;
+console.log(`resort: ${session?.resort.name ?? '(from file)'}; live ping every ${cfg.tunables.live_interval_s} s`);
 
 // ---------------------------------------------------------------- path
 
@@ -185,7 +188,7 @@ async function flush(): Promise<void> {
 }
 
 async function ping(extra: object = {}): Promise<void> {
-  const body: Record<string, unknown> = { t: Date.now(), batt: Math.round(batt), state, ...extra };
+  const body: Record<string, unknown> = { t: Date.now(), batt: Math.round(batt), state, resort_id: resortId, ...extra };
   if (last && (state === 'riding' || Date.now() - last.t < 120_000)) body.fix = last;
   const r = await api('POST', '/api/live', body, token);
   if (r.status !== 204) console.warn(`live ping: ${r.status} ${await r.text()}`);
@@ -194,10 +197,10 @@ async function ping(extra: object = {}): Promise<void> {
 function take(sm: Sample): void {
   pending.push(sm.p);
   last = sm.p;
-  if (sm.jump) pendingEvents.push({ id: randomUUID(), t: sm.p.t, type: 'jump', airtime_ms: sm.jump });
+  if (sm.jump) pendingEvents.push({ id: randomUUID(), t: sm.p.t, type: 'jump', airtime_ms: sm.jump, resort_id: resortId });
   if (sm.state && sm.state !== state) {
     state = sm.state;
-    pendingEvents.push({ id: randomUUID(), t: sm.p.t, type: 'state', state });
+    pendingEvents.push({ id: randomUUID(), t: sm.p.t, type: 'state', state, resort_id: resortId });
   }
 }
 
@@ -224,7 +227,7 @@ process.on('SIGINT', () => {
   void (async () => {
     await flush();
     state = 'paused';
-    await api('POST', '/api/live', { t: Date.now(), batt: Math.round(batt), state: 'stopped', reason: 'user' }, token);
+    await api('POST', '/api/live', { t: Date.now(), batt: Math.round(batt), state: 'stopped', reason: 'user', resort_id: resortId }, token);
     console.log('stopped');
     process.exit(0);
   })();

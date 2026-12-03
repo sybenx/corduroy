@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { StreamEvent } from '../src/contract.js';
 import { DEFAULT_PALETTE } from '../src/store.js';
-import { IN, join, ndjson, setup, track, type T } from './helpers.js';
+import { IN, join, ndjson, rode, setup, track, type T } from './helpers.js';
 
 let t: T;
 beforeEach(async () => { t = await setup(); });
@@ -20,6 +20,7 @@ function chunk(r: Rider, id: string, v: string, offset: number, data: Buffer) {
 }
 /** Registers and fully uploads a photo; returns its id and bytes. */
 async function photo(r: Rider, opts: { taken_at?: number; lat?: number; lon?: number; original?: boolean; public?: boolean } = {}) {
+  await rode(t, r, opts.taken_at ?? Date.now() - 60_000);
   const id = randomUUID();
   const preview = randomBytes(2000);
   const original = randomBytes(5000);
@@ -44,6 +45,7 @@ function listen(riderId: string | null) {
 describe('media upload', () => {
   it('registers, resumes, checks offsets and sizes, and completes on the checksum', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const id = randomUUID();
     const preview = randomBytes(3000);
     const body = { id, kind: 'photo', taken_at: Date.now() - 60_000, lat: IN.lat, lon: IN.lon, preview: spec(preview) };
@@ -96,7 +98,9 @@ describe('media upload', () => {
 
   it('refuses items outside every trip, bad bodies, other riders and missing offsets', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const b = await join(t, 'Bob', DEFAULT_PALETTE[1]);
+    await rode(t, b);
     const p = randomBytes(100);
     let res = await create(a, { id: randomUUID(), kind: 'photo', taken_at: Date.now() - 40 * 86_400_000, preview: spec(p) });
     expect(res.statusCode).toBe(422);
@@ -118,6 +122,7 @@ describe('media upload', () => {
 describe('media files', () => {
   it('serves public files with ranges, downloads and caching', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const { id, original } = await photo(a);
     const url = `/api/media/${id}/original`;
     let res = await t.app.inject(url);
@@ -142,6 +147,7 @@ describe('media files', () => {
 
   it('downloads under any file name', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const id = randomUUID();
     const orig = randomBytes(300);
     await create(a, { id, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(randomBytes(10)), original: spec(orig), file_name: 'Gipfel – Schnee ☃ 雪.JPG' });
@@ -155,6 +161,7 @@ describe('media files', () => {
 
   it('treats a repeated query key as its first value', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const { id } = await photo(a, { public: false });
     const url = (await t.app.inject({ url: `/api/trips/${t.trip.id}/days/${t.today}`, headers: a.auth })).json().media[0].preview_url as string;
     expect((await t.app.inject(`${url}&sig=nope`)).statusCode).toBe(200);
@@ -166,6 +173,7 @@ describe('media files', () => {
   it('clears uploads left unfinished for days', async () => {
     const { existsSync } = await import('node:fs');
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const half = randomUUID();
     const p = randomBytes(1000);
     await create(a, { id: half, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(p) });
@@ -190,6 +198,7 @@ describe('media files', () => {
 
   it('never serves a stored file as a page', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const id = randomUUID();
     const html = Buffer.from('<script>alert(1)</script>');
     await create(a, { id, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(html, 'text/html') });
@@ -201,7 +210,9 @@ describe('media files', () => {
 
   it('signs private items, hides them from viewers without the code, and tops up removals', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const b = await join(t, 'Bob', DEFAULT_PALETTE[1]);
+    await rode(t, b);
     const { id } = await photo(a);
     const dayUrl = `/api/trips/${t.trip.id}/days/${t.today}`;
     const open = listen(null);
@@ -253,7 +264,9 @@ describe('media files', () => {
 
   it('streams the day zip by visibility', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const b = await join(t, 'Bob', DEFAULT_PALETTE[1]);
+    await rode(t, b);
     const pub = await photo(a);
     const priv = await photo(b, { public: false });
     await photo(a, { original: false }); // preview only: not in the zip
@@ -274,6 +287,7 @@ describe('media files', () => {
   it('leaves out originals missing on disk and survives a broken file', async () => {
     const { mkdirSync, rmSync } = await import('node:fs');
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const keep = await photo(a);
     const gone = await photo(a);
     rmSync(t.ctx.media.path(gone.id, 'original'));
@@ -297,6 +311,7 @@ describe('media files', () => {
 describe('media position', () => {
   it('uses EXIF, else the track, and places items once a late track arrives', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
     const pts = track(20);
     const taken = pts[10].t + 500;
     const early = await photo(a, { taken_at: taken });

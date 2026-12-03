@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { StreamEvent } from '../src/contract.js';
 import { defaultTransport, TargetGone } from '../src/push.js';
 import { DEFAULT_PALETTE } from '../src/store.js';
-import { IN, join, setup, type T } from './helpers.js';
+import { IN, join, rode, setup, type T } from './helpers.js';
 
 let t: T;
 beforeEach(async () => { t = await setup(); });
@@ -28,20 +28,24 @@ describe('messages', () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     const frames = listen();
     const id = randomUUID();
+    // A message is filed under the sender's trip that day.
+    const before = await say(a, 'Leaving the house', Date.now() - 5000);
+    expect(before.json().trip_id).toBeNull();
+    await rode(t, a);
     const now = Date.now() - 1000;
     let res = await say(a, 'Lunch at the top?', now, id);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ id, rider_id: a.rider.id, t: now, text: 'Lunch at the top?', trip_id: t.trip.id });
     res = await say(a, 'changed on retry', now, id);
     expect(res.json().text).toBe('Lunch at the top?');
-    expect(frames.filter((e) => e.type === 'message')).toHaveLength(1);
+    expect(frames.filter((e) => e.type === 'message' && e.message?.id === id)).toHaveLength(1);
     const old = Date.now() - 30 * 86_400_000;
     res = await say(a, 'Who is in for next year?', old);
     expect(res.json().trip_id).toBeNull();
     await say(a, 'third', now + 500);
 
     let list = (await t.app.inject('/api/messages')).json().messages;
-    expect(list.map((m: { text: string }) => m.text)).toEqual(['third', 'Lunch at the top?', 'Who is in for next year?']);
+    expect(list.map((m: { text: string }) => m.text)).toEqual(['third', 'Lunch at the top?', 'Leaving the house', 'Who is in for next year?']);
     list = (await t.app.inject(`/api/messages?before=${now + 500}&limit=1`)).json().messages;
     expect(list.map((m: { text: string }) => m.text)).toEqual(['Lunch at the top?']);
     expect((await t.app.inject(`/api/messages?group=${randomUUID()}`)).json()).toEqual({ messages: [] });

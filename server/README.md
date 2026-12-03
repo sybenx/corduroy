@@ -69,7 +69,7 @@ From a plain shell with Docker instead: `cd server && docker compose up -d --bui
 To update: `git pull` in the checkout, then rebuild and redeploy the stack.
 The database moves forward by itself on start.
 
-## Seed a trip (admin CLI)
+## Set up (admin CLI)
 
 Inside the container (`docker exec corduroy node dist/cli.js help` lists
 everything). Group and resort accept an id or the exact name.
@@ -90,10 +90,10 @@ docker exec corduroy node dist/cli.js resort create --name "<Resort>" \
 # picks a different one. Tile size and zoom range are passed on to the map.
 docker exec corduroy node dist/cli.js resort import --dir /data/import/<folder> [--id <resort id>]
 
-# Riders can also start and edit trips from the app; both follow the same
-# rules (no overlapping trips in a group, at most 60 days, resort fixed once
-# the trip has data).
-docker exec corduroy node dist/cli.js trip create --group "Family" --resort "<Resort>" --start 2026-12-07 --end 2026-12-12
+# That is all: trips build themselves. Riding inside any resort files the
+# day under the group's trip there (days up to trip_gap_days apart join one
+# trip). `trip create` is kept only to repair by hand:
+# docker exec corduroy node dist/cli.js trip create --group "Family" --resort "<Resort>" --start 2026-12-07 --end 2026-12-12
 
 # Retune the trackers for one group without a reinstall (contract defaults otherwise).
 docker exec corduroy node dist/cli.js group tunables --group "Family" --set live_interval_s=30
@@ -111,7 +111,8 @@ npx tsx scripts/simulate-rider.ts --server http://localhost:8080 --code "<the co
 ```
 
 Joins (the same name is the same rider on every run), uploads an hour of laps
-inside the current trip's boundary, then keeps riding live: pings every
+inside the first resort (or `--resort NAME`), which starts today's trip
+there, then keeps riding live: pings every
 `live_interval_s`, a batch every minute, jumps and pauses as events. `--once`
 stops after the backfill. Ctrl-C sends the last batch and a stopped ping.
 
@@ -140,9 +141,12 @@ stops after the backfill. Ctrl-C sends the last batch and a stopped ping.
   `src/avatar.ts` do that work. `src/ingest.ts`: points, events, live pings,
   OwnTracks, staleness. `src/day.ts`: the day read. `src/hub.ts`: the live
   stream. `src/store.ts`: groups, riders, devices, resorts, trips.
-- Times are placed in the trip whose dates (in the resort's timezone) cover
-  them; anything outside every trip is counted as `dropped`. Points from any
-  source outside the boundary plus buffer are dropped too.
+- Trips build themselves (`src/filing.ts`): each point goes to the resort
+  whose boundary plus buffer contains it, on that resort's local date, and
+  that ride day joins the group's trip there within `trip_gap_days`, or
+  starts a new one. Points in no resort are counted as `dropped`. Events
+  file by the session `resort_id` the phone sends, media and messages by the
+  trip the rider is on that day.
 - Points are keyed by rider, source and time, so a live fix and the same fix
   in a later batch are stored once. Batch ids, event ids and device ids make
   retries safe.

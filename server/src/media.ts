@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import type { DB, Seq } from './db.js';
 import type { S, StreamEvent } from './contract.js';
 import type { Hub } from './hub.js';
-import { insideWithBuffer } from './geo.js';
-import { place, type Store } from './store.js';
+import type { Filing } from './filing.js';
+import type { Store } from './store.js';
 
 export type Media = S['Media'];
 export type MediaUpload = S['MediaUpload'];
@@ -50,6 +50,7 @@ export class MediaService {
     private hub: Hub,
     private secret: Buffer,
     private mediaDir: string,
+    private filing: Filing,
   ) {
     mkdirSync(mediaDir, { recursive: true });
     // Late track data can place photos that had no position yet.
@@ -170,16 +171,21 @@ export class MediaService {
       }
       return this.upload(this.get(id)!);
     }
-    const at = place(this.store.spans(groupId), body.taken_at);
-    if (!at) throw new MediaError(422, 'outside_trip', 'This was taken outside every trip.');
+    // The rider's trip on the local date it was taken; an EXIF position inside
+    // a resort picks that resort. Media never starts a ride day.
+    const exifOk = typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180;
+    const exifResort = exifOk ? this.filing.resortAt(body.lon!, body.lat!) : null;
+    const options = this.filing.tripsOn(groupId, body.taken_at, exifResort?.row.id);
+    const pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day)) ?? (exifResort ? options[0] : undefined);
+    if (!pick) throw new MediaError(422, 'outside_trip', 'This was taken outside every ride day.');
+    const at = { tripId: pick.trip.id, day: pick.day };
     let lat: number | null = null, lon: number | null = null;
     let source: MediaRow['position_source'] = 'none';
-    // EXIF counts only inside boundary plus buffer, the same rule as points.
-    if (typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180 &&
-        insideWithBuffer(body.lon, body.lat, at.span.boundary, at.span.resort.buffer_m)) {
-      lat = body.lat; lon = body.lon; source = 'exif';
+    // EXIF counts only inside a resort, the same rule as points.
+    if (exifResort && exifResort.row.id === pick.trip.resort_id) {
+      lat = body.lat!; lon = body.lon!; source = 'exif';
     } else {
-      const pos = this.fromTrack(riderId, at.span.trip.id, at.day, body.taken_at);
+      const pos = this.fromTrack(riderId, at.tripId, at.day, body.taken_at);
       if (pos) { lat = pos.lat; lon = pos.lon; source = 'track'; }
     }
     this.db.prepare(
@@ -187,7 +193,7 @@ export class MediaService {
          public_override, preview_spec, preview_offset, original_spec, original_offset, deleted, seq, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?)`,
     ).run(
-      id, riderId, at.span.trip.id, at.day, body.kind, body.taken_at, lat, lon, source,
+      id, riderId, at.tripId, at.day, body.kind, body.taken_at, lat, lon, source,
       body.duration_ms ?? null, body.width ?? null, body.height ?? null, body.file_name ?? null,
       body.public === undefined ? null : body.public ? 1 : 0,
       JSON.stringify(specOf(body.preview)), body.original ? JSON.stringify(specOf(body.original)) : null,
