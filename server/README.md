@@ -180,6 +180,20 @@ stops after the backfill. Ctrl-C sends the last batch and a stopped ping.
   file by the session `resort_id` the phone sends, media by the trip the
   rider is on that day, and messages by the sender's trip that day, else
   the group's trip that day (chat from the lodge shows on the map).
+- Drive-bys: a phone that started away from every resort waits, and goes
+  back to waiting if it leaves a resort before its first lift ride. When a
+  rider goes from riding or paused back to waiting, `src/ingest.ts` keeps
+  the points and events since they arrived under no trip (`trip_id` empty,
+  remembered in `drive_bys` for late uploads) and drops a day left with
+  nothing else, so driving past a resort makes no trip.
+- Live view (`src/live.ts`): each riding ping gets the rider's speed and
+  what they are on ("Riding Riva Ridge", "On Chair 11") from the fix, the
+  fix before it and the resort's runs and lifts; plus when the recording
+  began and when the phone will stop on its own.
+- `src/access.ts` works out which lifts lead to each run from the drawn
+  map; the manifest serves it as `access.json`, written into the package
+  folder on first request and again for each new build.
+  `npx tsx scripts/access-check.ts <package folder> [run name...]` prints it.
 - Points are keyed by rider, source and time, so a live fix and the same fix
   in a later batch are stored once. Batch ids, event ids and device ids make
   retries safe.

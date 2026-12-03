@@ -21,6 +21,7 @@ export type LivePing = S['LivePing'];
 export type EventIn = S['EventIn'];
 export type Event = S['Event'];
 export type LastSeen = S['LastSeen'];
+export type LiveActivity = S['LiveActivity'];
 export type Day = S['Day'];
 export type Track = S['Track'];
 export type Segment = S['Segment'];

@@ -2,15 +2,17 @@
 // filed under the resort that contains them, on its local date, which builds
 // the group's trips (see filing.ts); points in no resort are dropped.
 import type { DB, Seq } from './db.js';
-import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerState, Tunables } from './contract.js';
+import type { BatchResult, Event, EventIn, LastSeen, LiveActivity, Point, StopReason, TrackerState, Tunables } from './contract.js';
 import { TUNABLE_DEFAULTS } from './contract.js';
 import { validator } from './contract.js';
 import { haversine } from './geo.js';
-import { DayCache, validTime, type Filing } from './filing.js';
+import { DayCache, validTime, type Filing, type ResortGeo } from './filing.js';
 import type { Hub } from './hub.js';
 import type { Processor } from './processor.js';
 import type { GroupRow, RiderRow, Store } from './store.js';
 import { localDate } from './time.js';
+import { recomputeTrip } from './admin.js';
+import { dayOverAt, LiveMatcher, PREV_MAX_MS, PREV_MIN_MS, speedOf, type PrevFix } from './live.js';
 
 export const SRC = { phone: 0, garmin: 1, owntracks: 2 } as const;
 export type SrcCode = 0 | 1 | 2;
@@ -23,6 +25,12 @@ const LIVE_EVENT_WINDOW_MS = 10 * 60_000;
 /** OwnTracks counts as moving above this speed or this far from where it stopped. */
 const OT_MOVING_MPS = 1.0;
 const OT_MOVING_M = 30;
+/** No ping for this long starts a new recording ("Recording since"), even without a stop. */
+const SESSION_GAP_MS = 6 * 3600_000;
+/** A drive-by also takes data from this long before the arrival ping (the phone arrived a little before sending it). */
+const DRIVE_BY_LEAD_MS = 60_000;
+/** Marks points and events kept but filed under no ride day (a drive-by, contract 0.8.2). */
+export const NO_TRIP = '';
 
 export interface LastSeenRow {
   rider_id: string;
@@ -41,6 +49,15 @@ export interface LastSeenRow {
   state_since: number | null;
   /** Why the phone cannot record right now (TrackerFault); cleared by the next ping without one. */
   fault: string | null;
+  /** Contract 0.8.0: session resort, speed and activity while riding, recording start and end. */
+  resort_id?: string | null;
+  speed_mps?: number | null;
+  /** LiveActivity JSON. */
+  activity?: string | null;
+  recording_since?: number | null;
+  day_over_at?: number | null;
+  /** When a session that began waiting reached its resort (for drive-bys). */
+  arrived_at?: number | null;
 }
 
 export interface Touched { tripId: string; day: string; riderId: string; groupId: string }
@@ -59,6 +76,7 @@ export class Ingest {
     private hub: Hub,
     private processor: Processor,
     private filing: Filing,
+    private matcher: LiveMatcher | null = null,
   ) {
     this.insertPoint = db.prepare(
       `INSERT OR IGNORE INTO points (rider_id, src, t, trip_id, day, lat, lon, alt, p, spd, acc, seq)
@@ -69,12 +87,16 @@ export class Ingest {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     this.upsertLastSeen = db.prepare(
-      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale, state_since, fault)
-       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0, @state_since, @fault)
+      `INSERT INTO last_seen (rider_id, t, state, reason, low_power, batt, fix, src, anchor_lat, anchor_lon, moved_at, stale, state_since, fault,
+         resort_id, speed_mps, activity, recording_since, day_over_at, arrived_at)
+       VALUES (@rider_id, @t, @state, @reason, @low_power, @batt, @fix, @src, @anchor_lat, @anchor_lon, @moved_at, 0, @state_since, @fault,
+         @resort_id, @speed_mps, @activity, @recording_since, @day_over_at, @arrived_at)
        ON CONFLICT(rider_id) DO UPDATE SET t = excluded.t, state = excluded.state, reason = excluded.reason,
          low_power = excluded.low_power, batt = excluded.batt, fix = excluded.fix, src = excluded.src,
          anchor_lat = excluded.anchor_lat, anchor_lon = excluded.anchor_lon, moved_at = excluded.moved_at, stale = 0,
-         state_since = excluded.state_since, fault = excluded.fault`,
+         state_since = excluded.state_since, fault = excluded.fault, resort_id = excluded.resort_id, speed_mps = excluded.speed_mps,
+         activity = excluded.activity, recording_since = excluded.recording_since, day_over_at = excluded.day_over_at,
+         arrived_at = excluded.arrived_at`,
     );
   }
 
@@ -94,6 +116,7 @@ export class Ingest {
     const trips = new Map<string, string>();
     const now = Date.now();
     const seq = this.seq.next();
+    const driveBys = this.driveBys(rider.id);
     this.db.transaction(() => {
       for (const p of points) {
         // Defence in depth: trackers never send fixes this rough.
@@ -103,6 +126,12 @@ export class Ingest {
         const resort = this.filing.resortAt(p.lon, p.lat);
         if (!resort) { dropped++; continue; }
         const day = days.date(p.t, resort.row.timezone);
+        if (inDriveBy(driveBys, p.t)) {
+          // Kept, but no ride day: a drive-by makes or extends no trip.
+          const r = this.insertPoint.run(rider.id, src, p.t, NO_TRIP, day, p.lat, p.lon, p.alt ?? null, p.p ?? null, p.spd ?? null, p.acc ?? null, seq);
+          if (r.changes) accepted++; else duplicates++;
+          continue;
+        }
         const key = `${resort.row.id}|${day}`;
         let tripId = trips.get(key);
         if (!tripId) {
@@ -177,6 +206,7 @@ export class Ingest {
     const fresh: Event[] = [];
     const touched = new Map<string, Touched>();
     const seq = this.seq.next();
+    const driveBys = this.driveBys(rider.id);
     this.db.transaction(() => {
       for (const raw of events) {
         if (!isEvent(raw)) { rejected++; continue; }
@@ -192,6 +222,14 @@ export class Ingest {
         // Without: the trip the rider has points or events in that day.
         const resort = this.filing.resortById(e.resort_id);
         let at: { tripId: string; day: string } | null = null;
+        if (inDriveBy(driveBys, e.t)) {
+          // Kept, but no ride day (contract 0.8.2).
+          const reason = e.type === 'state' && e.state === 'stopped' ? e.reason ?? null : null;
+          const lowPower = e.type === 'state' && e.low_power !== undefined ? (e.low_power ? 1 : 0) : null;
+          this.insertEvent.run(id, rider.id, NO_TRIP, localDate(e.t, resort?.row.timezone ?? 'UTC'), e.t, e.type, e.type === 'jump' ? e.airtime_ms : null, e.type === 'state' ? e.state : null, reason, lowPower, seq, now, e.type === 'state' ? e.fault ?? null : null);
+          accepted++;
+          continue;
+        }
         if (resort) {
           const day = localDate(e.t, resort.row.timezone);
           at = { tripId: this.filing.rideDay(rider.group_id, resort.row.id, day, rider.id).id, day };
@@ -235,12 +273,24 @@ export class Ingest {
     const now = Date.now();
     const prev = this.getLastSeen(rider.id);
     let fixJson = prev?.fix ?? null;
-    if (ping.fix) {
+    let newFix: Point | null = null;
+    let before: PrevFix | null = null;
+    let fixResort: ResortGeo | null = null;
+    // Waiting: no fix belongs on the map (a phone should send none).
+    if (ping.fix && ping.state !== 'waiting') {
+      // The fix before this one, for speed and lift progress, read before this one is stored.
+      const earlier = this.prevFix(rider.id, ping.fix.t);
       // Nothing from outside every resort is recorded, not even as the dot.
       this.storePoints(rider, src, [ping.fix]);
       const rough = ping.fix.acc !== undefined && ping.fix.acc > this.recordMaxAccuracy(rider);
-      if (!rough && validTime(ping.fix.t, now) && this.filing.resortAt(ping.fix.lon, ping.fix.lat)) fixJson = JSON.stringify(ping.fix);
+      fixResort = !rough && validTime(ping.fix.t, now) ? this.filing.resortAt(ping.fix.lon, ping.fix.lat) : null;
+      if (fixResort) {
+        fixJson = JSON.stringify(ping.fix);
+        newFix = ping.fix;
+        before = earlier;
+      }
     }
+    if (ping.state === 'waiting') fixJson = null;
     // Riding at the session resort files the ride day even before a point lands.
     const resort = this.filing.resortById(ping.resort_id);
     if (ping.state === 'riding' && resort) {
@@ -264,10 +314,122 @@ export class Ingest {
       state_since: prev && prev.state === ping.state && prev.state_since !== null ? prev.state_since : Math.min(ping.t ?? now, now),
       fault: ping.fault ?? null,
     };
+    const tun = this.store.tunables(group);
+    const at = Math.min(ping.t ?? now, now);
+    const session = this.session(prev, ping.state, at, now);
+    const sessionResort = ping.state === 'waiting' ? null
+      : resort ?? fixResort ?? (session.continues ? this.filing.resortById(prev?.resort_id) : null);
+    Object.assign(row, this.liveFields(ping.state, newFix, before, sessionResort, prev, session.since, tun, now));
+    // A session that began waiting reaches its resort: remember when, in case it turns out a drive-by.
+    const onSnow = ping.state === 'riding' || ping.state === 'paused';
+    const wasOn = prev?.state === 'riding' || prev?.state === 'paused';
+    row.arrived_at = onSnow && session.continues ? (prev?.state === 'waiting' ? at : prev?.arrived_at ?? null) : null;
+    // Back to waiting before a lift ride: everything since arrival was a drive-by.
+    if (ping.state === 'waiting' && session.continues && wasOn && prev?.arrived_at) this.driveBy(rider, prev.arrived_at - DRIVE_BY_LEAD_MS, at);
     this.upsertLastSeen.run(row);
-    const view = lastSeenView(row, this.store.tunables(group), now);
+    const view = this.view(row, tun, now);
     this.hub.broadcast(group.id, { type: 'ping', ping: view });
     return view;
+  }
+
+  private driveBys(riderId: string): Array<[number, number]> {
+    return (this.db.prepare('SELECT start, "end" AS e FROM drive_bys WHERE rider_id = ?').all(riderId) as Array<{ start: number; e: number }>).map((r) => [r.start, r.e]);
+  }
+
+  /**
+   * Unfiles a drive-by (contract 0.8.2): the rider's points and events in
+   * [start, end] stay stored under no ride day, and later ones for that
+   * stretch go there too. A day left with no other points, events or media
+   * goes away (its chat stays, under no trip), and the trip shrinks or goes.
+   */
+  driveBy(rider: RiderRow, start: number, end: number): void {
+    const seq = this.seq.next();
+    const touched: Array<{ trip_id: string; day: string }> = [];
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO drive_bys (rider_id, start, "end", created_at) VALUES (?, ?, ?, ?)').run(rider.id, start, end, Date.now());
+      touched.push(...this.db.prepare(
+        `SELECT trip_id, day FROM points WHERE rider_id = @r AND t >= @s AND t <= @e AND trip_id != '' GROUP BY trip_id, day
+         UNION SELECT trip_id, day FROM events WHERE rider_id = @r AND t >= @s AND t <= @e AND trip_id != ''`,
+      ).all({ r: rider.id, s: start, e: end }) as Array<{ trip_id: string; day: string }>);
+      this.db.prepare(`UPDATE points SET trip_id = '', seq = ? WHERE rider_id = ? AND t >= ? AND t <= ?`).run(seq, rider.id, start, end);
+      this.db.prepare(`UPDATE events SET trip_id = '', seq = ? WHERE rider_id = ? AND t >= ? AND t <= ?`).run(seq, rider.id, start, end);
+      for (const d of touched) {
+        const left = this.db.prepare(
+          `SELECT 1 FROM points WHERE trip_id = @t AND day = @d UNION ALL SELECT 1 FROM events WHERE trip_id = @t AND day = @d
+           UNION ALL SELECT 1 FROM media WHERE trip_id = @t AND day = @d AND deleted = 0 LIMIT 1`,
+        ).get({ t: d.trip_id, d: d.day });
+        if (left) continue;
+        this.db.prepare('UPDATE messages SET trip_id = NULL, day = NULL WHERE trip_id = ? AND day = ?').run(d.trip_id, d.day);
+        this.db.prepare('DELETE FROM segments WHERE trip_id = ? AND day = ?').run(d.trip_id, d.day);
+        this.db.prepare('DELETE FROM day_stats WHERE trip_id = ? AND day = ?').run(d.trip_id, d.day);
+        recomputeTrip(this.db, d.trip_id, [d.day]);
+      }
+    })();
+    for (const d of touched) {
+      // The rider's stats there are redone without the drive-by (or dropped when nothing is left).
+      if (this.store.getTrip(d.trip_id)) this.processor.schedule({ tripId: d.trip_id, day: d.day, riderId: rider.id, groupId: rider.group_id });
+      this.hub.broadcast(rider.group_id, { type: 'day_updated', trip_id: d.trip_id, date: d.day, rider_id: rider.id });
+    }
+  }
+
+  /** The rider's latest stored track fix (not Garmin) between PREV_MAX_MS and PREV_MIN_MS before `t`. */
+  private prevFix(riderId: string, t: number): PrevFix | null {
+    const row = this.db.prepare(
+      'SELECT t, lat, lon FROM points WHERE rider_id = ? AND src != 1 AND t <= ? AND t >= ? ORDER BY t DESC LIMIT 1',
+    ).get(riderId, t - PREV_MIN_MS, t - PREV_MAX_MS) as PrevFix | undefined;
+    return row ?? null;
+  }
+
+  /** Whether this ping continues the rider's recording, and when that recording began. */
+  private session(prev: LastSeenRow | undefined, state: TrackerState, at: number, now: number): { continues: boolean; since: number | null } {
+    const continues = !!prev && prev.state !== 'stopped' && now - prev.t <= SESSION_GAP_MS;
+    if (state === 'stopped') return { continues, since: null };
+    return { continues, since: continues ? prev!.recording_since ?? prev!.state_since ?? at : at };
+  }
+
+  /** Session resort, speed, activity, and the recording's start and end for a last-seen row. */
+  private liveFields(state: TrackerState, fix: Point | null, before: PrevFix | null, resort: ResortGeo | null, prev: LastSeenRow | undefined, since: number | null, tun: Tunables, now: number): Pick<LastSeenRow, 'resort_id' | 'speed_mps' | 'activity' | 'recording_since' | 'day_over_at'> {
+    let speed: number | null = null;
+    let activity: LiveActivity | null = null;
+    if (state === 'riding' && fix) {
+      speed = speedOf(fix, before);
+      const at = this.filing.resortAt(fix.lon, fix.lat);
+      if (at && this.matcher) {
+        const last = prev?.activity ? JSON.parse(prev.activity) as LiveActivity : null;
+        activity = this.matcher.activity(at.row, fix, before, last);
+      }
+    }
+    let end: number | null = null;
+    if (state === 'waiting') {
+      // Waiting stops once every resort's day is over.
+      for (const r of this.filing.resorts()) {
+        if (r.row.hidden) continue;
+        const d = dayOverAt(r.row, tun, now);
+        if (d !== null && (end === null || d > end)) end = d;
+      }
+    } else if (state !== 'stopped' && resort) end = dayOverAt(resort.row, tun, now);
+    return {
+      resort_id: resort?.row.id ?? null,
+      speed_mps: speed,
+      activity: activity ? JSON.stringify(activity) : null,
+      recording_since: since,
+      day_over_at: end,
+    };
+  }
+
+  /** The contract view of a row, with the fix only when it is from today at its resort. */
+  view(row: LastSeenRow, tun: StaleTunables, now = Date.now()): LastSeen {
+    return lastSeenView(row, tun, now, this.fixToday(row, now));
+  }
+
+  /** Whether a fix time is today, in the timezone of the resort the row's fix lies in. */
+  fixToday(row: LastSeenRow, now = Date.now()): (t: number) => boolean {
+    if (!row.fix) return () => true;
+    const f = JSON.parse(row.fix) as Point;
+    const tz = this.filing.resortAt(f.lon, f.lat)?.row.timezone ?? this.filing.resortById(row.resort_id)?.row.timezone;
+    if (!tz) return (t) => now - t < 86_400_000;
+    const today = localDate(now, tz);
+    return (t) => localDate(t, tz) === today;
   }
 
   /** One OwnTracks message. Never throws for bad input. */
@@ -301,12 +463,13 @@ export class Ingest {
         rider_id: rider.id, t: now, state: 'stopped', reason: 'boundary', low_power: null, batt,
         fix: prev?.fix ?? null, src: SRC.owntracks, anchor_lat: null, anchor_lon: null, moved_at: null, stale: 0,
         state_since: prev?.state === 'stopped' && prev.state_since !== null ? prev.state_since : Math.min(p.t, now),
-        fault: null,
+        fault: null, resort_id: prev?.resort_id ?? null, speed_mps: null, activity: null, recording_since: null, day_over_at: null, arrived_at: null,
       };
       this.upsertLastSeen.run(row);
-      this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun, now) });
+      this.hub.broadcast(group.id, { type: 'ping', ping: this.view(row, tun, now) });
       return;
     }
+    const before = this.prevFix(rider.id, p.t);
     this.storePoints(rider, SRC.owntracks, [p]);
     let anchorLat = prev?.anchor_lat ?? null, anchorLon = prev?.anchor_lon ?? null, movedAt = prev?.moved_at ?? null;
     const moving = anchorLat === null || anchorLon === null || movedAt === null || (p.spd ?? 0) >= OT_MOVING_MPS ||
@@ -320,10 +483,12 @@ export class Ingest {
       : prev?.state === 'riding' && prev.state_since !== null ? prev.state_since : movedAt!;
     const row: LastSeenRow = {
       rider_id: rider.id, t: now, state, reason: null, low_power: null, batt, fix: JSON.stringify(p),
-      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0, state_since: since, fault: null,
+      src: SRC.owntracks, anchor_lat: anchorLat, anchor_lon: anchorLon, moved_at: movedAt, stale: 0, state_since: since, fault: null, arrived_at: null,
     };
+    const session = this.session(prev, state, Math.min(p.t, now), now);
+    Object.assign(row, this.liveFields(state, p, before, this.filing.resortAt(p.lon, p.lat), prev, session.since, tun, now));
     this.upsertLastSeen.run(row);
-    this.hub.broadcast(group.id, { type: 'ping', ping: lastSeenView(row, tun, now) });
+    this.hub.broadcast(group.id, { type: 'ping', ping: this.view(row, tun, now) });
   }
 
   getLastSeen(riderId: string): LastSeenRow | undefined {
@@ -348,7 +513,7 @@ export class Ingest {
       }
       if (isStale(row, tun, now)) {
         this.db.prepare('UPDATE last_seen SET stale = 1 WHERE rider_id = ? AND t = ?').run(row.rider_id, row.t);
-        this.hub.broadcast(row.group_id, { type: 'ping', ping: lastSeenView({ ...row, stale: 1 }, tun, now) });
+        this.hub.broadcast(row.group_id, { type: 'ping', ping: lastSeenView({ ...row, stale: 1 }, tun, now, this.fixToday(row, now)) });
       }
     }
   }
@@ -356,9 +521,13 @@ export class Ingest {
 
 export type StaleTunables = Pick<Tunables, 'stale_after_s' | 'paused_stale_after_s'>;
 
+function inDriveBy(list: Array<[number, number]>, t: number): boolean {
+  return list.some(([s, e]) => t >= s && t <= e);
+}
+
 /** No ping for `stale_after_s`, or `paused_stale_after_s` when the last ping said paused. */
 export function isStale(row: { t: number; state: string }, tun: StaleTunables, now = Date.now()): boolean {
-  const limitS = row.state === 'paused' ? tun.paused_stale_after_s ?? (TUNABLE_DEFAULTS.paused_stale_after_s as number) : tun.stale_after_s;
+  const limitS = row.state === 'paused' || row.state === 'waiting' ? tun.paused_stale_after_s ?? (TUNABLE_DEFAULTS.paused_stale_after_s as number) : tun.stale_after_s;
   return now - row.t > limitS * 1000;
 }
 
@@ -377,6 +546,15 @@ export function lastSeenView(row: LastSeenRow, tun: StaleTunables, now = Date.no
   if (row.fix) {
     const fix = JSON.parse(row.fix) as Point;
     if (!fixDay || fixDay(fix.t)) out.fix = fix;
+  }
+  if (row.resort_id) out.resort_id = row.resort_id;
+  if (row.state === 'riding' && !out.stale) {
+    if (row.speed_mps !== null && row.speed_mps !== undefined) out.speed_mps = row.speed_mps;
+    if (row.activity) out.activity = JSON.parse(row.activity) as LiveActivity;
+  }
+  if (row.state !== 'stopped') {
+    if (row.recording_since !== null && row.recording_since !== undefined) out.recording_since = row.recording_since;
+    if (row.day_over_at !== null && row.day_over_at !== undefined) out.day_over_at = row.day_over_at;
   }
   return out;
 }

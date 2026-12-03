@@ -225,7 +225,7 @@ describe('tracker config', () => {
       batch_max_points: 3600, max_chunk_bytes: 8388608, trip_gap_days: 3,
       paused_stale_after_s: 900, move_radius_m: 30, move_speed_mps: 1.5, good_fix_accuracy_m: 20,
       record_max_accuracy_m: 100, paused_check_min_s: 30, paused_check_max_s: 300, gps_window_s: 30,
-      start_fix_timeout_s: 20, watchdog_s: 600,
+      start_fix_timeout_s: 20, watchdog_s: 600, waiting_check_s: 300, drive_by_climb_m: 100,
     });
   });
 
@@ -587,7 +587,10 @@ describe('resort package', () => {
     expect(pkg.version).toBe(t.resort.package_version);
     expect(pkg.bbox).toEqual([-30.02, 44.99, -29.98, 45.02]);
     expect(pkg.center[0]).toBeCloseTo(-30.0);
-    expect(Object.keys(pkg.files).sort()).toEqual(['boundary', 'lifts', 'runs']);
+    expect(Object.keys(pkg.files).sort()).toEqual(['access', 'boundary', 'lifts', 'runs']);
+    // The server makes access.json itself; with no lifts on this map it lists no runs.
+    const access = await t.app.inject(pkg.files.access.url);
+    expect(access.json()).toEqual({ package_version: t.resort.package_version, runs: {} });
     expect(pkg.files.boundary.sha256).toMatch(/^[0-9a-f]{64}$/);
     const file = await t.app.inject(pkg.files.boundary.url);
     expect(file.statusCode).toBe(200);

@@ -35,14 +35,16 @@ describe('FIT import', () => {
     expect(res.statusCode).toBe(200);
     const first = res.json();
     expect(first).toMatchObject({ points: 5, dropped: 1, start, end: start + 5000, duplicate: false });
+    // Processed before the answer: the day and its totals are in it.
+    expect(first.days).toEqual([{ trip_id: t.trip.id, date: t.today, run_count: expect.any(Number), vertical_m: expect.any(Number) }]);
     res = await upload(a.auth, file);
     expect(res.json()).toEqual({ ...first, duplicate: true });
 
     const day = (await t.app.inject(`/api/trips/${t.trip.id}/days/${t.today}`)).json();
     expect(day.tracks[0].src).toEqual([1, 1, 1, 1, 1]);
-    expect(day.tracks[0].alt[0]).toBe(3000);
+    expect(day.tracks[0].alt[0]).toBeCloseTo(3000, -1); // processing may refine it
     expect(day.tracks[0].spd[0]).toBeCloseTo(9.5);
-    expect(t.ctx.processor.catchUp()).toBe(1); // processing is queued
+    expect(t.ctx.processor.catchUp()).toBe(0); // processed already
   });
 
   it('takes a file again once its resort exists', async () => {

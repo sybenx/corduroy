@@ -25,6 +25,7 @@ import { registerMediaChatRoutes } from './routes-media-chat.js';
 import { registerTripRoutes } from './routes-trips.js';
 import { isOrganizer, registerOrganizerRoutes } from './routes-organizer.js';
 import { Filing } from './filing.js';
+import { LiveMatcher } from './live.js';
 
 export interface Ctx {
   cfg: Config;
@@ -128,7 +129,7 @@ export function createContext(cfg: Config, log: { error: (o: object, m: string) 
   const hub = new Hub(cfg.keepaliveMs);
   const processor = new Processor(db, store, seq, hub, cfg.packagesDir, cfg.processDebounceMs, cfg.processMaxWaitMs, log);
   const filing = new Filing(db, store);
-  const ingest = new Ingest(db, store, seq, hub, processor, filing);
+  const ingest = new Ingest(db, store, seq, hub, processor, filing, new LiveMatcher(cfg.packagesDir));
   const secret = loadSecret(join(cfg.dataDir, 'secret.key'));
   mkdirSync(cfg.packagesDir, { recursive: true });
   mkdirSync(cfg.apkDir, { recursive: true });
@@ -267,6 +268,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
         limiter.fail(req.ip);
         throw new ApiError(403, 'bad_code', 'That code does not match a group.');
       }
+      store.learnGroupCode(g, code);
       const riders = store.ridersOf(g.id);
       const byColor = new Map(riders.map((r) => [r.color, r.id]));
       return {
@@ -287,6 +289,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
         limiter.fail(req.ip);
         throw new ApiError(403, 'bad_code', 'That code does not match a group.');
       }
+      store.learnGroupCode(g, body.code);
       const deviceId = body.device_id.toLowerCase();
       const token = deviceToken(ctx.secret, deviceId);
 
@@ -296,7 +299,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
         if (r && r.group_id === g.id) {
           // Same device again: same rider, and the token it can use now.
           if (existing.token_hash !== tokenHash(token)) store.setDeviceTokenHash(deviceId, tokenHash(token));
-          return { token, rider: store.riderView(r), device_id: deviceId, group: store.groupView(g) };
+          return { token, rider: store.riderView(r), device_id: deviceId, group: store.groupView(g), group_code: g.code ?? null };
         }
         // Moving to another group: the old link goes only once the new join is valid (below).
       }
@@ -327,12 +330,12 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       })();
       const rider = store.riderView(store.getRider(riderId)!);
       if (created) hub.broadcast(g.id, { type: 'rider', rider });
-      return { token, rider, device_id: deviceId, group: store.groupView(g) };
+      return { token, rider, device_id: deviceId, group: store.groupView(g), group_code: g.code ?? null };
     });
 
     api.get('/api/me', async (req) => {
       const a = auth(req);
-      return { rider: store.riderView(a.rider), device_id: a.device.id, platform: a.device.platform, group: store.groupView(a.group) };
+      return { rider: store.riderView(a.rider), device_id: a.device.id, platform: a.device.platform, group: store.groupView(a.group), group_code: a.group.code ?? null };
     });
 
     api.patch('/api/me', async (req) => {
@@ -397,7 +400,18 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       try { g = groupParam(req.query); } catch { return { trips: [] }; }
       const now = Date.now();
       const a = optionalAuth(req);
-      return { trips: store.tripsOf(g.id).filter((t) => tripVisible(t, a)).map((t) => store.tripView(t, now)) };
+      const viewer = { groupId: a && a.group.id === g.id ? g.id : null };
+      return {
+        trips: store.tripsOf(g.id).filter((t) => tripVisible(t, a)).map((t) => {
+          const view = store.tripView(t, now);
+          // What each day holds, for the day picker ("Save today's 23 photos and videos").
+          view.day_info = view.days.map((date) => {
+            const m = ctx.media.forDay(t.id, date, viewer, null, null);
+            return { date, media_count: m.media.length, media_zip_url: m.zipUrl };
+          });
+          return view;
+        }),
+      };
     });
 
     api.get('/api/trips/:id/days/:date', async (req) => {
@@ -428,6 +442,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       // The group's current trip with the latest data; none when nobody rode today.
       const found = ctx.filing.currentTrip(g.id, now);
       const current = found && tripVisible(found, a) ? found : null;
+      const fallbackTz = (trip: TripRow | null) => (trip ? store.getResort(trip.resort_id)?.timezone ?? null : null);
       const res = reply.raw;
       reply.hijack();
       const origin = req.headers.origin;
@@ -445,7 +460,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
         type: 'snapshot',
         server_time: now,
         riders: store.ridersOf(g.id).map((r) => store.riderView(r)),
-        last_seen: current ? todaysLastSeen(db, store, g.id, store.getResort(current.resort_id)!.timezone, now) : [],
+        last_seen: todaysLastSeen(db, store, ingest, ctx.filing, g.id, fallbackTz(current ?? store.tripsOf(g.id)[0] ?? null), now),
       };
       if (current) snapshot.trip = store.tripView(current, now);
       hub.send(client, snapshot as never);

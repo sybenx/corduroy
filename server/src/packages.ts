@@ -9,14 +9,16 @@ import { bbox, extractBoundary } from './geo.js';
 import type { ResortFeatures } from './processing/index.js';
 import type { ResortRow, Store } from './store.js';
 import { isValidTimezone } from './time.js';
+import { computeAccess } from './access.js';
 
-const FILE_KEYS = ['boundary', 'runs', 'lifts', 'trees', 'terrain', 'imagery'] as const;
+const FILE_KEYS = ['boundary', 'runs', 'lifts', 'trees', 'access', 'terrain', 'imagery'] as const;
 type FileKey = (typeof FILE_KEYS)[number];
 const DEFAULT_NAMES: Record<FileKey, string> = {
   boundary: 'boundary.geojson',
   runs: 'runs.geojson',
   lifts: 'lifts.geojson',
   trees: 'trees.geojson',
+  access: 'access.json',
   terrain: 'terrain.pmtiles',
   imagery: 'imagery.pmtiles',
 };
@@ -184,9 +186,28 @@ function fileInfo(path: string): { bytes: number; sha256: string } | null {
   return { bytes: st.size, sha256 };
 }
 
+/**
+ * Writes access.json (which lifts lead to each run, contract 0.8.0) into the
+ * package folder when it is missing or from an older build of the package.
+ * A package whose manifest names its own access file keeps that one.
+ */
+export function ensureAccess(packagesDir: string, r: ResortRow, m: Manifest = readManifest(packageDir(packagesDir, r.id))): void {
+  if (m.files?.access) return;
+  const p = join(packageDir(packagesDir, r.id), DEFAULT_NAMES.access);
+  try {
+    if (existsSync(p) && (JSON.parse(readFileSync(p, 'utf8')) as { package_version?: string }).package_version === r.package_version) return;
+  } catch { /* unreadable: write it again */ }
+  try {
+    const tmp = `${p}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(computeAccess(resortFeatures(packagesDir, r), r.package_version)));
+    renameSync(tmp, p);
+  } catch { /* the map works without it */ }
+}
+
 export function resortPackage(store: Store, packagesDir: string, r: ResortRow): ResortPackage {
   const dir = packageDir(packagesDir, r.id);
   const m = readManifest(dir);
+  ensureAccess(packagesDir, r, m);
   const boundary = JSON.parse(r.boundary) as GeoJsonPolygon;
   const bb = m.bbox?.length === 4 ? m.bbox : bbox(boundary);
   const center = m.center?.length === 2 ? m.center : [(bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2];
