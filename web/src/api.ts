@@ -86,6 +86,12 @@ export const api = {
   updateMe: (u: S['RiderUpdate']) => sendJson<Rider>('PATCH', '/api/me', u),
   putAvatar: (img: Blob) => sendBytes<Rider>('PUT', '/api/me/avatar', img, img.type || 'image/jpeg'),
   deleteAvatar: () => sendJson<void>('DELETE', '/api/me/avatar'),
+  // Organizers (contract 0.6)
+  updateGroup: (u: { name?: string; code?: string }) => sendJson<Group>('PATCH', withGroup('/api/group'), u),
+  setOrganizer: (id: string, organizer: boolean) => sendJson<Rider>('PATCH', `/api/riders/${encodeURIComponent(id)}`, { organizer }),
+  removeRider: (id: string) => sendJson<void>('DELETE', `/api/riders/${encodeURIComponent(id)}`),
+  removeTrip: (id: string) => sendJson<void>('DELETE', `/api/trips/${encodeURIComponent(id)}`),
+  setResortHidden: (id: string, hidden: boolean) => sendJson<ResortSummary>('PATCH', `/api/resorts/${encodeURIComponent(id)}`, { hidden }),
   importFit: (file: Blob) => sendBytes<S['FitImportResult']>('POST', '/api/import/fit', file, 'application/vnd.ant.fit'),
   trackerConfig: () => getJson<S['TrackerConfig']>('/api/tracker/config'),
   pkg: (resortId: string) => getJson<ResortPackage>(`/api/resorts/${encodeURIComponent(resortId)}/package`),

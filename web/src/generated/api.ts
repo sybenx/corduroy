@@ -115,6 +115,63 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        /**
+         * Rename the group or change its code. Organizers only.
+         * @description A new code is for new people joining; phones that already joined keep
+         *     working. The group's first rider is its organizer and can make others
+         *     organizers.
+         */
+        patch: operations["updateGroup"];
+        trace?: never;
+    };
+    "/api/riders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a rider and everything they recorded. Organizers, or the rider themself.
+         * @description For a test rider or someone who joined by mistake. Their devices stop
+         *     working, their color frees up, and their points, events, photos,
+         *     videos and messages are deleted. Trips left with no data disappear.
+         *     The last organizer cannot be removed.
+         */
+        delete: operations["removeRider"];
+        options?: never;
+        head?: never;
+        /**
+         * Make a rider an organizer or not. Organizers only.
+         * @description A group always keeps at least one organizer (`422` `last_organizer`).
+         */
+        patch: operations["updateRider"];
+        trace?: never;
+    };
+    "/api/trips/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["TripId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a trip and everything recorded on it. Organizers only.
+         * @description For test trips. Messages are kept but no longer filed under a trip.
+         */
+        delete: operations["removeTrip"];
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -388,7 +445,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Resorts this server has maps for. Tracking works inside any of them. */
+        /**
+         * Resorts this server has maps for. Tracking works inside any of them.
+         * @description Hidden resorts are left out unless the caller is an organizer (then `hidden` is set).
+         */
         get: operations["listResorts"];
         put?: never;
         post?: never;
@@ -396,6 +456,30 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/resorts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Hide or show a resort. Organizers only.
+         * @description A hidden resort (a private test area) is left out of the map and of
+         *     `/api/resorts` for everyone but organizers, and trackers cannot START
+         *     there. Its trips stay but are hidden too.
+         */
+        patch: operations["updateResort"];
         trace?: never;
     };
     "/api/trips/{id}/days/{date}": {
@@ -606,7 +690,7 @@ export interface components {
              * @description Stable machine code.
              * @enum {string}
              */
-            error: "bad_code" | "unauthorized" | "forbidden" | "not_found" | "invalid" | "name_taken" | "color_taken" | "outside_trip" | "spec_conflict" | "offset_mismatch" | "checksum_mismatch" | "too_large" | "rate_limited" | "server_error";
+            error: "bad_code" | "unauthorized" | "forbidden" | "not_found" | "invalid" | "name_taken" | "color_taken" | "outside_trip" | "spec_conflict" | "last_organizer" | "offset_mismatch" | "checksum_mismatch" | "too_large" | "rate_limited" | "server_error";
             /** @description Human text, for logs. */
             message: string;
             /** @description Field name to problem, for `invalid`. */
@@ -620,6 +704,8 @@ export interface components {
             color: components["schemas"]["Color"];
             /** Format: uri-reference */
             avatar_url?: string | null;
+            /** @description Can change the group's name and code, remove riders and trips, and hide resorts. */
+            organizer: boolean;
             /**
              * @description Whether this rider's photos and videos show to people without the
              *     code. Changing it applies to all their media, past and future, and
@@ -687,6 +773,8 @@ export interface components {
             lifts_close: string;
             /** @description Distance past the boundary that still counts as inside. */
             buffer_m: number;
+            /** @description Only shown to organizers; true for a hidden resort. */
+            hidden?: boolean;
             package_version: string;
         };
         Trip: {
@@ -1664,6 +1752,115 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    updateGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name?: string;
+                    code?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["Invalid"];
+        };
+    };
+    removeRider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Invalid"];
+        };
+    };
+    updateRider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    organizer: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Rider"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Invalid"];
+        };
+    };
+    removeTrip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["TripId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     getTrackerConfig: {
         parameters: {
             query?: never;
@@ -2130,6 +2327,37 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    updateResort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    hidden: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResortSummary"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     getDay: {

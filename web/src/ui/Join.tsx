@@ -133,6 +133,7 @@ export function Join() {
             </label>
             {error && <p class="error">{error}</p>}
             <button class="btn primary wide" disabled={busy || !code.trim()}>{busy ? 'Checking' : 'Continue'}</button>
+            <a class="link get-app" href="/welcome">Get the app</a>
           </form>
         ) : (
           <form class="dialog-body" onSubmit={join}>

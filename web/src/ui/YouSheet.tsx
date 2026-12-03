@@ -3,7 +3,8 @@
 // your chip in the rider strip.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, HttpError, type Rider } from '../api';
-import { reloadDay, refreshTripsSoon } from '../live';
+import { afterGroupChange, reloadDay, refreshTripsSoon } from '../live';
+import { setToken } from '../auth';
 import { focusOn } from '../map/map';
 import { riderNow } from '../replay';
 import { avatarOf, state, toast, update } from '../store';
@@ -86,6 +87,7 @@ export function YouSheet() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fitNote, setFitNote] = useState<{ text: string; ok: boolean } | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const pic = useRef<HTMLInputElement>(null);
   const fit = useRef<HTMLInputElement>(null);
   const close = () => update({ panel: null });
@@ -93,7 +95,7 @@ export function YouSheet() {
 
   useEffect(() => {
     if (!open || !me) return;
-    setName(me.name); setError(null); setFitNote(null);
+    setName(me.name); setError(null); setFitNote(null); setLeaving(false);
     // Colors other riders have, and the group's palette when the server sends it.
     api.group().then((g) => {
       setTaken(new Set(g.riders.filter((r) => r.id !== me.id).map((r) => r.color)));
@@ -153,6 +155,40 @@ export function YouSheet() {
       setFitNote({ text: fitError(e), ok: false });
     } finally { setBusy(null); if (fit.current) fit.current.value = ''; }
   };
+
+  const leave = async () => {
+    setBusy('leave'); setError(null);
+    try {
+      await api.removeRider(me.id);
+      const id = me.id;
+      setToken(null);
+      update({ me: null, panel: null, localAvatar: null });
+      toast('You left the group.');
+      void afterGroupChange({ removedRider: id });
+    } catch (e) {
+      setError(e instanceof HttpError && e.code === 'last_organizer'
+        ? "You're the group's only organizer. Make someone else an organizer first."
+        : riderError(e));
+      setLeaving(false);
+    } finally { setBusy(null); }
+  };
+
+  if (leaving) {
+    return (
+      <>
+        <div class="scrim" onClick={() => setLeaving(false)} />
+        <section class="dialog glass" role="alertdialog" aria-label="Leave the group">
+          <header class="dialog-head"><h2>Leave the group?</h2></header>
+          <div class="dialog-body">
+            <p class="confirm-q">Everything you recorded goes away: your tracks, photos, videos and messages.</p>
+            <p>This phone stops sending. You can still watch the map, and join again with the code.</p>
+            <button class="btn danger wide" disabled={busy === 'leave'} onClick={leave}>{busy === 'leave' ? 'Leaving' : 'Leave the group'}</button>
+            <button class="btn wide" disabled={busy === 'leave'} onClick={() => setLeaving(false)}>Stay</button>
+          </div>
+        </section>
+      </>
+    );
+  }
 
   const nameChanged = name.trim() && name.trim() !== me.name;
   const pos = riderNow(me.id).pos;
@@ -225,6 +261,8 @@ export function YouSheet() {
             </button>
           )}
           {busy === 'color' || busy === 'media' ? <p class="hint">Saving</p> : null}
+          {me.organizer && <button class="btn wide" onClick={() => update({ panel: 'group' })}>Group settings</button>}
+          <button class="link danger leave-link" onClick={() => { setError(null); setLeaving(true); }}>Leave the group</button>
         </div>
       </section>
     </>

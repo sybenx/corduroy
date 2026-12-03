@@ -4,7 +4,7 @@
 import { useRef, useState } from 'preact/hooks';
 import type { Rider } from '../api';
 import { goLive, lookAtResort } from '../live';
-import { cachePackage, canSaveOffline, pkgKey } from '../offline';
+import { cachePackage, canSaveOffline, packageBytes, pkgKey, sizeLabel } from '../offline';
 import { IconDownload } from './icons';
 import { focusOn } from '../map/map';
 import { dayRange, riderNow, ridingNowCount, type Look } from '../replay';
@@ -138,7 +138,7 @@ function EmptyCard() {
         )}
         {pkg && canSaveOffline() && (
           <button class={`btn wide save-offline${saved ? ' done' : ''}`} disabled={saved || saving} onClick={() => void cachePackage(pkg, { announce: true })}>
-            <IconDownload size={18} /> {saved ? 'Map saved for no signal' : saving ? 'Saving map' : 'Save map for offline'}
+            <IconDownload size={18} /> {saved ? 'Map saved for no signal' : saving ? 'Saving map' : `Save map for no signal (${sizeLabel(packageBytes(pkg))})`}
           </button>
         )}
       </div>
@@ -176,6 +176,20 @@ export function BottomCard() {
       </div>
       <RiderStrip />
     </section>
+  );
+}
+
+/** On mobile data the map isn't saved on its own: offer it, with its size. */
+export function SaveOffer() {
+  const s = useStore();
+  const pkg = s.pkg;
+  if (!pkg || !s.offerSave || s.offerSave !== pkgKey(pkg) || s.savedPackages.has(pkgKey(pkg)) || s.phase !== 'ready') return null;
+  const saving = s.saving === pkgKey(pkg);
+  return (
+    <button class="banner glass save-pill" disabled={saving} onClick={() => void cachePackage(pkg, { announce: true })}>
+      <IconDownload size={16} />
+      <span>{saving ? 'Saving map' : `Save map for no signal (${sizeLabel(packageBytes(pkg))})`}</span>
+    </button>
   );
 }
 

@@ -7,9 +7,10 @@ import { useStore } from './common';
 import { IconChat, IconCompass, IconMountain, IconPeople } from './icons';
 import { Join } from './Join';
 import { YouSheet } from './YouSheet';
+import { GroupSheet } from './GroupSheet';
 import { MediaViewer } from './MediaViewer';
 import { RiderSheet } from './RiderSheet';
-import { BottomCard, RidingNow } from './Timeline';
+import { BottomCard, RidingNow, SaveOffer } from './Timeline';
 import { DayPicker, TopBar } from './TopBar';
 
 function Controls() {
@@ -89,7 +90,10 @@ export function App() {
   return (
     <>
       <TopBar />
-      <RidingNow />
+      <div class="top-stack">
+        <RidingNow />
+        <SaveOffer />
+      </div>
       <Controls />
       <Notice />
       <div class={`bottom${s.panel === 'chat' ? ' has-chat' : ''}`}>
@@ -100,6 +104,7 @@ export function App() {
       <Chat />
       <Join />
       <YouSheet />
+      <GroupSheet />
       <MediaViewer />
       <Toast />
     </>

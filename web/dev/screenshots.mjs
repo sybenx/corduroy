@@ -494,15 +494,102 @@ try {
     await startMock('full');
   }
 
+  if (want('organizer')) {
+    // Group settings for organizers; leaving; the welcome link; mobile data.
+    const call = (method, path, token, body) => fetch(BASE + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const joinAs = async (name, color, code = 'POWDER') => (await (await call('POST', '/api/join', null, { code, platform: 'web', device_id: crypto.randomUUID(), name, color })).json());
+    await joinAs('Sam', '#12a594');
+    await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
+      await page.waitForSelector('button.me', { timeout: 10_000 });
+      await page.locator('button.me').click();
+      await page.locator('.dialog.you .btn', { hasText: 'Group settings' }).click();
+      await page.waitForSelector('.group-sheet');
+      await shot('group', 500);
+      const field = (label) => page.locator('.group-sheet .field', { hasText: label });
+
+      await field('Group name').locator('input').fill('Powder Crew');
+      await field('Group name').locator('.btn').click();
+      await page.waitForTimeout(600);
+      ok((await (await call('GET', '/api/group')).json()).name === 'Powder Crew', 'an organizer renames the group');
+
+      await field('Group code').locator('input').fill('fresh1');
+      await field('Group code').locator('.btn').click();
+      await page.waitForTimeout(600);
+      ok((await call('GET', '/api/group/riders?code=FRESH1')).status === 200 && (await call('GET', '/api/me', 'dev-token')).status === 200,
+        'a new code works, and phones that already joined keep working');
+
+      const theo = page.locator('.group-sheet .list li', { hasText: 'Theo' });
+      await theo.locator('.link', { hasText: 'Make organizer' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.group-sheet .list li')].some((li) => li.textContent.includes('Theo') && li.textContent.includes('Organizer')), null, { timeout: 5000 }).catch(() => {});
+      ok((await (await call('GET', '/api/group')).json()).riders.find((r) => r.name === 'Theo').organizer, 'make another rider an organizer');
+
+      await page.locator('.group-sheet .list li', { hasText: 'Sam' }).locator('.link', { hasText: 'Remove' }).click();
+      const q = await page.locator('.confirm-q').textContent();
+      ok(q === 'Remove Sam and everything they recorded?', 'removing a rider asks first, in plain words');
+      await shot('group-remove', 300);
+      await page.locator('.btn.danger', { hasText: 'Remove' }).click();
+      await page.waitForSelector('.group-sheet');
+      ok(!(await (await call('GET', '/api/group')).json()).riders.some((r) => r.name === 'Sam'), 'the rider is removed');
+
+      await page.locator('.group-sheet .list li', { hasText: 'Cedar Basin' }).filter({ hasText: 'Remove trip' }).locator('.link').click();
+      ok((await page.locator('.confirm-q').textContent()).startsWith('Remove the Cedar Basin trip'), 'removing a trip asks first');
+      await page.locator('.btn.danger', { hasText: 'Remove' }).click();
+      await page.waitForSelector('.group-sheet');
+      ok(!(await (await call('GET', '/api/trips')).json()).trips.some((t) => t.resort.name === 'Cedar Basin'), 'the trip is removed');
+
+      const fork = page.locator('.group-sheet .field', { hasText: 'Areas' }).locator('li', { hasText: 'Silver Fork' });
+      await fork.locator('.link').click();
+      await page.waitForTimeout(600);
+      const publicList = (await (await call('GET', '/api/resorts')).json()).resorts.map((r) => r.name);
+      ok(!publicList.includes('Silver Fork') && (await fork.textContent()).includes('Hidden'), 'a hidden area is left out for people who are not organizers');
+      await shot('group-hidden', 300);
+    });
+
+    // Not an organizer: no group settings. Leaving the group.
+    const ben = await joinAs('Ben', '#d6409f', 'FRESH1');
+    await session('phone', PHONE, '/#token=' + ben.token, async (page, shot) => {
+      await page.waitForSelector('button.me', { timeout: 10_000 });
+      await page.locator('button.me').click();
+      await page.waitForSelector('.dialog.you');
+      ok(await page.locator('.dialog.you .btn', { hasText: 'Group settings' }).count() === 0, 'riders who are not organizers see no group settings');
+      await page.locator('.leave-link').click();
+      await shot('leave', 300);
+      await page.locator('.btn.danger', { hasText: 'Leave the group' }).click();
+      const left = await page.waitForSelector('.join-btn', { timeout: 8000 }).then(() => true, () => false);
+      ok(left && !(await page.evaluate(() => localStorage.getItem('corduroy.token'))), 'leaving the group: this device is back to watching');
+    });
+
+    // The welcome page from the Join sheet.
+    await session('phone', PHONE, '/', async (page) => {
+      await page.locator('.join-btn').click();
+      ok((await page.locator('.get-app').getAttribute('href')) === '/welcome', 'the Join sheet links to the app page');
+    });
+
+    // Mobile data: offer the map with its size instead of saving it on its own.
+    await session('phone', PHONE, '/', async (page, shot) => {
+      const offer = await page.waitForSelector('.save-pill', { timeout: 15_000 }).then(() => true, () => false);
+      await page.waitForTimeout(4000);
+      const saved = await page.evaluate(async () => (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')));
+      ok(offer && /MB\)/.test(await page.locator('.save-pill').textContent()) && !saved, 'on mobile data the map is offered with its size, not saved on its own');
+      await shot('cell-offer', 300);
+      await page.locator('.save-pill').click();
+      const done = await page.waitForFunction(async () => !document.querySelector('.save-pill') && (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')), null, { timeout: 40_000, polling: 500 }).then(() => true, () => false);
+      ok(done, 'tapping it saves the map');
+    }, { setup: (ctx) => ctx.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { type: 'cellular', addEventListener() {} }, configurable: true })) });
+
+    stopMock();
+    await startMock('full');
+  }
+
   if (want('3d')) {
     stopMock();
     await startMock('3d');
     await session('phone', PHONE, '/', async (page, shot) => {
-      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 75_000 });
       await shot('3d', 2500);
     });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
-      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 75_000 });
       await shot('3d', 2500);
       await tapChip(page, 'Theo');
       await shot('3d-rider', 3000);

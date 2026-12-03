@@ -118,11 +118,11 @@ const pkgFiles = {
 
 // ---------------------------------------------------------------- riders
 const RIDERS = [
-  { id: 'a0000000-0000-4000-8000-000000000001', name: 'Maya', color: '#e5484d', avatar_url: null, media_public: true },
-  { id: 'a0000000-0000-4000-8000-000000000002', name: 'Theo', color: '#3e63dd', avatar_url: '/dev/avatars/theo.svg', media_public: true },
-  { id: 'a0000000-0000-4000-8000-000000000003', name: 'Jun', color: '#30a46c', avatar_url: null, media_public: false },
-  { id: 'a0000000-0000-4000-8000-000000000004', name: 'Ava', color: '#f76b15', avatar_url: null, media_public: true },
-  { id: 'a0000000-0000-4000-8000-000000000005', name: 'Leo', color: '#8e4ec6', avatar_url: null, media_public: true },
+  { id: 'a0000000-0000-4000-8000-000000000001', name: 'Maya', color: '#e5484d', avatar_url: null, media_public: true, organizer: true },
+  { id: 'a0000000-0000-4000-8000-000000000002', name: 'Theo', color: '#3e63dd', avatar_url: '/dev/avatars/theo.svg', media_public: true, organizer: false },
+  { id: 'a0000000-0000-4000-8000-000000000003', name: 'Jun', color: '#30a46c', avatar_url: null, media_public: false, organizer: false },
+  { id: 'a0000000-0000-4000-8000-000000000004', name: 'Ava', color: '#f76b15', avatar_url: null, media_public: true, organizer: false },
+  { id: 'a0000000-0000-4000-8000-000000000005', name: 'Leo', color: '#8e4ec6', avatar_url: null, media_public: true, organizer: false },
 ];
 
 function polyLen(c) {
@@ -290,6 +290,9 @@ function otherBoundary(r) {
   return JSON.stringify(fc([{ type: 'Feature', properties: { name: r.name }, geometry: { type: 'Polygon', coordinates: [ring] } }]));
 }
 const group = { id: GROUP_ID, name: 'The Test Crew', riders: RIDERS };
+const CODE = { value: 'POWDER' };
+const HIDDEN = new Set();
+const isOrganizer = (id) => !!RIDERS.find((r) => r.id === id)?.organizer;
 
 // Local wall time in the resort zone to UTC ms.
 function zoned(date, hh, mm) {
@@ -539,10 +542,10 @@ const server = createServer(async (req, res) => {
   }
   if (CONTROL.slowMs && p.startsWith('/api/') && p !== '/api/stream') await new Promise((r) => setTimeout(r, CONTROL.slowMs));
   try {
-    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.5.1' });
+    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.6.0' });
     // The group's palette rides along (requested for the contract), so the
     // "You" sheet can offer the right colors.
-    if (p === '/api/group') return json(res, 200, { ...group, palette: PALETTE });
+    if (p === '/api/group' && req.method === 'GET') return json(res, 200, { ...group, palette: PALETTE });
     if (p === '/api/me' && req.method === 'PATCH') {
       const who = riderFor(req);
       if (!who) return err(res, 401, 'unauthorized', 'no token');
@@ -597,8 +600,68 @@ const server = createServer(async (req, res) => {
       FIT_SEEN.set(key, result);
       return json(res, 200, result);
     }
-    if (p === '/api/trips') return json(res, 200, { trips: TRIPS.map(tripOut).sort((a, b) => b.end_date.localeCompare(a.end_date)) });
-    if (p === '/api/resorts') return json(res, 200, { resorts: RESORTS });
+    if (p === '/api/trips') {
+      const org = isOrganizer(riderFor(req));
+      return json(res, 200, { trips: TRIPS.filter((t) => org || !HIDDEN.has(t.resort_id)).map(tripOut).sort((a, b) => b.end_date.localeCompare(a.end_date)) });
+    }
+    if (p === '/api/resorts' && req.method === 'GET') {
+      // Hidden areas only for organizers (then flagged).
+      const org = isOrganizer(riderFor(req));
+      return json(res, 200, { resorts: RESORTS.filter((r) => org || !HIDDEN.has(r.id)).map((r) => (org ? { ...r, hidden: HIDDEN.has(r.id) } : r)) });
+    }
+    const rm = p.match(/^\/api\/resorts\/([^/]+)$/);
+    if (rm && req.method === 'PATCH') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      if (!isOrganizer(who)) return err(res, 403, 'forbidden', 'organizers only');
+      const r = resortById(rm[1]);
+      if (!r) return err(res, 404, 'not_found', 'no such resort');
+      const b = (await readBody(req)) || {};
+      if (b.hidden) HIDDEN.add(r.id); else HIDDEN.delete(r.id);
+      return json(res, 200, { ...r, hidden: HIDDEN.has(r.id) });
+    }
+    if (p === '/api/group' && req.method === 'PATCH') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      if (!isOrganizer(who)) return err(res, 403, 'forbidden', 'organizers only');
+      const b = (await readBody(req)) || {};
+      if (b.name !== undefined) { if (!String(b.name).trim()) return err(res, 422, 'invalid', 'name'); group.name = String(b.name).trim(); }
+      if (b.code !== undefined) { if (String(b.code).trim().length < 4) return err(res, 422, 'invalid', 'code too short'); CODE.value = String(b.code).trim().toUpperCase(); }
+      return json(res, 200, group);
+    }
+    const rdm = p.match(/^\/api\/riders\/([^/]+)$/);
+    if (rdm && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const target = RIDERS.find((r) => r.id === rdm[1]);
+      if (!target) return err(res, 404, 'not_found', 'no such rider');
+      const self = target.id === who;
+      if (!isOrganizer(who) && !(self && req.method === 'DELETE')) return err(res, 403, 'forbidden', 'organizers only');
+      const organizers = RIDERS.filter((r) => r.organizer);
+      if (req.method === 'PATCH') {
+        const b = (await readBody(req)) || {};
+        if (!b.organizer && target.organizer && organizers.length === 1) return err(res, 422, 'last_organizer', 'The group needs an organizer.');
+        target.organizer = !!b.organizer;
+        for (const c of clients) send(c, 'rider', { rider: target });
+        return json(res, 200, target);
+      }
+      if (target.organizer && organizers.length === 1) return err(res, 422, 'last_organizer', 'The group needs an organizer.');
+      RIDERS.splice(RIDERS.indexOf(target), 1);
+      for (const [tok, rid] of TOKENS) if (rid === target.id) TOKENS.delete(tok);
+      for (let i = MESSAGES.length - 1; i >= 0; i--) if (MESSAGES[i].rider_id === target.id) MESSAGES.splice(i, 1);
+      for (let i = MEDIA.length - 1; i >= 0; i--) if (MEDIA[i].rider_id === target.id) MEDIA.splice(i, 1);
+      res.writeHead(204); return res.end();
+    }
+    const tdm = p.match(/^\/api\/trips\/([^/]+)$/);
+    if (tdm && req.method === 'DELETE') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      if (!isOrganizer(who)) return err(res, 403, 'forbidden', 'organizers only');
+      const t = TRIPS.find((x) => x.id === tdm[1]);
+      if (!t) return err(res, 404, 'not_found', 'no such trip');
+      TRIPS.splice(TRIPS.indexOf(t), 1);
+      res.writeHead(204); return res.end();
+    }
     if (p === '/api/me') {
       const who = riderFor(req);
       if (!who) return err(res, 401, 'unauthorized', 'no token');
@@ -682,12 +745,12 @@ const server = createServer(async (req, res) => {
       return json(res, 200, msg);
     }
     if (p === '/api/group/riders') {
-      if ((url.searchParams.get('code') || '').trim().toUpperCase() !== 'POWDER') return err(res, 403, 'bad_code', 'wrong code');
+      if ((url.searchParams.get('code') || '').trim().toUpperCase() !== CODE.value) return err(res, 403, 'bad_code', 'wrong code');
       return json(res, 200, joinScreen());
     }
     if (p === '/api/join' && req.method === 'POST') {
       const body = await readBody(req);
-      if (!body || (body.code || '').trim().toUpperCase() !== 'POWDER') return err(res, 403, 'bad_code', 'wrong code');
+      if (!body || (body.code || '').trim().toUpperCase() !== CODE.value) return err(res, 403, 'bad_code', 'wrong code');
       if (DEVICES.has(body.device_id)) return json(res, 200, DEVICES.get(body.device_id));
       let rider;
       if (body.rider_id) {
@@ -697,7 +760,7 @@ const server = createServer(async (req, res) => {
         if (!body.name || !body.color) return err(res, 422, 'invalid', 'name and color');
         if (RIDERS.some((r) => r.name.toLowerCase() === body.name.trim().toLowerCase())) return err(res, 409, 'name_taken', 'name taken');
         if (RIDERS.some((r) => r.color === body.color)) return err(res, 409, 'color_taken', 'color taken');
-        rider = { id: randomUUID(), name: body.name.trim(), color: body.color, avatar_url: null, media_public: true };
+        rider = { id: randomUUID(), name: body.name.trim(), color: body.color, avatar_url: null, media_public: true, organizer: false };
         RIDERS.push(rider);
         for (const c of clients) send(c, 'rider', { rider });
       }

@@ -21,6 +21,13 @@ export function Welcome() {
         <p class="welcome-lede">See where everyone is on the mountain, right now. Replay the day with photos, videos and chat right where they happened.</p>
         <a class="btn primary big" href="/">Open the live map</a>
         <a class="btn big" href="/corduroy.apk" download>Get the Android app</a>
+        <ol class="steps" aria-label="Installing on Android">
+          <li>Tap <b>Get the Android app</b>.</li>
+          <li>Open the download when it finishes.</li>
+          <li>If your phone asks, allow installs from this browser.</li>
+          <li>Tap <b>Install</b>.</li>
+          <li>If Play Protect asks, tap <b>Install anyway</b>.</li>
+        </ol>
         <p class="welcome-ios">Talk to Aaron for iPhone</p>
       </div>
     </main>

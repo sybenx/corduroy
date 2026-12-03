@@ -11,7 +11,7 @@ export interface RiderTrack {
 }
 
 export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
-export type Panel = null | 'chat' | 'join' | 'days' | 'you';
+export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group';
 
 export interface ChatItem extends Message {
   /** sent from here and not confirmed yet */
@@ -32,6 +32,8 @@ export interface State {
   /** resort package versions kept for offline use ("resortId:version") */
   savedPackages: Set<string>;
   saving: string | null;
+  /** a package not saved automatically (mobile data): offered with its size */
+  offerSave: string | null;
   pkg: ResortPackage | null;
   /** the day being shown (resort-local date) */
   date: string | null;
@@ -86,6 +88,7 @@ export const state: State = {
   lookResort: null,
   savedPackages: new Set(),
   saving: null,
+  offerSave: null,
   pkg: null,
   date: null,
   today: null,
