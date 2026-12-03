@@ -13,6 +13,7 @@
 //   MOCK_RESORTS=1                      # only Juniper Ridge (default: three resorts)
 //   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
 import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
@@ -254,7 +255,7 @@ function addDays(date, n) {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
-const resort = { id: RESORT_ID, name: 'Juniper Ridge', timezone: TZ, lifts_close: '16:00', buffer_m: 200, package_version: 'dev-1' };
+const resort = { id: RESORT_ID, name: 'Juniper Ridge', timezone: TZ, lifts_close: '16:00', buffer_m: 200, package_version: 'dev-1', status_url: '/dev/status-page' };
 // Two more made-up resorts with only a boundary, elsewhere in the backcountry.
 const OTHER_RESORTS = process.env.MOCK_RESORTS === '1' ? [] : [
   { id: '6f1c1b1e-1a2b-4c3d-8e9f-0000000000a2', name: 'Cedar Basin', timezone: TZ, lifts_close: '16:00', buffer_m: 200, package_version: 'dev-1', shift: [0.62, -0.21] },
@@ -293,6 +294,40 @@ const group = { id: GROUP_ID, name: 'The Test Crew', riders: RIDERS };
 const CODE = { value: 'POWDER' };
 const HIDDEN = new Set();
 const isOrganizer = (id) => !!RIDERS.find((r) => r.id === id)?.organizer;
+
+// Run and lift status (contract 0.7), as if shared from the resort's page.
+const norm = (n) => n.toLowerCase().replace(/\s+-\s+(upper|lower|middle).*$/, '').replace(/\s*#\d+$/, '').trim();
+function matchStatus(input) {
+  const runIds = (name) => Object.values(RUNS).filter((r) => norm(r.name) === norm(name)).map((r) => r.osm_id);
+  const liftIds = (name) => Object.values(LIFTS).filter((l) => norm(l.name) === norm(name)).map((l) => l.osm_id);
+  return {
+    resort_id: RESORT_ID, source_time: input.source_time, received_at: Date.now(), shared_by: input.shared_by ?? null,
+    lifts: input.lifts.map((l) => ({ ...l, osm_ids: liftIds(l.name) })),
+    runs: input.runs.map((r) => ({ ...r, osm_ids: runIds(r.name) })),
+  };
+}
+let STATUS = process.env.MOCK_STATUS === 'none' ? null : matchStatus({
+  source_time: Date.now() - 2 * 3600_000, shared_by: 'a0000000-0000-4000-8000-000000000002',
+  lifts: [
+    { name: 'Juniper Express', status: 'open', area: 'Front Side' },
+    { name: 'Ridge Gondola #7', status: 'hold', area: 'East Ridge' },
+    { name: 'Little Bear', status: 'closed', area: 'Front Side' },
+    { name: 'Summit Platter', status: 'scheduled', area: 'East Ridge' },
+  ],
+  runs: [
+    { name: 'Whiskey Jack', open: false, difficulty: 'black', area: 'Front Side' },
+    { name: 'Long Shot', open: true, groomed: true, difficulty: 'blue', area: 'Front Side' },
+    { name: 'Lodgepole', open: true, groomed: true, difficulty: 'green', area: 'Front Side' },
+    { name: 'Elk Traverse', open: true, difficulty: 'green', area: 'Front Side' },
+    { name: 'Bunny Hop', open: false, difficulty: 'green', area: 'Front Side' },
+    { name: 'Thunder Bowl', open: false, difficulty: 'double_black', area: 'East Ridge' },
+    { name: 'Kestrel - Upper', open: true, groomed: true, difficulty: 'blue', area: 'East Ridge' },
+    { name: 'Sunday Stroll', open: true, difficulty: 'green', area: 'East Ridge' },
+    { name: 'Lower Catwalk', open: true, difficulty: 'green', area: 'East Ridge' },
+    { name: 'Ptarmigan Glades', open: true, difficulty: 'black', area: 'East Ridge' },
+    { name: 'Hidden Chute', open: false, difficulty: 'double_black', area: 'East Ridge' },
+  ],
+});
 
 // Local wall time in the resort zone to UTC ms.
 function zoned(date, hh, mm) {
@@ -520,7 +555,11 @@ function send(res, type, data) {
 
 const PROXY = process.env.MOCK_PROXY ? new URL(process.env.MOCK_PROXY) : null;
 function proxy(req, res) {
-  const up = httpRequest({ host: PROXY.hostname, port: PROXY.port || 80, path: req.url, method: req.method, headers: { ...req.headers, host: PROXY.host } }, (r) => {
+  // Read-only use against a real server: only GET and HEAD pass through.
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+  const send = PROXY.protocol === 'https:' ? httpsRequest : httpRequest;
+  const { authorization, cookie, ...headers } = req.headers;
+  const up = send({ host: PROXY.hostname, port: PROXY.port || (PROXY.protocol === 'https:' ? 443 : 80), path: req.url, method: req.method, headers: { ...headers, host: PROXY.host } }, (r) => {
     res.writeHead(r.statusCode, r.headers);
     r.pipe(res);
   });
@@ -619,6 +658,26 @@ const server = createServer(async (req, res) => {
       const b = (await readBody(req)) || {};
       if (b.hidden) HIDDEN.add(r.id); else HIDDEN.delete(r.id);
       return json(res, 200, { ...r, hidden: HIDDEN.has(r.id) });
+    }
+    const stm = p.match(/^\/api\/resorts\/([^/]+)\/status$/);
+    if (stm) {
+      if (stm[1] !== RESORT_ID) return err(res, 404, 'not_found', 'no status');
+      if (req.method === 'GET') return STATUS ? json(res, 200, STATUS) : err(res, 404, 'not_found', 'nobody shared one yet');
+      if (req.method === 'POST') {
+        const who = riderFor(req);
+        if (!who) return err(res, 401, 'unauthorized', 'no token');
+        const b = await readBody(req);
+        if (!b || typeof b.source_time !== 'number' || !Array.isArray(b.lifts) || !Array.isArray(b.runs)) return err(res, 422, 'invalid', 'bad status');
+        if (!STATUS || b.source_time > STATUS.source_time) {
+          STATUS = matchStatus({ ...b, shared_by: who });
+          for (const c of clients) send(c, 'resort_status', { resort_id: RESORT_ID });
+        }
+        return json(res, 200, STATUS);
+      }
+    }
+    if (p === '/dev/status-page') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><meta name=viewport content="width=device-width"><title>Juniper Ridge lifts and terrain</title><h1>Juniper Ridge: lifts and terrain</h1><p>A stand-in for the resort\'s own status page.</p>');
     }
     if (p === '/api/group' && req.method === 'PATCH') {
       const who = riderFor(req);

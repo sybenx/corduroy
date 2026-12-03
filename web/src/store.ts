@@ -11,7 +11,7 @@ export interface RiderTrack {
 }
 
 export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
-export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group';
+export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group' | 'status';
 
 export interface ChatItem extends Message {
   /** sent from here and not confirmed yet */
@@ -32,6 +32,13 @@ export interface State {
   /** resort package versions kept for offline use ("resortId:version") */
   savedPackages: Set<string>;
   saving: string | null;
+  /** the mountain's look: picked, and shown (Snow when there is no imagery) */
+  mapLook: 'snow' | 'satellite';
+  lookShown: 'snow' | 'satellite';
+  /** 3D terrain wanted (when the package has terrain) */
+  want3d: boolean;
+  /** the shown resort's run and lift status, as last shared (contract 0.7) */
+  resortStatus: import('./api').ResortStatus | null;
   /** a package not saved automatically (mobile data): offered with its size */
   offerSave: string | null;
   pkg: ResortPackage | null;
@@ -89,6 +96,10 @@ export const state: State = {
   savedPackages: new Set(),
   saving: null,
   offerSave: null,
+  resortStatus: null,
+  mapLook: (() => { try { return localStorage.getItem('corduroy.mapLook') === 'snow' ? 'snow' : 'satellite'; } catch { return 'satellite'; } })(),
+  lookShown: 'satellite',
+  want3d: (() => { try { return localStorage.getItem('corduroy.3d') !== '0'; } catch { return true; } })(),
   pkg: null,
   date: null,
   today: null,

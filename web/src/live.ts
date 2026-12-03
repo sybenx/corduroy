@@ -1,11 +1,12 @@
 // Wires the server to the store: picks the trip, loads the resort and the
 // chosen day, follows the live stream, tops the day up when late data lands,
 // and keeps chat and photos current.
-import { api, HttpError, uuid, type Day, type Media, type Message, type StreamEvent, type Trip } from './api';
+import { api, HttpError, uuid, type Day, type Media, type Message, type ResortStatus, type StreamEvent, type Trip } from './api';
 import { getToken, onTokenChange } from './auth';
 import { LiveStream } from './stream';
 import { changed, mergeTrack, serverNow, state, update, type ChatItem } from './store';
-import { refitIfUntouched, showResort } from './map/map';
+import { map, refitIfUntouched, showResort } from './map/map';
+import { applyStatus } from './map/status';
 import { autoSavePackage, checkSaved, setPrimer } from './offline';
 import { keepTrying } from './retry';
 import { localDate, tripDays } from './time';
@@ -61,6 +62,7 @@ async function useTrip(trip: Trip, date?: string) {
       const pkg = await api.pkg(id);
       if (resortShown !== id) return;
       update({ pkg });
+      void loadStatus(id);
       await showResort(pkg);
       void autoSavePackage(pkg);
     }, { label: 'resort package', stillWanted: () => resortShown === id });
@@ -127,6 +129,7 @@ export async function lookAtResort(id: string) {
   if (!pkg || state.lookResort !== id || state.trip) return;
   resortShown = id;
   update({ pkg });
+  void loadStatus(id);
   await showResort(pkg);
   void checkSaved(pkg);
 }
@@ -316,6 +319,25 @@ export async function reloadDay() {
   if (d && req === dayReq) applyDay(d, true);
 }
 
+// ---------------------------------------------------------------- run status
+
+/** The shown resort's run and lift status (404: nobody has shared one yet). */
+export async function loadStatus(resortId: string) {
+  let st: ResortStatus | null = null;
+  try { st = await api.resortStatus(resortId); }
+  catch (e) { if (!(e instanceof HttpError && e.status === 404)) { console.warn('status', e); return; } }
+  if (state.pkg?.resort.id !== resortId) return;
+  update({ resortStatus: st });
+  applyStatus(map, resortId, st);
+}
+
+/** The resort's own status page: through the Android app when it can read and share it, else a new tab. */
+export function openStatusPage(resortId: string, url: string | null | undefined) {
+  const app = (window as unknown as { CorduroyApp?: { openStatus?: (id: string) => void } }).CorduroyApp;
+  if (app?.openStatus) { app.openStatus(resortId); return; }
+  if (url) window.open(url, '_blank', 'noopener');
+}
+
 /** Back to the right-hand end of today. */
 export function goLive() {
   if (!state.trip) { backToTrip(); return; }
@@ -417,6 +439,10 @@ function onEvent(e: StreamEvent) {
     }
     case 'rider': {
       if (e.rider) { state.riders.set(e.rider.id, e.rider); changed(); }
+      break;
+    }
+    case 'resort_status': {
+      if (e.resort_id && e.resort_id === state.pkg?.resort.id) void loadStatus(e.resort_id);
       break;
     }
     case 'day_updated': {

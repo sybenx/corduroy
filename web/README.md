@@ -1,12 +1,17 @@
-# Corduroy web map
+# Hesh web map
 
-The one map: live riders, replay of any trip day, the resort's runs and lifts,
+The web map of Hesh Ski Tracker ("Hesh" on the home screen). The one map: live riders, replay of any trip day, the resort's runs and lifts,
 photos and videos where they were taken, chat, and each rider's day. Runs in a
 browser, inside the Android app's WebView, and as an iPhone home-screen app.
 
 Vite + TypeScript + Preact for the floating UI, MapLibre GL JS for the map,
 `pmtiles` for terrain and imagery. Everything is bundled: no CDNs, no
 third-party tile or font servers at run time.
+
+Everything a person sees says Hesh (title, manifest, welcome page, copy,
+push alerts). Code names stay `corduroy`: `localStorage` keys
+(`corduroy.*`), cache names, `window.Corduroy`, `window.CorduroyApp` and the
+`/corduroy.apk` path that phones download from.
 
 ## Build
 
@@ -24,7 +29,7 @@ Pages:
 
 - `/` the live map.
 - `/welcome` the landing page: open the live map, get the Android app
-  (`/corduroy.apk`) with five short install steps, "Talk to Aaron for
+  (`/corduroy.apk`, saved as `Hesh.apk`) with five short install steps, "Talk to Aaron for
   iPhone". Linked from the Join sheet ("Get the app"). Served by the same SPA
   fallback; it does not load the map code.
 
@@ -43,6 +48,26 @@ Pages:
   resort has "Save map for offline", since there is no trip yet to save it
   automatically.
 
+- **Snow or Satellite**: the mountain button opens a small chooser: Snow
+  (no photos; white snow, hillshade lit from the northwest, contour lines
+  made in a web worker from the package's own Terrain-RGB tiles with
+  maplibre-contour, 20 m / 100 m or 50 ft / 250 ft up close, labels on the
+  bigger ones), Satellite (the package's photos), 3D on or off, and "Show
+  the whole mountain". Remembered on this device. Packages with no photos
+  open in Snow. Contours come from the saved terrain, so they draw with no
+  signal. `node dev/look-snow.mjs <server> "Vail"` takes read-only
+  screenshots of a real resort in Snow (only GETs pass through).
+- **Runs and lifts**: when someone has shared the resort's run and lift
+  status (`GET /api/resorts/{id}/status`, reloaded on the `resort_status`
+  stream event), closed runs and lifts draw faded and thinner (closed lifts
+  dashed), groomed runs get a fine white dash, and lifts on hold or opening
+  later get "on hold" / "opens later" at their label, in Snow and Satellite.
+  A chip under the header ("Run status from 8:12 AM") opens the list: lifts
+  with their state, runs by area with open or closed and groomed, names the
+  map does not know included. "Runs and lifts" in the mountain button's menu
+  (shown when the resort has a `status_url`) calls
+  `window.CorduroyApp.openStatus(resortId)` inside the Android app, else
+  opens the resort's page in a new tab.
 - **Live is the right-hand end of the timeline.** The bottom card holds the
   time, the day's slider (chat and photo marks on it) and LIVE. The slider only
   moves when dragged. LIVE lights up when the view is in the past and jumps
@@ -83,8 +108,9 @@ Pages:
   color (taken colors greyed out), or "I've joined before" to pick yourself.
   `device_id` is made once and kept, so retries never make a second rider.
 - **Offline**: see below.
-- **Home screen**: `manifest.webmanifest`, icons, and Apple touch icon, so
-  iPhones can add it to the Home Screen.
+- **Home screen**: `manifest.webmanifest` ("Hesh Ski Tracker", short name
+  "Hesh"), icons, and Apple touch icon, so iPhones can add it to the Home
+  Screen as Hesh.
 - **Chat alerts**: after joining, one tap turns on web push
   (`/api/push/vapid-key`, then `PUT /api/device/push` with `kind: webpush`).
   On iPhone this exists only in the home-screen app (iOS 16.4+); in a Safari
@@ -163,6 +189,7 @@ for Maya. Options:
 | `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
 | `MOCK_TRIPS=none` | No trips yet (the "Nothing yet" screen). |
 | `MOCK_RESORTS=1` | Only Juniper Ridge (default: three resorts, two with only a boundary). |
+| `MOCK_STATUS=none` | Nobody has shared run status yet (default: a made-up status from two hours ago, with names the map does not know). |
 | `MOCK_STEP_MS=200` | Denser tracks (default one fix every 3 s), for performance checks. |
 
 `POST /dev/control` with JSON `{ "freeze": true }` (open streams go silent
@@ -179,8 +206,8 @@ npm run shots -- replay chat                # only some groups
 ```
 
 Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
-`retry`, `stream`, `sw`, `offline`, `you`, `trips`, `organizer`, `3d`,
-`boundary`. Starts the mock, drives headless Chromium
+`retry`, `stream`, `sw`, `offline`, `you`, `trips`, `look`, `organizer`,
+`snow`, `3d`, `status`, `boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
 width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
 others: the token handover, the day top-up after `day_updated`, LIVE and the
@@ -232,6 +259,9 @@ What the page relies on from the app:
 - A `DownloadListener` for Save, Save the whole day and `/corduroy.apk` links
   (they are plain links; `download=1` makes the server send them as files).
 - Fragment `#token=` or `window.Corduroy.setToken(...)` for the token (above).
+- Optional `window.CorduroyApp.openStatus(resortId)`: "Runs and lifts" calls
+  it to open the resort's status page in the app (which can read and share
+  it). Without it the page opens `status_url` in a new tab.
 
 ## Resort packages
 

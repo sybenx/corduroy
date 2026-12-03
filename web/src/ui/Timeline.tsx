@@ -229,7 +229,7 @@ export function RidingNow() {
   if (live || s.phase !== 'ready' || !rodeToday) return null;
   const n = ridingNowCount();
   return (
-    <button class="banner glass" onClick={goLive}>
+    <button class="banner glass riding-now" onClick={goLive}>
       <i class={n ? 'on' : ''} />
       <span>{n === 0 ? 'Nobody riding right now' : n === 1 ? '1 riding right now' : `${n} riding right now`}</span>
       <b>Go live</b>

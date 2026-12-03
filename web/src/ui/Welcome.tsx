@@ -17,15 +17,15 @@ export function Welcome() {
       </div>
       <div class="welcome-body">
         <img src="/icons/icon-large.svg" alt="" width="64" height="64" class="welcome-icon" />
-        <h1>Corduroy</h1>
+        <h1>Hesh</h1>
         <p class="welcome-lede">See where everyone is on the mountain, right now. Replay the day with photos, videos and chat right where they happened.</p>
         <a class="btn primary big" href="/">Open the live map</a>
-        <a class="btn big" href="/corduroy.apk" download>Get the Android app</a>
+        <a class="btn big" href="/corduroy.apk" download="Hesh.apk">Get the Android app</a>
         <ol class="steps" aria-label="Installing on Android">
           <li>Tap <b>Get the Android app</b>.</li>
-          <li>Open the download when it finishes.</li>
+          <li>Open <b>Hesh.apk</b> when it finishes downloading.</li>
           <li>If your phone asks, allow installs from this browser.</li>
-          <li>Tap <b>Install</b>.</li>
+          <li>Tap <b>Install</b>. Hesh shows up with your other apps.</li>
           <li>If Play Protect asks, tap <b>Install anyway</b>.</li>
         </ol>
         <p class="welcome-ios">Talk to Aaron for iPhone</p>

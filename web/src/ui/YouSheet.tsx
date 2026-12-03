@@ -64,7 +64,7 @@ export function fitResultText(r: { points: number; duplicate: boolean; start: nu
 function fitError(e: unknown): string {
   if (e instanceof HttpError) {
     if (e.code === 'too_large') return 'That file is too big for one go.';
-    if (e.code === 'invalid' || e.status === 422) return "That isn't a watch file Corduroy can read. Pick the .fit file from the watch.";
+    if (e.code === 'invalid' || e.status === 422) return "That isn't a watch file Hesh can read. Pick the .fit file from the watch.";
     if (e.status === 401) return 'This device needs to join again.';
     if (e.status >= 500) return 'Something went wrong on the server. Try again in a moment.';
   }

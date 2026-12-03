@@ -11,7 +11,7 @@ const todayFor = (t: Trip) => localDate(serverNow(), t.resort.timezone);
 export function TopBar() {
   const s = useStore();
   const looking = !s.trip && s.lookResort ? s.resorts.find((r) => r.id === s.lookResort) : undefined;
-  const name = s.trip?.resort.name ?? looking?.name ?? (s.phase === 'loading' ? '' : 'Corduroy');
+  const name = s.trip?.resort.name ?? looking?.name ?? (s.phase === 'loading' ? '' : 'Hesh');
   const live = isLive() && !!s.date && s.date === s.today;
   let pill: { cls: string; text: string } | null = null;
   if (!s.online) pill = { cls: 'pill warn', text: 'Offline' };
