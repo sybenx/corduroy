@@ -18,11 +18,7 @@ function resortName(t: TrackerUiState | null): string | null {
   return state.pkg?.resort.name ?? null;
 }
 
-// When Start was last tapped here: a stop that comes back right after it is
-// the app refusing to start (every resort closed, or the battery too low).
-let startTappedAt = 0;
 function tapStart() {
-  startTappedAt = Date.now();
   startSkiing();
 }
 
@@ -78,7 +74,8 @@ export function AutoStoppedCard() {
   const s = useStore();
   const t = s.tracker!;
   const at = t.stopped_at_ms ?? t.since_ms;
-  const refused = t.stop_reason === 'day_over' && !!startTappedAt && (t.stopped_at_ms ?? 0) >= startTappedAt - 5000;
+  // A refused Start carries no start time; a real end-of-day stop does.
+  const refused = t.stop_reason === 'day_over' && t.since_ms == null;
   if (refused) {
     return (
       <div class="rec-body">

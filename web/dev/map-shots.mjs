@@ -125,8 +125,9 @@ async function main() {
     await tracker(page, { state: 'stopped', stop_reason: 'location_off', stopped_at_ms: Date.now() - 20 * 60_000, battery_pct: 52 });
     await shot('location-off');
     ok((await firstChip())?.includes('location off'), 'strip: my chip says location off');
-    await tracker(page, { state: 'stopped', stop_reason: 'day_over', stopped_at_ms: Date.now() - 5 * 60_000, battery_pct: 40 });
+    await tracker(page, { state: 'stopped', stop_reason: 'day_over', since_ms: Date.now() - 6 * 3600_000, stopped_at_ms: Date.now() - 5 * 60_000, battery_pct: 40 });
     await shot('auto-stopped');
+    ok(await page.locator('.rec-card', { hasText: 'Recording stopped' }).count() === 1, 'a real end-of-day stop says Recording stopped');
     ok(await page.locator('.rec-card .tl-mini .slider').count() === 1, 'stopped card: the slider for today is under it');
     await tracker(page, { state: 'recording', stop_reason: null, stopped_at_ms: null, low_power: false });
     await setState(page, { panel: 'stop' });

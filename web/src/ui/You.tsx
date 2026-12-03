@@ -135,6 +135,9 @@ export function You({ onStop }: { onStop?: () => void }) {
     return () => document.removeEventListener('visibilitychange', again);
   }, [open, me?.id]);
 
+  // The app re-sends its state on resume (a permission answered): read its info again too.
+  useEffect(() => { if (open) setInfo(appInfo()); }, [open, tracker]);
+
   if (!open || !me) return null;
   const colors = palette.includes(me.color) ? palette : [me.color, ...palette];
   const code = groupCode();

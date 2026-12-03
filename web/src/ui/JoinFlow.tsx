@@ -67,6 +67,8 @@ export function JoinFlow({ onJoined, onClose }: { onJoined: (res: JoinResponse) 
         : await api.join({ ...base, name: name.trim(), color: color! });
       try { sessionStorage.removeItem(CODE_KEY); } catch { /* fine */ }
       setToken(res.token);
+      // Tell the app right away, so a Start during a slow picture upload still sends.
+      appJoined(res.token, res.rider.id);
       let rider: Rider = res.rider;
       if (picture && step !== 'pick') {
         try { rider = await api.putAvatar(await shrink(picture.blob)); }
