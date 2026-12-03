@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,8 +52,9 @@ import org.json.JSONObject
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun MapScreen(path: String = "/", onClose: () -> Unit) {
+fun MapScreen(path: String = "/", onClose: () -> Unit, onOpenStatus: (String) -> Unit = {}) {
     val context = LocalContext.current
+    val openStatus = rememberUpdatedState(onOpenStatus)
     val prefs = remember { Prefs(context) }
     val base = remember { prefs.server.trimEnd('/') }
     val host = remember { Uri.parse(base).host }
@@ -99,6 +101,8 @@ fun MapScreen(path: String = "/", onClose: () -> Unit) {
                         }
                     }
                     setDownloadListener { url, _, disposition, mime, _ -> download(ctx, url, disposition, mime) }
+                    // The map's "Runs and lifts" opens the native page: window.CorduroyApp.openStatus(resortId).
+                    addJavascriptInterface(AppBridge { id -> openStatus.value(id) }, "CorduroyApp")
                     webChromeClient = object : WebChromeClient() {
                         override fun onShowFileChooser(
                             view: WebView,
@@ -130,6 +134,18 @@ fun MapScreen(path: String = "/", onClose: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose { web?.destroy() }
+    }
+}
+
+/** What the web map can ask of the app. Only pages on the group's server stay in this view. */
+class AppBridge(private val onOpenStatus: (String) -> Unit) {
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    @android.webkit.JavascriptInterface
+    fun openStatus(resortId: String?) {
+        val id = resortId?.trim().orEmpty()
+        if (id.isEmpty() || id.length > 64) return
+        main.post { onOpenStatus(id) }
     }
 }
 

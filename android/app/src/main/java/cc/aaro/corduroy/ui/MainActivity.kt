@@ -121,6 +121,8 @@ fun App() {
     var screen by remember { mutableStateOf(if (prefs.joined) "home" else "join") }
     val askedPath by ConfigHub.mapPath.collectAsState()
     var mapPath by remember { mutableStateOf("/") }
+    // "Runs and lifts" over whatever is open: null = closed, "" = the home screen's pick, else a resort id.
+    var statusFor by remember { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(askedPath) {
         val p = askedPath ?: return@LaunchedEffect
         if (prefs.joined) {
@@ -129,18 +131,26 @@ fun App() {
         }
         ConfigHub.mapPath.value = null
     }
-    when (screen) {
-        "join" -> JoinScreen(onJoined = { screen = "home" })
-        "map" -> {
-            BackHandler { screen = "home" }
-            key(mapPath) { MapScreen(path = mapPath, onClose = { screen = "home" }) }
+    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) {
+        when (screen) {
+            "join" -> JoinScreen(onJoined = { screen = "home" })
+            "map" -> {
+                BackHandler { screen = "home" }
+                key(mapPath) {
+                    MapScreen(path = mapPath, onClose = { screen = "home" }, onOpenStatus = { id -> statusFor = id })
+                }
+            }
+            "you" -> YouScreen(onBack = { screen = "home" }, onLeave = { screen = "join" })
+            else -> HomeScreen(
+                onMaps = { mapPath = "/"; screen = "map" },
+                onYou = { screen = "you" },
+                onJoinAgain = { screen = "join" },
+                onStatus = { statusFor = "" },
+            )
         }
-        "you" -> YouScreen(onBack = { screen = "home" }, onLeave = { screen = "join" })
-        else -> HomeScreen(
-            onMaps = { mapPath = "/"; screen = "map" },
-            onYou = { screen = "you" },
-            onJoinAgain = { screen = "join" },
-        )
+        statusFor?.let { id ->
+            key(id) { StatusScreen(resortId = id.ifEmpty { null }, onClose = { statusFor = null }) }
+        }
     }
 }
 

@@ -128,6 +128,8 @@ data class ResortInfo(
     val boundaryJson: String,
     /** Parsed [boundaryJson]; null when it can't be read. */
     val area: Area?,
+    /** The resort's own run and lift status page (contract 0.7.0), if set. */
+    val statusUrl: String? = null,
 ) {
     /** Meters past boundary plus buffer (0 or less means inside); null without a usable boundary. */
     fun pastEdgeM(lat: Double, lon: Double): Double? = area?.let { it.distanceOutsideM(lat, lon) - bufferM }

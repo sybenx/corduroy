@@ -33,6 +33,7 @@ object Json {
         bufferM = r.optDouble("buffer_m", 0.0),
         boundaryJson = boundary.toString(),
         area = runCatching { parseArea(boundary) }.getOrNull(),
+        statusUrl = if (r.isNull("status_url")) null else r.optString("status_url").trim().ifEmpty { null },
     )
 
     /** The session resort, saved beside the session (contract shape: ResortSummary fields plus boundary). */
@@ -42,6 +43,7 @@ object Json {
         put("timezone", r.timezone)
         put("lifts_close", r.liftsClose)
         put("buffer_m", r.bufferM)
+        r.statusUrl?.let { put("status_url", it) }
         put("boundary", JSONObject(r.boundaryJson))
     }.toString()
 

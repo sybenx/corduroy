@@ -76,6 +76,13 @@ class Api(private val base: String, private val token: String? = null) {
 
     // ---------------------------------------------------------------- join
 
+    /** GET /api/resorts: every resort with a map (with its status page, contract 0.7.0). */
+    fun resorts(): HttpResult = json("GET", "/api/resorts")
+
+    /** POST /api/resorts/{id}/status: share the run and lift lists read from the resort's page. */
+    fun shareResortStatus(resortId: String, status: JSONObject): HttpResult =
+        json("POST", "/api/resorts/" + URLEncoder.encode(resortId, "UTF-8") + "/status", status)
+
     /** GET /api/app/android: the newest Android app on the server (404 when there is none). */
     fun androidRelease(): HttpResult = json("GET", "/api/app/android")
 
