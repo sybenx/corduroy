@@ -62,9 +62,9 @@ struct SettingsView: View {
                 }
                 Section {
                     Button("Leave the group on this phone", role: .destructive) { confirmLeave = true }
-                        .disabled(tracker.isTracking)
+                        .disabled(tracker.isActive)
                 } footer: {
-                    if tracker.isTracking { Text("Stop tracking first.") }
+                    if tracker.isActive { Text("Stop tracking first.") }
                 }
             }
             .navigationTitle("Settings")

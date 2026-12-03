@@ -92,6 +92,7 @@ final class Harness {
          state: MachineState = MachineState()) {
         self.now = now
         m = TrackerMachine(state: state, config: config)
+        m.phoneZone = TimeZone(identifier: "America/Denver")!
         m.makeID = { [unowned self] in
             self.ids += 1
             return String(format: "00000000-0000-4000-8000-%012d", self.ids)
@@ -101,9 +102,9 @@ final class Harness {
     func advance(_ seconds: Double) { now += Int64((seconds * 1000).rounded()) }
 
     func fix(north: Double = 0, east: Double = 0, acc: Double? = 5, spd: Double? = nil, spdAcc: Double? = nil,
-             ageS: Double = 0) -> Fix {
+             ageS: Double = 0, alt: Double? = 2500, p: Double? = 750) -> Fix {
         let c = TestResort.coord(north: north, east: east)
-        return Fix(t: now - Int64(ageS * 1000), lat: c.lat, lon: c.lon, alt: 2500, p: 750,
+        return Fix(t: now - Int64(ageS * 1000), lat: c.lat, lon: c.lon, alt: alt, p: p,
                    spd: spd, acc: acc, spdAcc: spdAcc)
     }
 
@@ -119,8 +120,35 @@ final class Harness {
         collect()
     }
 
-    func feedHere(north: Double = 0, east: Double = 0, acc: Double? = 5, spd: Double? = nil, spdAcc: Double? = nil) {
-        feed(fix(north: north, east: east, acc: acc, spd: spd, spdAcc: spdAcc))
+    func feedHere(north: Double = 0, east: Double = 0, acc: Double? = 5, spd: Double? = nil, spdAcc: Double? = nil,
+                  alt: Double? = 2500, p: Double? = 750) {
+        feed(fix(north: north, east: east, acc: acc, spd: spd, spdAcc: spdAcc, alt: alt, p: p))
+    }
+
+    /// START with no fix in time (the app's fix wait ran out).
+    @discardableResult
+    func startWithoutFix() -> StartRefusal? {
+        let r = m.start(fix: nil, now: now)
+        collect()
+        return r
+    }
+
+    /// START 5 km east of Test Peak's edge: Waiting.
+    func startWaiting() {
+        XCTAssertNil(start(east: 6000))
+        XCTAssertEqual(m.state, .waiting)
+    }
+
+    /// Waiting until the next check opens, then a good fix at the given place (arrives when inside).
+    func checkAt(north: Double = 0, east: Double = 0, acc: Double = 5, alt: Double? = 2500, p: Double? = 750) {
+        var guardSeconds = 0
+        while m.s.window == nil && m.state == .waiting && guardSeconds < 100_000 {
+            advance(1)
+            tick()
+            guardSeconds += 1
+        }
+        advance(3)
+        feedHere(north: north, east: east, acc: acc, alt: alt, p: p)
     }
 
     func tick() {

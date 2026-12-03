@@ -1,11 +1,12 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.7.0). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.8.2). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
-/// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
+/// The tracker's five states. `off` is app-only and never sent (contract `TrackerState`). `waiting`
+/// (0.8.0): START was tapped away from every resort, and recording begins on reaching one.
 enum TrackerState: String, Codable, Equatable {
-    case off, riding, paused, stopped
+    case off, riding, paused, stopped, waiting
 }
 
 /// Contract `StopReason`.
@@ -94,6 +95,9 @@ struct Tunables: Codable, Equatable {
     var gpsWindowS: Int?
     var startFixTimeoutS: Int?
     var watchdogS: Int?
+    // Optional in the contract (0.8.0, 0.8.1): Waiting and the drive-by rule.
+    var waitingCheckS: Int?
+    var driveByClimbM: Double?
     // Optional in the contract (0.3.3): the jump detector's thresholds.
     var jumpFreefallG: Double?
     var jumpContactG: Double?
@@ -122,6 +126,8 @@ struct Tunables: Codable, Equatable {
         case gpsWindowS = "gps_window_s"
         case startFixTimeoutS = "start_fix_timeout_s"
         case watchdogS = "watchdog_s"
+        case waitingCheckS = "waiting_check_s"
+        case driveByClimbM = "drive_by_climb_m"
         case jumpFreefallG = "jump_freefall_g"
         case jumpContactG = "jump_contact_g"
         case jumpMaxAirtimeMs = "jump_max_airtime_ms"
@@ -139,6 +145,8 @@ enum TunableDefaults {
     static let gpsWindowS = 30
     static let startFixTimeoutS = 20
     static let watchdogS = 600
+    static let waitingCheckS = 300
+    static let driveByClimbM = 100.0
     static let jumpFreefallG = 0.35
     static let jumpContactG = 0.6
     static let jumpMaxAirtimeMs = 4000
@@ -154,6 +162,8 @@ extension Tunables {
     var gpsWindow: Int { max(1, gpsWindowS ?? TunableDefaults.gpsWindowS) }
     var startFixTimeout: Int { max(1, startFixTimeoutS ?? TunableDefaults.startFixTimeoutS) }
     var watchdog: Int { max(60, watchdogS ?? TunableDefaults.watchdogS) }
+    var waitingCheck: Int { max(1, waitingCheckS ?? TunableDefaults.waitingCheckS) }
+    var driveByClimb: Double { max(0, driveByClimbM ?? TunableDefaults.driveByClimbM) }
 
     /// What the jump detector needs, from the server where it says so.
     var jumpSettings: JumpDetector.Settings {
@@ -329,10 +339,14 @@ struct Me: Codable, Equatable {
     var deviceId: String
     var platform: String
     var group: GroupInfo
+    /// The group's code as it was set (0.8.0), for "Group code" with Copy. Nil from an older server
+    /// and for a code set before 0.8.0.
+    var groupCode: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case rider, platform, group
         case deviceId = "device_id"
+        case groupCode = "group_code"
     }
 }
 
@@ -385,14 +399,18 @@ struct JoinResponse: Codable, Equatable {
     var rider: Rider
     var deviceId: String
     var group: GroupInfo
+    /// 0.8.0; nil from an older server.
+    var groupCode: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case token, rider, group
         case deviceId = "device_id"
+        case groupCode = "group_code"
     }
 }
 
-/// Contract `LivePing`. `fix` is required while riding; `reason` only when stopped.
+/// Contract `LivePing`. `fix` is required while riding and never sent while waiting; `reason` only
+/// when stopped.
 struct LivePing: Codable, Equatable {
     var t: Int64
     var batt: Int

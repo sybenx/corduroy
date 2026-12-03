@@ -159,7 +159,7 @@ final class AppServices {
                 return
             }
         }
-        if d.bool(forKey: "CorduroyTestStart"), model.identity != nil, !tracker.isTracking {
+        if d.bool(forKey: "CorduroyTestStart"), model.identity != nil, !tracker.isActive {
             tracker.startTapped()
         }
         #endif

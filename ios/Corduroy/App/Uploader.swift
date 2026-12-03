@@ -72,8 +72,10 @@ final class Uploader: ObservableObject {
             } catch let e as APIClient.Failure {
                 lastPingFailed = true
                 if e.status == 401 { model.markUnauthorized() }
-                if stateChange || p.state != .riding { statePingOwed = true }
-                log.add("ping", "failed: \(e)")
+                // A server from before contract 0.8.0 turns Waiting down: sending it again won't help.
+                let unknownState = p.state == .waiting && (e.status == 400 || e.status == 422)
+                if !unknownState && (stateChange || p.state != .riding) { statePingOwed = true }
+                log.add("ping", "failed: \(e)\(unknownState ? " (this server doesn't know Waiting yet)" : "")")
             } catch {
                 lastPingFailed = true
                 log.add("ping", "failed: \(error)")

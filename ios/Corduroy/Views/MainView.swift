@@ -118,9 +118,9 @@ struct MainView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Image(systemName: icon(s.state)).foregroundStyle(tint(s.state))
-                    Text(Texts.stateTitle(s.state)).font(.headline)
+                    Text(s.state.rawValue.capitalized).font(.headline)
                 }
-                Text(Texts.reason(s, resort: s.sessionResort?.resort, clock: tracker.clock))
+                Text(tracker.isTracking ? Texts.recordingTitle(s, clock: tracker.clock) : "")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -182,9 +182,9 @@ struct MainView: View {
                 Spacer(minLength: 0)
             }
         }
-        if let r = tracker.refusal {
-            notice(r, icon: "info.circle")
-                .onTapGesture { tracker.clearRefusal() }
+        if case .refused(let r)? = tracker.problem {
+            notice(Texts.refusal(r), icon: "info.circle")
+                .onTapGesture { tracker.clearProblem() }
         }
         ForEach(Array(warnings.prefix(3)), id: \.text) { w in
             warningRow(w)
@@ -197,7 +197,7 @@ struct MainView: View {
         let s = tracker.snapshot
         let resort = s.sessionResort?.resort.name
         return Button {
-            if tracker.isTracking { confirmStop = true } else { tracker.startTapped() }
+            if tracker.isActive { confirmStop = true } else { tracker.startTapped() }
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Palette.startFill)
@@ -216,7 +216,7 @@ struct MainView: View {
                     if tracker.starting {
                         ProgressView().tint(.white).scaleEffect(1.6)
                     } else {
-                        Text(tracker.isTracking ? "STOP" : "START")
+                        Text(tracker.isActive ? "STOP" : "START")
                             .font(.system(size: 76, weight: .heavy, design: .rounded))
                             .minimumScaleFactor(0.5)
                             .foregroundStyle(.white)
@@ -229,8 +229,8 @@ struct MainView: View {
         .buttonStyle(PressStyle())
         .disabled(tracker.starting)
         .accessibilityIdentifier("start-stop")
-        .accessibilityLabel(tracker.isTracking ? "Stop" : "Start")
-        .accessibilityHint(tracker.isTracking ? "Asks before it stops tracking for the day" : "Starts tracking your runs")
+        .accessibilityLabel(tracker.isActive ? "Stop" : "Start")
+        .accessibilityHint(tracker.isActive ? "Asks before it stops tracking for the day" : "Starts tracking your runs")
     }
 
     private var mapsButton: some View {
@@ -362,6 +362,7 @@ struct MainView: View {
         case .riding: return "figure.skiing.downhill"
         case .paused: return "pause.circle.fill"
         case .stopped: return "stop.circle.fill"
+        case .waiting: return "hourglass"
         }
     }
 
@@ -371,6 +372,7 @@ struct MainView: View {
         case .riding: return .green
         case .paused: return .orange
         case .stopped: return .secondary
+        case .waiting: return .blue
         }
     }
 }

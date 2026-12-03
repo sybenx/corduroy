@@ -3,102 +3,192 @@ import CoreMotion
 import Foundation
 import UIKit
 
-/// Every sentence the rider reads, in one place. Plain words, no tech terms, no dashes.
+/// Every sentence the rider reads, in one place. Plain words, no tech terms, no dashes. Numbers
+/// (battery levels, intervals, times) come from the tracker and the server's settings, never from here.
 enum Texts {
-    static func stateTitle(_ s: TrackerState) -> String {
-        switch s {
-        case .off: return "Off"
-        case .riding: return "Riding"
-        case .paused: return "Paused"
-        case .stopped: return "Stopped"
-        }
+    /// A title and a line under it, for the cards on the main screen.
+    struct Card: Equatable {
+        var title: String
+        var body: String
     }
 
-    /// The line under the state: why it is in this state. `resort` is the session's (none before
-    /// the first START: any resort with a map works, so there is nothing to name).
-    static func reason(_ s: MachineState, resort session: ResortSummary?, clock: ResortClock?) -> String {
-        let resort = session?.name
-        func at(_ t: Int64) -> String { clock?.timeText(t) ?? ResortClock(timeZone: .current).timeText(t) }
-        guard let note = s.note else { return "Tap START when you get to the mountain." }
-        switch (s.state, note.kind) {
-        case (.riding, .started): return "Started at \(at(note.t))."
-        case (.riding, .moved): return "Moving again since \(at(note.t))."
-        case (.riding, _): return "Recording your runs."
-        case (.paused, _):
-            let stillSince = note.t - Int64(note.seconds ?? 0) * 1000
-            return "No movement since \(at(stillSince)). Picks up again when you move."
-        case (.stopped, .boundary): return "You left \(resort ?? "the resort") at \(at(note.t))."
-        case (.stopped, .dayOver):
-            if let close = session?.liftsClose, let clock,
-               let closeAt = clock.dayOverAt(dayOf: note.t, liftsClose: close, afterMin: 0) {
-                return "Lifts closed at \(at(closeAt)). Tracking ended at \(at(note.t))."
-            }
-            return "The day is over. Tracking ended at \(at(note.t))."
-        case (.stopped, .userStop): return "You tapped STOP at \(at(note.t))."
-        case (.stopped, .lowBattery): return "Battery got low at \(at(note.t))."
-        case (.stopped, _): return "Tracking ended at \(at(note.t))."
-        case (.off, _):
-            return "Tap START when you get to the mountain."
-        }
+    static func time(_ t: Int64, _ clock: ResortClock?) -> String {
+        (clock ?? ResortClock(timeZone: .current)).timeText(t)
     }
 
-    static func refusal(_ r: StartRefusal, clock: ResortClock?) -> String {
+    // MARK: - Start and Waiting
+
+    /// Under "Start skiing". Names the resort when the group has just one.
+    static func startHelper(resorts: [TrackerResort]) -> String {
+        let names = resorts.filter { $0.resort.hidden != true }.map(\.resort.name)
+        let place = names.count == 1 ? names[0] : "the mountain"
+        return "Tap it from anywhere. It begins when you reach \(place) and stops on its own."
+    }
+
+    static let waiting = Card(title: "Ready when you get there", body: "Recording begins when you reach a mountain.")
+
+    // MARK: - Recording
+
+    static func recordingTitle(_ s: MachineState, clock: ResortClock?) -> String {
+        guard let start = s.sessionStart else { return "Recording" }
+        return "Recording since \(time(start, clock))"
+    }
+
+    static func recordingDetail(_ s: MachineState, clock: ResortClock?) -> String {
+        if let end = s.dayOverAt { return "Stops on its own at \(time(end, clock)) or when you leave." }
+        return "Stops on its own when you leave."
+    }
+
+    /// "Done for the day?" before STOP.
+    static func stopConfirm(resort: String?) -> Card {
+        Card(title: "Done for the day?",
+             body: "Hesh already stops on its own when you leave \(resort ?? "the mountain") or the lifts close, "
+                 + "and pauses while you're at lunch. Stop now only if you're heading home early.")
+    }
+
+    // MARK: - Stopped on its own
+
+    /// Left the resort or the lifts closed: the card that offers Start again. Nil for other stops.
+    static func autoStopped(_ s: MachineState, clock: ResortClock?) -> Card? {
+        guard s.state == .stopped, let note = s.note, let r = s.stopReason else { return nil }
+        let waited = s.sessionStart == nil  // ended while Waiting: nothing was recorded
         switch r {
-        case .alreadyTracking: return "Already tracking."
-        case .noConfig: return "Can't reach the server yet. Connect to the internet once, then tap START."
-        case .dayOver: return "The lifts are closed for today. Tap START tomorrow."
-        case .batteryLow(let pct): return "Battery is at \(pct)%. Charge up to start tracking."
-        case .noFix: return "Can't find your location yet. Step outside and tap START again."
-        case .outside(let nearest, let m):
-            let base = "You're not at a resort Hesh has a map for."
-            guard let nearest, let m else { return base }
-            return base + " The closest is \(nearest), \(distance(m)) away."
-        case .badConfig: return "This resort's setup can't be read, so START can't tell when the day ends. Ask whoever runs the server to check it."
+        case .dayOver:
+            if waited {
+                return Card(title: "Stopped waiting at \(time(note.t, clock))",
+                            body: "The lifts are closed everywhere for today. Tap Start tomorrow when you head out.")
+            }
+            return Card(title: "Recording stopped at \(time(note.t, clock))",
+                        body: "The lifts closed, so Hesh stopped on its own. Still skiing? Start again.")
+        case .boundary:
+            let resort = s.sessionResort?.resort.name ?? "the mountain"
+            return Card(title: "Recording stopped at \(time(note.t, clock))",
+                        body: "You left \(resort), so Hesh stopped on its own. Still skiing? Start again.")
+        case .lowBattery, .user:
+            return nil
         }
     }
 
-    static func stopNotice(_ r: StopReason, at t: Int64, resort session: ResortSummary?, config: TrackerConfig?, clock: ResortClock?) -> String {
-        let resort = session?.name ?? "the resort"
-        func time(_ t: Int64) -> String { clock?.timeText(t) ?? ResortClock(timeZone: .current).timeText(t) }
+    /// START when every resort's day is over (0.8.0): the day over card, and nothing was sent.
+    static func dayOverRefused(at end: Int64) -> Card {
+        Card(title: "The lifts are closed for today",
+             body: "Every mountain stopped at \(time(end, nil)). Tap Start tomorrow when you head out.")
+    }
+
+    // MARK: - Battery
+
+    /// Stopped at `battery_stop_pct` or below, so the phone can still call or text.
+    static func batteryStopped(level: Int?, waited: Bool) -> Card {
+        let at = level.map { " at \($0)%" } ?? ""
+        return Card(title: waited ? "Stopped waiting\(at)" : "Recording stopped\(at)",
+                    body: "So you still have enough battery to call or text. Charge up and tap Start, or keep going anyway.")
+    }
+
+    /// START at or below `battery_stop_pct`: the same card, before anything was recorded.
+    static func batteryRefused(level: Int, stopPct: Int?) -> Card {
+        let why = stopPct.map { "Hesh stops at \($0)%, so you still have enough battery to call or text." }
+            ?? "So you still have enough battery to call or text."
+        return Card(title: "Battery at \(level)%", body: why + " Charge up and tap Start, or start anyway.")
+    }
+
+    /// Below `battery_low_pct`: fewer points, the phone lasts the day.
+    static func batterySaver(level: Int?, tunables: Tunables?) -> Card {
+        let title = level.map { "Saving battery at \($0)%" } ?? "Saving battery"
+        guard let t = tunables else {
+            return Card(title: title, body: "Your dot moves less often now, so the phone lasts the day.")
+        }
+        return Card(title: title,
+                    body: "Your dot now moves \(every(ms: t.batteryLowFixIntervalMs)) instead of \(every(ms: t.fixIntervalMs)), "
+                        + "so the phone lasts the day.")
+    }
+
+    /// "every second", "every 30 seconds", "twice a second".
+    static func every(ms: Int) -> String {
+        let ms = max(1, ms)
+        if ms < 1000 {
+            let n = Int((1000 / Double(ms)).rounded())
+            return n == 2 ? "twice a second" : "\(n) times a second"
+        }
+        if ms == 1000 { return "every second" }
+        if ms % 1000 == 0 { return "every \(ms / 1000) seconds" }
+        return String(format: "every %.1f seconds", Double(ms) / 1000)
+    }
+
+    // MARK: - Location
+
+    /// Location went away while on (contract faults location_off, no_permission, approximate_location).
+    static func locationLost(_ fault: TrackerFault, lastFix: Int64?, clock: ResortClock?) -> Card? {
+        let title = lastFix.map { "Your dot stopped at \(time($0, clock))" } ?? "Your dot stopped"
+        switch fault {
+        case .locationOff:
+            return Card(title: title, body: "Location got turned off on this phone. Turn it back on and Hesh picks up where you left off.")
+        case .noPermission:
+            return Card(title: title, body: "Location got turned off for Hesh. Turn it back on and Hesh picks up where you left off.")
+        case .approximateLocation:
+            return Card(title: "Your runs can't show up",
+                        body: "Precise Location got turned off for Hesh. Turn it back on and Hesh picks up where you left off.")
+        case .backgroundRestricted, .restartBlocked, .appClosed:
+            return nil
+        }
+    }
+
+    /// START without location.
+    static func startNeedsLocation(phoneWide: Bool) -> Card {
+        Card(title: "Hesh needs your location",
+             body: phoneWide ? "Location is off on this phone. Turn it on, then tap Start."
+                             : "Location is off for Hesh. Turn it on, then tap Start.")
+    }
+
+    static let startNeedsPrecise = Card(title: "Hesh needs Precise Location",
+                                        body: "Without it Hesh can't tell your runs apart. Turn it on, then tap Start.")
+
+    // MARK: - Other START answers
+
+    /// The START refusals that have no card of their own.
+    static func refusal(_ r: StartRefusal) -> String {
+        switch r {
+        case .alreadyTracking: return "Already on."
+        case .noConfig: return "Can't reach the server yet. Connect to the internet once, then tap Start."
+        case .noResorts: return "There's no mountain to ski yet. Ask whoever runs the server to add one."
+        case .dayOver(let end): return dayOverRefused(at: end).body
+        case .batteryLow(let pct): return batteryRefused(level: pct, stopPct: nil).body
+        case .badConfig:
+            return "This mountain's setup can't be read, so Hesh can't tell when the day ends. Ask whoever runs the server to check it."
+        }
+    }
+
+    // MARK: - Notifications
+
+    /// The notification when the tracker stops by itself. `waited`: it was Waiting, nothing recorded.
+    static func stopNotice(_ r: StopReason, at t: Int64, waited: Bool, battery: Int?, resort session: ResortSummary?,
+                           clock: ResortClock?) -> String {
+        let pct = battery.map { "at \($0)%" } ?? "low"
         switch r {
         case .boundary:
-            return "You left \(resort), so tracking stopped. Tap START if you're still skiing."
+            return "You left \(session?.name ?? "the mountain"), so recording stopped. Still skiing? Open Hesh and tap Start."
         case .dayOver:
+            if waited { return "The lifts are closed everywhere for today, so Hesh stopped waiting. Tap Start tomorrow." }
             if let close = session?.liftsClose, let clock,
                let closeAt = clock.dayOverAt(dayOf: t, liftsClose: close, afterMin: 0) {
-                return "The lifts closed at \(time(closeAt)), so tracking stopped at \(time(t)). See you tomorrow."
+                return "The lifts closed at \(time(closeAt, clock)), so recording stopped at \(time(t, clock)). See you tomorrow."
             }
-            return "The day is over, so tracking stopped at \(time(t))."
+            return "The day is over, so recording stopped at \(time(t, clock))."
         case .lowBattery:
-            let pct = config?.tunables.batteryStopPct ?? 10
-            return "Battery is under \(pct)%, so tracking stopped to save it. Charge up and tap START to keep going."
+            return "Battery is \(pct), so Hesh stopped \(waited ? "waiting" : "recording") to leave enough for calls and texts. "
+                + "Open Hesh to keep going anyway."
         case .user:
-            return "Tracking stopped."
+            return waited ? "Hesh stopped waiting." : "Recording stopped."
         }
     }
 
-    static func distance(_ meters: Double) -> String {
-        let metric: Bool
-        if #available(iOS 16, macOS 13, *) {
-            metric = Locale.current.measurementSystem == .metric
-        } else {
-            metric = Locale.current.usesMetricSystem
-        }
-        if metric {
-            if meters < 1000 { return "\(Int((meters / 10).rounded()) * 10) m" }
-            return "\(Int((meters / 1000).rounded())) km"
-        }
-        let miles = meters / 1609.344
-        if miles < 0.5 { return "\(Int((meters * 3.28084 / 100).rounded()) * 100) ft" }
-        if miles < 10 { return String(format: "%.1f miles", miles) }
-        return "\(Int(miles.rounded())) miles"
-    }
+    // MARK: - Small helpers
 
     static func noteLog(_ n: TransitionNote) -> String {
         var s = n.kind.rawValue
         if let m = n.meters { s += " \(Int(m)) m" }
         if let v = n.speed { s += String(format: " %.1f m/s", v) }
         if let sec = n.seconds { s += " after \(sec) s" }
+        if let b = n.battery { s += " at \(b)%" }
         return s
     }
 
