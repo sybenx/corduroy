@@ -33,6 +33,10 @@ export const diffColor: ExpressionSpecification = [
 ] as unknown as ExpressionSpecification;
 
 type Filter = ExpressionSpecification;
+// Run and lift status (contract 0.7), set as feature properties by map/status.ts.
+const CLOSED = ['==', ['get', 'closed'], true] as unknown as ExpressionSpecification;
+const LIFT_CLOSED = ['==', ['get', 'lstatus'], 'closed'] as unknown as ExpressionSpecification;
+const RUN_WIDTH = ['interpolate', ['linear'], ['zoom'], 11, ['case', CLOSED, 0.8, 1.2], 14, ['case', CLOSED, 1.5, 2.4], 17, ['case', CLOSED, 3, 5]] as unknown as ExpressionSpecification;
 const f = (e: unknown) => e as Filter;
 // Runs come as lines (most) or areas (bowls, open slopes).
 const IS_LINE = f(['match', ['geometry-type'], ['LineString', 'MultiLineString'], true, false]);
@@ -90,31 +94,46 @@ export function baseStyle(glyphs: string): StyleSpecification {
         id: 'runs-casing', type: 'line', source: 'runs',
         filter: f(['all', IS_LINE, DOWNHILL]),
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.5, 14, 5, 17, 10] },
+        paint: { 'line-color': '#ffffff', 'line-opacity': ['case', CLOSED, 0.45, 0.9], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['case', CLOSED, 1.8, 2.5], 14, ['case', CLOSED, 3.2, 5], 17, ['case', CLOSED, 6, 10]] },
       },
       {
         id: 'runs', type: 'line', source: 'runs',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         filter: f(['all', IS_LINE, DOWNHILL, ['!', FREERIDE]]),
-        paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 14, 2.4, 17, 5] },
+        paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-width': RUN_WIDTH },
       },
       {
         id: 'runs-freeride', type: 'line', source: 'runs',
         layout: { 'line-join': 'round' },
         filter: f(['all', IS_LINE, DOWNHILL, FREERIDE]),
-        paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-dasharray': [2, 1.2], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 14, 2.4, 17, 5] },
+        paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-dasharray': [2, 1.2], 'line-width': RUN_WIDTH },
+      },
+      // Groomed today: fine white ticks across the run, like fresh corduroy.
+      {
+        id: 'runs-groomed', type: 'line', source: 'runs',
+        minzoom: 12.5,
+        filter: f(['all', IS_LINE, ['==', ['get', 'groomed'], true]]),
+        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-dasharray': [0.35, 1.1], 'line-width': ['interpolate', ['linear'], ['zoom'], 12.5, 1.6, 14, 2.4, 17, 5] },
       },
       // Lifts: a thin dark cable with tick marks, stations as dots.
       {
         id: 'lifts-casing', type: 'line', source: 'lifts',
-        paint: { 'line-color': '#ffffff', 'line-opacity': 0.85, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 15, 5] },
+        paint: { 'line-color': '#ffffff', 'line-opacity': ['case', LIFT_CLOSED, 0.4, 0.85], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 15, 5] },
       },
       {
         id: 'lifts', type: 'line', source: 'lifts',
+        filter: f(['!', LIFT_CLOSED]),
         paint: { 'line-color': C.lift, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 15, 1.8] },
+      },
+      // Closed lifts: faint and dashed.
+      {
+        id: 'lifts-closed', type: 'line', source: 'lifts',
+        filter: LIFT_CLOSED,
+        paint: { 'line-color': C.lift, 'line-opacity': 0.4, 'line-dasharray': [2, 2], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 1.4] },
       },
       {
         id: 'lifts-ticks', type: 'line', source: 'lifts',
+        filter: f(['!', LIFT_CLOSED]),
         minzoom: 13,
         paint: { 'line-color': C.lift, 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 4, 16, 7], 'line-dasharray': [0.25, 8] },
       },
@@ -185,6 +204,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
           'text-color': LABEL_COLOR,
           'text-halo-color': C.halo,
           'text-halo-width': 1.6,
+          'text-opacity': ['case', CLOSED, 0.5, 1],
         },
       },
       {
@@ -206,7 +226,11 @@ export function baseStyle(glyphs: string): StyleSpecification {
         minzoom: 12,
         layout: {
           'symbol-placement': 'line-center',
-          'text-field': ['get', 'name'],
+          // On hold or opening later: a word after the name.
+          'text-field': ['format',
+            ['get', 'name'], {},
+            ['match', ['get', 'lstatus'], 'hold', '  · on hold', 'scheduled', '  · opens later', ''], { 'text-color': ['match', ['get', 'lstatus'], 'hold', '#b45309', '#1a4fb0'], 'font-scale': 0.92 },
+          ],
           'text-font': ['inter-700'],
           'text-size': ['interpolate', ['linear'], ['zoom'], 13, 10.5, 16, 12.5],
           'text-letter-spacing': 0.04,
@@ -214,7 +238,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
           'text-offset': [0, -0.9],
           'text-max-angle': 30,
         },
-        paint: { 'text-color': C.lift, 'text-halo-color': C.halo, 'text-halo-width': 1.6 },
+        paint: { 'text-color': C.lift, 'text-halo-color': C.halo, 'text-halo-width': 1.6, 'text-opacity': ['case', LIFT_CLOSED, 0.5, 1] },
       },
     ],
   };

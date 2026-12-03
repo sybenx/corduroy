@@ -22,6 +22,7 @@ export type JoinRequest = S['JoinRequest'];
 export type JoinResponse = S['JoinResponse'];
 export type ApiErrorBody = S['Error'];
 export type ResortSummary = S['ResortSummary'];
+export type ResortStatus = S['ResortStatus'];
 
 /** Optional `?group=<id>` on the page URL is passed through to group-scoped reads. */
 export const groupId: string | null = new URLSearchParams(location.search).get('group');
@@ -81,6 +82,7 @@ export async function sendBytes<T>(method: 'POST' | 'PUT', path: string, body: B
 export const api = {
   trips: () => getJson<{ trips: Trip[] }>(withGroup('/api/trips')),
   resorts: () => getJson<{ resorts: ResortSummary[] }>('/api/resorts'),
+  resortStatus: (id: string) => getJson<S['ResortStatus']>(`/api/resorts/${encodeURIComponent(id)}/status`),
   group: () => getJson<Group>(withGroup('/api/group')),
   me: () => getJson<Me>('/api/me'),
   updateMe: (u: S['RiderUpdate']) => sendJson<Rider>('PATCH', '/api/me', u),

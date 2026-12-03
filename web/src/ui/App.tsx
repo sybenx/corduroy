@@ -9,6 +9,8 @@ import { IconChat, IconCompass, IconMountain, IconPeople } from './icons';
 import { Join } from './Join';
 import { YouSheet } from './YouSheet';
 import { GroupSheet } from './GroupSheet';
+import { StatusChip, StatusSheet, statusUrl } from './StatusSheet';
+import { openStatusPage } from '../live';
 import { MediaViewer } from './MediaViewer';
 import { RiderSheet } from './RiderSheet';
 import { BottomCard, RidingNow, SaveOffer } from './Timeline';
@@ -39,6 +41,9 @@ function MapMenu({ close }: { close: () => void }) {
             <input type="checkbox" role="switch" checked={s.want3d} onChange={(e) => set3d((e.currentTarget as HTMLInputElement).checked)} />
             <i aria-hidden="true" />
           </label>
+        )}
+        {s.pkg && statusUrl() && (
+          <button class="menu-row whole" onClick={() => { close(); openStatusPage(s.pkg!.resort.id, statusUrl()); }}>Runs and lifts</button>
         )}
         <button class="menu-row whole" onClick={() => { close(); update({ following: false }); fitResort(); }}>Show the whole mountain</button>
       </div>
@@ -123,6 +128,7 @@ export function App() {
       <div class="top-stack">
         <RidingNow />
         <SaveOffer />
+        <StatusChip />
       </div>
       <Controls />
       <Notice />
@@ -135,6 +141,7 @@ export function App() {
       <Join />
       <YouSheet />
       <GroupSheet />
+      <StatusSheet />
       <MediaViewer />
       <Toast />
     </>

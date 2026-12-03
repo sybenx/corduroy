@@ -121,8 +121,10 @@ export function applyLook(map: MLMap, pkg: ResortPackage | null) {
     map.setPaintProperty('hillshade', 'hillshade-accent-color', snow ? '#9fb0c8' : '#8090a8');
   }
   // Runs read a touch stronger on white.
-  map.setPaintProperty('runs', 'line-opacity', snow ? 0.9 : 0.75);
-  map.setPaintProperty('runs-freeride', 'line-opacity', snow ? 0.9 : 0.75);
+  // Closed runs (run status) stay faint in both looks.
+  const runOpacity = ['case', ['==', ['get', 'closed'], true], 0.3, snow ? 0.9 : 0.75] as never;
+  map.setPaintProperty('runs', 'line-opacity', runOpacity);
+  map.setPaintProperty('runs-freeride', 'line-opacity', runOpacity);
   state.lookShown = look;
   changed();
 }

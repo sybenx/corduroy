@@ -6,6 +6,7 @@ import { absUrl } from '../api';
 import { changed, state } from '../store';
 import { baseStyle } from './style';
 import { addContours, applyLook, remember3d, resetContours } from './snow';
+import { clearBase, setBase } from './status';
 
 let protocolAdded = false;
 export let map: MLMap;
@@ -101,6 +102,7 @@ export function clearResort() {
   for (const id of ['contours-label', 'contours', 'hillshade', 'imagery']) if (map.getLayer(id)) map.removeLayer(id);
   for (const id of ['contours', 'terrain', 'imagery']) if (map.getSource(id)) map.removeSource(id);
   resetContours();
+  clearBase();
   hasTerrain = false;
   terrainAvailable = false;
   map.setPaintProperty('boundary-fill', 'fill-opacity', 1);
@@ -148,6 +150,7 @@ export async function showResort(pkg: ResortPackage) {
   (map.getSource('boundary') as GeoJSONSource).setData(boundary);
   (map.getSource('runs') as GeoJSONSource).setData(runs);
   (map.getSource('lifts') as GeoJSONSource).setData(lifts);
+  setBase(map, pkg.resort.id, runs, lifts);
   const stations: GeoJSON.Feature[] = [];
   for (const f of lifts.features) {
     if (f.geometry?.type === 'LineString' && f.geometry.coordinates.length > 1) {
