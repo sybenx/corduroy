@@ -370,6 +370,55 @@ export interface paths {
         /** Trips for the group, newest first, with resort and dates. */
         get: operations["listTrips"];
         put?: never;
+        /**
+         * Start a new trip from the app. Anyone who has joined the group can.
+         * @description Pick a resort and dates. Idempotent on `id` (client-generated). A
+         *     group's trips may not overlap, since everything is filed under the
+         *     trip that covers its date: an overlap returns `409` `trip_overlap`
+         *     naming the other trip.
+         */
+        post: operations["createTrip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/trips/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["TripId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a trip that has no data yet (a typo, plans changed). */
+        delete: operations["deleteTrip"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a trip's resort or dates. Anyone in the group can.
+         * @description Same overlap rule as create. Data already recorded stays filed under
+         *     this trip. The resort can only change while the trip has no data
+         *     (`409` `trip_has_data`); dates can always change.
+         */
+        patch: operations["updateTrip"];
+        trace?: never;
+    };
+    "/api/resorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resorts this server has maps for, to pick from when starting a trip. */
+        get: operations["listResorts"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -585,7 +634,7 @@ export interface components {
              * @description Stable machine code.
              * @enum {string}
              */
-            error: "bad_code" | "unauthorized" | "forbidden" | "not_found" | "invalid" | "name_taken" | "color_taken" | "outside_trip" | "spec_conflict" | "offset_mismatch" | "checksum_mismatch" | "too_large" | "rate_limited" | "server_error";
+            error: "bad_code" | "unauthorized" | "forbidden" | "not_found" | "invalid" | "name_taken" | "color_taken" | "outside_trip" | "trip_overlap" | "trip_has_data" | "spec_conflict" | "offset_mismatch" | "checksum_mismatch" | "too_large" | "rate_limited" | "server_error";
             /** @description Human text, for logs. */
             message: string;
             /** @description Field name to problem, for `invalid`. */
@@ -684,6 +733,27 @@ export interface components {
              * @enum {string}
              */
             status: "upcoming" | "current" | "past";
+        };
+        TripIn: {
+            id: components["schemas"]["Id"];
+            resort_id: components["schemas"]["Id"];
+            /**
+             * Format: date
+             * @description First ski day, resort-local.
+             */
+            start_date: string;
+            /**
+             * Format: date
+             * @description Last ski day, inclusive. Not before start_date; at most 60 days after it.
+             */
+            end_date: string;
+        };
+        TripUpdate: {
+            resort_id?: components["schemas"]["Id"];
+            /** Format: date */
+            start_date?: string;
+            /** Format: date */
+            end_date?: string;
         };
         /** @description GeoJSON Polygon or MultiPolygon geometry, WGS84, [lon, lat] order. */
         GeoJsonPolygon: {
@@ -2053,6 +2123,135 @@ export interface operations {
                 content: {
                     "application/json": {
                         trips: components["schemas"]["Trip"][];
+                    };
+                };
+            };
+        };
+    };
+    createTrip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TripIn"];
+            };
+        };
+        responses: {
+            /** @description Created (or already created). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trip"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description Overlaps another trip of the group (`trip_overlap`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            422: components["responses"]["Invalid"];
+        };
+    };
+    deleteTrip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["TripId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description The trip already has data (`trip_has_data`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    updateTrip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["TripId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TripUpdate"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trip"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Overlap (`trip_overlap`) or resort change on a trip with data (`trip_has_data`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            422: components["responses"]["Invalid"];
+        };
+    };
+    listResorts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        resorts: components["schemas"]["ResortSummary"][];
                     };
                 };
             };

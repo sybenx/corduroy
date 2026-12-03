@@ -7,6 +7,7 @@ import { openDb } from './db.js';
 import { createResort, importPackage } from './packages.js';
 import { Store, type GroupRow, type ResortRow } from './store.js';
 import { isDate } from './time.js';
+import { createTrip, TripError } from './trips.js';
 
 const HELP = `Corduroy admin
 
@@ -176,8 +177,14 @@ function run(store: Store, packagesDir: string, cmd: string, v: Values): void {
       const start = need(v, 'start');
       const end = need(v, 'end');
       if (!isDate(start) || !isDate(end)) throw new UsageError('dates are YYYY-MM-DD');
-      if (end < start) throw new UsageError('--end is before --start');
-      const t = store.createTrip(g.id, r.id, start, end);
+      // Same rules as starting a trip from the app.
+      let t;
+      try {
+        t = createTrip(store.db, store, g.id, { resort_id: r.id, start_date: start, end_date: end }).trip;
+      } catch (err) {
+        if (err instanceof TripError) throw new UsageError(err.message);
+        throw err;
+      }
       out(`trip ${t.id}: "${g.name}" at ${r.name}, ${start} to ${end}`);
       return;
     }

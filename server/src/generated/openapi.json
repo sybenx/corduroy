@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Corduroy API",
-    "version": "0.3.4",
+    "version": "0.4.0",
     "summary": "The one contract the server, Android app, iPhone tracker and web map all speak.",
     "description": "JSON over HTTPS. This file is the source of truth: change it first, then the code.\n\nConventions (hold these in every codebase):\n\n- **Times** are integer UTC milliseconds (`t`, `start`, `end`, `taken_at`).\n  They are shown in the resort's timezone.\n- **Dates** (`YYYY-MM-DD`) are local dates in the resort's timezone. A day is\n  a trip plus a local date; it is not stored as its own row.\n- **Units** are SI: meters, meters per second, hPa. Field names say the unit\n  where it is not obvious (`vertical_m`, `top_speed_mps`).\n- **Ids** are UUID strings. Clients generate the ids of devices (at join),\n  batches, events, messages and media, so a retried request never\n  duplicates data. Sending the same id twice returns the original result\n  with `200`.\n- **Points are keyed by rider, source and `t`.** The same fix sent as a live\n  ping and again in a batch, or twice by OwnTracks, is stored once.\n- **Trips are never sent by clients.** The server assigns everything to the\n  rider's trip that covers its time. Points and events outside every trip\n  are accepted and counted as `dropped`. Media outside every trip is\n  refused at registration (`outside_trip`). Messages are always kept;\n  outside a trip they have no `trip_id` and are read with\n  `GET /api/messages`.\n- **One bad item never blocks the rest.** Batch endpoints store what they\n  can, count the rest as `rejected`, and answer `200`. `422` is only for a\n  body that cannot be read at all. Clients omit values they do not have or\n  that are invalid (no altitude, a negative speed) instead of sending\n  placeholders.\n- **Auth:** writes need `Authorization: Bearer <rider token>` from\n  `/api/join`. Reads are open; a valid token on a read also returns media\n  from riders whose media is not public.\n- **Media files are fetched through the URLs the server returns**\n  (`preview_url`, `original_url`, `media_zip_url`). For private media those\n  URLs carry their own signature, so `<img>`, `<video>` and download links\n  work with no header. Clients never build media URLs themselves.\n- **Errors** use the `Error` body with a stable `error` code.\n- **Tunables** (timeouts, rates, battery thresholds) come from\n  `/api/tracker/config`, never from constants compiled into the apps, so the\n  test day can retune every phone without a reinstall.\n- **Plain shapes.** Schemas avoid `oneOf` and `allOf` so generated Kotlin,\n  Swift and TypeScript models come out usable. Where a field depends on\n  another (`type`, `kind`, `state`), the rule is in its description.\n"
   },
@@ -1071,6 +1071,192 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "read"
+        ],
+        "operationId": "createTrip",
+        "summary": "Start a new trip from the app. Anyone who has joined the group can.",
+        "description": "Pick a resort and dates. Idempotent on `id` (client-generated). A\ngroup's trips may not overlap, since everything is filed under the\ntrip that covers its date: an overlap returns `409` `trip_overlap`\nnaming the other trip.\n",
+        "security": [
+          {
+            "riderToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TripIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created (or already created).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trip"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Overlaps another trip of the group (`trip_overlap`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/Invalid"
+          }
+        }
+      }
+    },
+    "/api/trips/{id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TripId"
+        }
+      ],
+      "patch": {
+        "tags": [
+          "read"
+        ],
+        "operationId": "updateTrip",
+        "summary": "Change a trip's resort or dates. Anyone in the group can.",
+        "description": "Same overlap rule as create. Data already recorded stays filed under\nthis trip. The resort can only change while the trip has no data\n(`409` `trip_has_data`); dates can always change.\n",
+        "security": [
+          {
+            "riderToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TripUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trip"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Overlap (`trip_overlap`) or resort change on a trip with data (`trip_has_data`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/Invalid"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "read"
+        ],
+        "operationId": "deleteTrip",
+        "summary": "Remove a trip that has no data yet (a typo, plans changed).",
+        "security": [
+          {
+            "riderToken": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The trip already has data (`trip_has_data`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resorts": {
+      "get": {
+        "tags": [
+          "read"
+        ],
+        "operationId": "listResorts",
+        "summary": "Resorts this server has maps for, to pick from when starting a trip.",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "resorts"
+                  ],
+                  "properties": {
+                    "resorts": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ResortSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/trips/{id}/days/{date}": {
@@ -1617,6 +1803,8 @@
               "name_taken",
               "color_taken",
               "outside_trip",
+              "trip_overlap",
+              "trip_has_data",
               "spec_conflict",
               "offset_mismatch",
               "checksum_mismatch",
@@ -1907,6 +2095,50 @@
               "past"
             ],
             "description": "Relative to today in the resort's timezone."
+          }
+        }
+      },
+      "TripIn": {
+        "type": "object",
+        "required": [
+          "id",
+          "resort_id",
+          "start_date",
+          "end_date"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "resort_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "description": "First ski day, resort-local."
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date",
+            "description": "Last ski day, inclusive. Not before start_date; at most 60 days after it."
+          }
+        }
+      },
+      "TripUpdate": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "resort_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date"
           }
         }
       },
