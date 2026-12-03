@@ -52,6 +52,19 @@ class MediaRulesTest {
         assertEquals(MediaRules.Placement.Skip, MediaRules.placement(45.1 to -115.2, null, 500.0))
     }
 
+    /** Contract 0.5.2: track, events and previews go as they are recorded on any network; only originals wait for wifi. */
+    @Test fun trackUploadsAsItGoesOnAnyNetwork() {
+        assertFalse(UploadRules.trackNeedsWifi(cellToggle = false))
+        assertFalse(UploadRules.trackNeedsWifi(cellToggle = true))
+        assertTrue(UploadRules.originalsNeedWifi(cellToggle = false))
+        assertFalse(UploadRules.originalsNeedWifi(cellToggle = true))
+        // Flushed every batch_max_points or 5 minutes, whichever comes first.
+        assertFalse(UploadRules.flushDue(pointsSince = 100, msSince = 60_000, batchMaxPoints = 3600))
+        assertTrue(UploadRules.flushDue(pointsSince = 3600, msSince = 60_000, batchMaxPoints = 3600))
+        assertTrue(UploadRules.flushDue(pointsSince = 100, msSince = UploadRules.TRACK_FLUSH_MS, batchMaxPoints = 3600))
+        assertFalse("nothing new, nothing to send", UploadRules.flushDue(pointsSince = 0, msSince = 3_600_000, batchMaxPoints = 3600))
+    }
+
     @Test fun originalsOnlyWhenTheyMayBeSentAndNeverFillingThePhone() {
         assertTrue(MediaRules.mayPrepareOriginal(unmetered = true, cellAllowed = false))
         assertTrue(MediaRules.mayPrepareOriginal(unmetered = false, cellAllowed = true))

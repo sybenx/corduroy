@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import cc.aaro.corduroy.core.Json
 import cc.aaro.corduroy.core.Quarantine
+import cc.aaro.corduroy.core.UploadRules
 import cc.aaro.corduroy.data.Api
 import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.data.TrackDb
@@ -22,17 +23,25 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Detailed track upload. Points wait in the local database and go up in gzip
- * NDJSON batches on wifi (or any network when the rider allows cell). A batch
- * keeps its id across retries, and its rows are deleted only after a 200.
- * State events are tiny and go on any network.
+ * Uploads (contract 0.5.2). Track points go up as they are recorded, in gzip
+ * NDJSON batches over any network; a batch keeps its id across retries and
+ * its rows are deleted only after a 200. State events and photo previews go
+ * on any network too. Only full-size photos and videos wait for wifi, unless
+ * the rider turns on "Upload photos and videos over cell".
  */
 object Uploads {
-    private fun pointsConstraints(context: Context) = Constraints.Builder()
-        .setRequiredNetworkType(if (Prefs(context).cellUpload) NetworkType.CONNECTED else NetworkType.UNMETERED)
+    private fun network(needsWifi: Boolean) = Constraints.Builder()
+        .setRequiredNetworkType(if (needsWifi) NetworkType.UNMETERED else NetworkType.CONNECTED)
         .build()
 
-    /** Upload soon. [replace] re-reads the wifi/cell choice for work already waiting. */
+    private fun pointsConstraints(context: Context) = network(UploadRules.trackNeedsWifi(Prefs(context).cellUpload))
+
+    private fun originalsConstraints(context: Context) = network(UploadRules.originalsNeedWifi(Prefs(context).cellUpload))
+
+    /**
+     * Upload soon. [replace] swaps out work already waiting, such as a batch
+     * queued by 0.3.0 that still waited for wifi.
+     */
     fun kickPoints(context: Context, replace: Boolean = false) {
         val req = OneTimeWorkRequestBuilder<PointsWorker>()
             .setConstraints(pointsConstraints(context))
@@ -61,15 +70,15 @@ object Uploads {
 
     fun kickMediaOriginals(context: Context, replace: Boolean = false) {
         val req = OneTimeWorkRequestBuilder<cc.aaro.corduroy.media.MediaOriginalWorker>()
-            .setConstraints(pointsConstraints(context))
+            .setConstraints(originalsConstraints(context))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context)
             .enqueueUniqueWork("media-originals", if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
     }
 
-    /** Backstop in case a one-off upload was lost: every hour, same network rule. */
-    fun schedulePeriodic(context: Context, update: Boolean = false) {
+    /** Backstop in case a one-off upload was lost: every hour, any network. Updated in place, so an old wifi-only one is replaced. */
+    fun schedulePeriodic(context: Context, update: Boolean = true) {
         val req = PeriodicWorkRequestBuilder<PointsWorker>(1, TimeUnit.HOURS)
             .setConstraints(pointsConstraints(context))
             .build()

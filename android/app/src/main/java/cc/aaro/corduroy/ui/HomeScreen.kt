@@ -326,9 +326,10 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Upload over cell data")
+                        Text("Upload photos and videos over cell")
                         Text(
-                            if (cell) "Track uploads as you go" else "Track waits for wifi. The map still updates live.",
+                            "Your track always uploads as you go." +
+                                if (cell) "" else " Full-size photos and videos wait for wifi.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp,
                         )
@@ -336,10 +337,8 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                     Switch(checked = cell, onCheckedChange = {
                         cell = it
                         prefs.cellUpload = it
-                        DebugLog.log("Cell upload ${if (it) "on" else "off"}")
-                        Uploads.kickPoints(context, replace = true)
+                        DebugLog.log("Photos and videos over cell ${if (it) "on" else "off"}")
                         Uploads.kickMediaOriginals(context, replace = true)
-                        Uploads.schedulePeriodic(context, update = true)
                     })
                 }
             }
