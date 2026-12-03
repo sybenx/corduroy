@@ -1,15 +1,16 @@
 # Contract requests from the iPhone tracker
 
-`schema/openapi.yaml` is unchanged by the iPhone work. The app is built against contract 0.8.3
-and still works with a 0.7.1 server (a missing `group_code`, `waiting_check_s` or
-`drive_by_climb_m` falls back to the typed code and the contract's defaults).
+`schema/openapi.yaml` is unchanged by the iPhone work. The app is built against contract 0.8.5
+and still works with a 0.7.1 server (a missing `group_code`, `waiting_check_s`,
+`drive_by_climb_m` or `drive_by_dwell_s` falls back to the typed code and the contract's defaults).
 
 Settled and retired: the movement and paused-check tunables (0.3.0), battery rules while charging
 and at-or-below, START after day over or with an unreadable trip, paused riders going stale (a ping
 after every paused check, `paused_stale_after_s`), the clarifications on the recent fix, late
 day-over, `low_power` changes and START with a poor fix, `fault` repeating on every ping while it
 lasts (0.3.3), the jump thresholds as tunables (0.3.3), the group's palette on `Group` (0.6.1), and
-Waiting, drive-bys, Start anyway and the group code on `Me` (0.8.0 to 0.8.3). The iPhone follows the
+Waiting, drive-bys, Start anyway and the group code on `Me` (0.8.0 to 0.8.3), and the drive-by dwell,
+the rough-fix START and one meaning of "good fix" (0.8.5). The iPhone follows the
 `Tunables` rules, including "Photos and videos" (0.3.4), as written.
 
 Still open, in priority order. Until each lands, the iPhone does what it says under "iPhone today".

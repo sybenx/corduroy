@@ -91,11 +91,12 @@ final class WaitingTests: XCTestCase {
     }
 
     func testRoughFixInsideDoesNotArrive() {
+        // Rough: worse than outside_min_accuracy_m (50 m).
         let h = Harness()
         h.startWaiting()
         h.clear()
         while h.m.s.window == nil { h.advance(1); h.tick() }
-        h.advance(3); h.feedHere(acc: 40)
+        h.advance(3); h.feedHere(acc: 60)
         XCTAssertEqual(h.m.state, .waiting, "only a good fix counts")
         XCTAssertNotNil(h.m.s.window, "the check goes on looking for one")
         h.advance(30); h.tick()
@@ -114,6 +115,40 @@ final class WaitingTests: XCTestCase {
         h.advance(60); h.feedHere(acc: 10)
         XCTAssertEqual(h.m.state, .riding)
         XCTAssertEqual(h.transitions.last?.2.kind, .arrived)
+    }
+
+    func testFixesUpToOutsideMinAccuracyArrive() {
+        // 0.8.5: a good fix is one no worse than outside_min_accuracy_m (50 m); good_fix_accuracy_m
+        // (20 m) only ends a check early. In a gondola cabin or a lodge nothing gets sharper than 40 m.
+        let check = Harness()
+        check.startWaiting()
+        while check.m.s.window == nil { check.advance(1); check.tick() }
+        for _ in 0..<29 {
+            check.advance(1); check.feedHere(acc: 40)
+        }
+        XCTAssertEqual(check.m.state, .waiting, "a 40 m fix does not end the check early")
+        XCTAssertNotNil(check.m.s.window)
+        check.advance(1); check.tick()
+        XCTAssertEqual(check.m.state, .riding, "the check's best fix, 40 m inside, arrives at its deadline")
+        XCTAssertEqual(check.transitions.last?.2.kind, .arrived)
+        XCTAssertTrue(check.m.s.fromWaiting)
+        XCTAssertEqual(check.records.count, 1, "and is recorded")
+
+        let between = Harness()
+        between.startWaiting()
+        between.advance(60); between.feedHere(acc: 45)
+        XCTAssertEqual(between.m.state, .riding, "a 45 m fix between checks arrives too")
+        XCTAssertNotNil(between.pings.last?.fix)
+
+        let edge = Harness()
+        edge.startWaiting()
+        edge.advance(60); edge.feedHere(acc: 50)
+        XCTAssertEqual(edge.m.state, .riding, "no worse than 50 m")
+        let rough = Harness()
+        rough.startWaiting()
+        rough.advance(200); rough.feedHere(acc: 51)
+        XCTAssertEqual(rough.m.state, .waiting, "51 m is rough: it only brings a check forward")
+        XCTAssertEqual(rough.m.s.window?.purpose, .check)
     }
 
     func testRoughFixNearAResortBringsTheCheckForward() {
@@ -420,6 +455,7 @@ final class WaitingTests: XCTestCase {
     }
 
     func testRoughFixesDoNotCountTowardALiftRide() {
+        // Rough: worse than outside_min_accuracy_m (50 m), though still recorded (up to 100 m).
         let h = Harness()
         h.startWaiting()
         let base = TrackerMachine.pressureAltitude(750)
@@ -427,9 +463,28 @@ final class WaitingTests: XCTestCase {
         for i in 1...240 {
             h.advance(1)
             h.tick()
-            h.feedHere(north: Double(i) * 4, acc: 30, alt: 2500 + Double(i), p: hPa(base + Double(i)))
+            h.feedHere(north: Double(i) * 4, acc: 60, alt: 2500 + Double(i), p: hPa(base + Double(i)))
         }
         XCTAssertFalse(h.m.s.sawLiftRide, "only good fixes count")
+    }
+
+    func testFixesUpToOutsideMinAccuracyCountTowardALiftRide() {
+        // 0.8.5: the climb's good fixes are the outside rule's, no worse than 50 m (a phone deep in
+        // a pocket on a chairlift), not good_fix_accuracy_m.
+        let h = Harness()
+        h.startWaiting()
+        let base = TrackerMachine.pressureAltitude(750)
+        h.checkAt(acc: 45)
+        while h.m.state == .waiting { h.advance(1); h.tick() }  // a 45 m fix arrives at the check's end
+        XCTAssertEqual(h.m.state, .riding)
+        XCTAssertEqual(h.m.s.lowestBaroAltM ?? 0, base, accuracy: 0.01, "the arrival's 45 m fix sets the lowest point")
+        for i in 1...240 {
+            h.advance(1)
+            h.tick()
+            h.feedHere(north: Double(i) * 4, acc: i.isMultiple(of: 2) ? 30 : 50, alt: 2500 + Double(i) * 0.5,
+                       p: hPa(base + Double(i) * 0.5))
+        }
+        XCTAssertTrue(h.m.s.sawLiftRide)
     }
 
     func testDriveByWhilePaused() {
@@ -454,6 +509,157 @@ final class WaitingTests: XCTestCase {
         h.run(seconds: 600) { i in (0, Double(i) * 25) }
         XCTAssertEqual(h.m.state, .stopped)
         XCTAssertEqual(h.m.s.stopReason, .boundary)
+    }
+
+    // MARK: - Drive-by dwell (0.8.5)
+
+    func testDwellInTheResortMakesTheSessionReal() {
+        // A beginner day: nothing climbs 100 m, but a quarter of an hour at the resort is no drive-by.
+        let h = Harness()
+        h.startWaiting()
+        h.checkAt()
+        h.run(seconds: 800) { _ in (0, 0) }  // at the base: Riding, then Paused
+        XCTAssertEqual(h.m.state, .paused, "Paused counts too")
+        XCTAssertEqual(h.m.s.dwellMs, 800_000)
+        XCTAssertFalse(h.m.s.dwelled)
+        XCTAssertFalse(h.m.s.sawLiftRide)
+
+        // Leaving now (another minute inside on the way out) is still a drive-by...
+        let early = Harness(config: h.m.config, now: h.now, state: h.m.s)
+        early.run(seconds: 600) { i in (0, Double(i) * 25) }
+        XCTAssertEqual(early.m.state, .waiting)
+        XCTAssertEqual(early.transitions.last?.2.kind, .droveBy)
+
+        // ...but after drive_by_dwell_s (900 s by default) inside, leaving ends the day.
+        h.run(seconds: 99) { _ in (0, 0) }
+        XCTAssertFalse(h.m.s.dwelled)
+        h.run(seconds: 1) { _ in (0, 0) }
+        XCTAssertTrue(h.m.s.dwelled)
+        h.clear()
+        h.run(seconds: 600) { i in (0, Double(i) * 25) }
+        XCTAssertEqual(h.m.state, .stopped)
+        XCTAssertEqual(h.m.s.stopReason, .boundary)
+        XCTAssertEqual(h.notifies, [.boundary])
+    }
+
+    func testDwellAddsUpAndSkipsTheTimeTheOutsideTimerRuns() {
+        let h = Harness()
+        h.startWaiting()
+        h.checkAt()
+        h.run(seconds: 500) { _ in (0, 0) }
+        XCTAssertEqual(h.m.s.dwellMs, 500_000)
+        // Out past the buffer for 200 s, less than outside_stop_s, then back in.
+        h.advance(1); h.feedHere(east: 2000)
+        XCTAssertNotNil(h.m.s.outsideSince)
+        for _ in 0..<200 { h.advance(1); h.tick() }
+        h.advance(1); h.feedHere()
+        XCTAssertNil(h.m.s.outsideSince)
+        XCTAssertEqual(h.m.s.dwellMs, 501_000, "the 201 s the outside timer ran are not counted")
+        h.run(seconds: 398) { _ in (0, 0) }
+        XCTAssertFalse(h.m.s.dwelled)
+        h.run(seconds: 1) { _ in (0, 0) }
+        XCTAssertTrue(h.m.s.dwelled, "500 + 1 + 399 s inside")
+    }
+
+    func testDwellComesFromTheServerAndDefaultsTo900() {
+        XCTAssertNil(TestResort.tunables().driveByDwellS)
+        XCTAssertEqual(TestResort.tunables().driveByDwell, 900, "a server that leaves drive_by_dwell_s out means 900 s")
+        var t = TestResort.tunables()
+        t.driveByDwellS = 60
+        let h = Harness(config: TestResort.config(tunables: t))
+        h.startWaiting()
+        h.checkAt()
+        h.run(seconds: 59) { _ in (0, 0) }
+        XCTAssertFalse(h.m.s.dwelled)
+        h.run(seconds: 1) { _ in (0, 0) }
+        XCTAssertTrue(h.m.s.dwelled)
+    }
+
+    func testDwellCountsTheTimeAwayAsTheOutsideTimerStood() throws {
+        let h = Harness()
+        h.startWaiting()
+        h.checkAt()
+        h.run(seconds: 600) { _ in (0, 0) }
+        let inside = try JSONDecoder().decode(MachineState.self, from: JSONEncoder().encode(h.m.s))
+        let r = Harness(now: h.now + 400_000, state: inside)
+        r.m.restore(now: r.now)
+        r.collect()
+        XCTAssertTrue(r.m.s.dwelled, "the app was gone 400 s with the outside timer off: 600 + 400 s")
+
+        h.advance(1); h.feedHere(east: 2000)  // a good fix outside starts the outside timer
+        let outside = try JSONDecoder().decode(MachineState.self, from: JSONEncoder().encode(h.m.s))
+        let o = Harness(now: h.now + 400_000, state: outside)
+        o.m.restore(now: o.now)
+        o.collect()
+        XCTAssertFalse(o.m.s.dwelled)
+        XCTAssertEqual(o.m.s.dwellMs, 601_000, "gone with the outside timer running: not counted")
+        o.run(seconds: 299) { _ in (0, 0) }
+        XCTAssertTrue(o.m.s.dwelled, "counting again from the relaunch")
+    }
+
+    func testSessionStartedInsideHasNoDwellToCount() {
+        let h = Harness()
+        XCTAssertNil(h.start())
+        h.run(seconds: 60) { _ in (0, 0) }
+        XCTAssertEqual(h.m.s.dwellMs, 0, "only a session begun from Waiting needs it")
+        XCTAssertFalse(h.m.mayBeDriveBy)
+    }
+
+    // MARK: - Rough-fix START (0.8.5)
+
+    func testRoughFixStartBeginsAsFromWaiting() {
+        let h = Harness()
+        // 200 m past the buffer on a fix good only to 300 m: maybe inside, maybe a car driving past.
+        XCTAssertNil(h.start(east: 1700, acc: 300))
+        XCTAssertEqual(h.m.state, .riding)
+        XCTAssertTrue(h.m.s.fromWaiting, "the drive-by rule applies")
+        let wire = h.out.filter { if case .log = $0 { return false } else { return true } }
+        guard case .leadPing(let wait)? = wire.first else { return XCTFail("the waiting ping goes first: \(wire)") }
+        XCTAssertEqual(wait.state, .waiting)
+        XCTAssertNil(wait.fix)
+        XCTAssertNil(wait.resortId)
+        XCTAssertNil(wait.reason)
+        XCTAssertEqual(wait.t, h.now)
+        XCTAssertEqual(wire.filter { if case .leadPing = $0 { return true } else { return false } }.count, 1)
+        XCTAssertEqual(h.events.map(\.state), [.riding], "then the usual start of riding, no waiting state event")
+        XCTAssertEqual(h.events.first?.resortId, TestResort.resortID)
+        XCTAssertEqual(h.events.first?.t, h.now)
+        XCTAssertTrue(h.pings.isEmpty, "the riding ping waits for a fix inside")
+        h.clear()
+        h.advance(1); h.feedHere(east: 1400)
+        XCTAssertEqual(h.pings.map(\.state), [.riding])
+        XCTAssertNotNil(h.pings.first?.fix)
+        XCTAssertEqual(h.pings.first?.resortId, TestResort.resortID)
+    }
+
+    func testRoughFixStartDrivingPastGoesBackToWaiting() {
+        let h = Harness()
+        XCTAssertNil(h.start(east: 1700, acc: 300))
+        h.clear()
+        // The GPS settles: the car is on the road east of Test Peak, heading away.
+        h.run(seconds: 600) { i in (0, 1700 + Double(i) * 25) }
+        XCTAssertEqual(h.m.state, .waiting, "a drive-by, not a stop")
+        XCTAssertEqual(h.transitions.last?.2.kind, .droveBy)
+        XCTAssertTrue(h.notifies.isEmpty)
+        XCTAssertEqual(h.events.last?.state, .waiting)
+        XCTAssertEqual(h.events.last?.resortId, TestResort.resortID)
+        XCTAssertEqual(h.pings.last?.state, .waiting)
+        XCTAssertTrue(h.records.isEmpty, "nothing inside was ever recorded")
+    }
+
+    func testStartOnAFixCenteredInsideIsAnOrdinaryStart() {
+        let inside = Harness()
+        XCTAssertNil(inside.start(east: 1400, acc: 300), "400 m past the boundary: inside the 500 m buffer")
+        XCTAssertEqual(inside.m.state, .riding)
+        XCTAssertFalse(inside.m.s.fromWaiting)
+        XCTAssertFalse(inside.out.contains { if case .leadPing = $0 { return true } else { return false } })
+        let good = Harness()
+        XCTAssertNil(good.start(east: 1520, acc: 50))
+        XCTAssertEqual(good.m.state, .waiting, "a good fix 20 m past the buffer is outside: no slack")
+        let rough = Harness()
+        XCTAssertNil(rough.start(east: 1520, acc: 60))
+        XCTAssertEqual(rough.m.state, .riding, "a rough one may be inside")
+        XCTAssertTrue(rough.m.s.fromWaiting)
     }
 
     // MARK: - Start anyway (0.8.1)
@@ -504,10 +710,46 @@ final class WaitingTests: XCTestCase {
         XCTAssertEqual(h.m.riderDate(h.now), "2026-12-08", "before any session: the phone's date")
         XCTAssertNil(h.start())
         XCTAssertEqual(h.m.riderDate(h.now), "2026-12-09", "in a session: the resort's date")
+        h.stop()
+        XCTAssertEqual(h.m.riderDate(h.now), "2026-12-08", "after it: the phone's date again")
         let w = Harness(now: ms(2026, 12, 9, 1, 0))
         w.m.phoneZone = TimeZone(identifier: "Pacific/Honolulu")!
         w.startWaiting()
         XCTAssertEqual(w.m.riderDate(w.now), "2026-12-08", "while waiting: the phone's date")
+    }
+
+    func testStartAnywayIsDatedByThePhoneNotTheLastResort() {
+        // 1:00 AM in Denver is still the evening before in Honolulu, where this phone's clock is set.
+        let h = Harness(now: ms(2026, 12, 9, 1, 0))
+        h.m.phoneZone = TimeZone(identifier: "Pacific/Honolulu")!
+        XCTAssertNil(h.start())
+        h.battery(9)
+        XCTAssertEqual(h.m.s.stopReason, .lowBattery)
+        h.m.allowLowBattery(now: h.now)
+        XCTAssertEqual(h.m.s.batteryStopOffDate, "2026-12-08", "the phone's date, not the last resort's")
+        // Start anyway away from the resort: Waiting goes by the phone's date, so it holds.
+        XCTAssertNil(h.start(east: 6000))
+        XCTAssertEqual(h.m.state, .waiting)
+        h.battery(8)
+        XCTAssertEqual(h.m.state, .waiting, "no battery stop right after Start anyway")
+        // Arriving at Test Peak, where it is already the next day: it still holds.
+        h.checkAt()
+        XCTAssertEqual(h.m.state, .riding)
+        h.battery(7)
+        XCTAssertEqual(h.m.state, .riding)
+
+        // Start anyway at the resort itself, right after its battery stop.
+        let r = Harness(now: ms(2026, 12, 9, 1, 0))
+        r.m.phoneZone = TimeZone(identifier: "Pacific/Honolulu")!
+        r.start()
+        r.battery(9)
+        r.m.allowLowBattery(now: r.now)
+        XCTAssertNil(r.start())
+        r.battery(8)
+        XCTAssertEqual(r.m.state, .riding, "in a session at a resort a day ahead, the phone's date still counts")
+        r.stop()
+        r.now = ms(2026, 12, 10, 8, 0)
+        XCTAssertEqual(r.start(), .batteryLow(pct: 8), "and the next day the stop rule is back")
     }
 
     func testMachineStateWithTheNewFieldsSurvivesDisk() throws {
@@ -515,9 +757,25 @@ final class WaitingTests: XCTestCase {
         h.startWaiting()
         h.m.allowLowBattery(now: h.now)
         h.checkAt()
+        h.run(seconds: 30) { _ in (0, 0) }
         let back = try JSONDecoder().decode(MachineState.self, from: JSONEncoder().encode(h.m.s))
         XCTAssertEqual(back, h.m.s)
         XCTAssertTrue(back.fromWaiting)
         XCTAssertEqual(back.batteryStopOffDate, "2026-12-08")
+        XCTAssertEqual(back.dwellMs, 30_000)
+        XCTAssertEqual(back.dwellCountedTo, h.now)
+
+        // A state file from before 0.8.5 has no dwell yet: it counts from the session's start, so a
+        // real day stays a day.
+        var older = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(h.m.s)) as? [String: Any])
+        for key in ["dwellMs", "dwellCountedTo", "dwelled"] { XCTAssertNotNil(older.removeValue(forKey: key)) }
+        let old = try JSONDecoder().decode(MachineState.self, from: JSONSerialization.data(withJSONObject: older))
+        XCTAssertEqual(old.dwellMs, 0)
+        XCTAssertNil(old.dwellCountedTo)
+        XCTAssertFalse(old.dwelled)
+        XCTAssertTrue(old.fromWaiting)
+        let r = Harness(now: h.now, state: old)
+        r.advance(10); r.tick()
+        XCTAssertEqual(r.m.s.dwellMs, 40_000, "30 s before the save and 10 s after")
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for the Corduroy server, for testing the iPhone tracker in the simulator.
 
-Speaks just the calls the tracker makes (schema/openapi.yaml 0.8.3): group/riders, join,
+Speaks just the calls the tracker makes (schema/openapi.yaml 0.8.5): group/riders, join,
 tracker/config, live, events, points/batch, the chunked media upload (POST /api/media, HEAD and
 PATCH /api/media/{id}/{variant}), the rider's own details (GET/PATCH /api/me, PUT/DELETE
 /api/me/avatar, GET /api/group), and run and lift status (POST/GET /api/resorts/{id}/status).
@@ -62,7 +62,7 @@ TUNABLES = {
     "move_radius_m": 30, "move_speed_mps": 1.5, "good_fix_accuracy_m": 20, "record_max_accuracy_m": 100,
     "paused_check_min_s": 5, "paused_check_max_s": 20, "gps_window_s": 10, "start_fix_timeout_s": 20,
     "watchdog_s": 600, "jump_freefall_g": 0.35, "jump_contact_g": 0.6, "jump_max_airtime_ms": 4000,
-    "waiting_check_s": 10, "drive_by_climb_m": 100,
+    "waiting_check_s": 10, "drive_by_climb_m": 100, "drive_by_dwell_s": 120,
 }
 FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
           "restart_blocked", "app_closed")

@@ -95,9 +95,10 @@ struct Tunables: Codable, Equatable {
     var gpsWindowS: Int?
     var startFixTimeoutS: Int?
     var watchdogS: Int?
-    // Optional in the contract (0.8.0, 0.8.1): Waiting and the drive-by rule.
+    // Optional in the contract (0.8.0, 0.8.1, 0.8.5): Waiting and the drive-by rule.
     var waitingCheckS: Int?
     var driveByClimbM: Double?
+    var driveByDwellS: Int?
     // Optional in the contract (0.3.3): the jump detector's thresholds.
     var jumpFreefallG: Double?
     var jumpContactG: Double?
@@ -128,6 +129,7 @@ struct Tunables: Codable, Equatable {
         case watchdogS = "watchdog_s"
         case waitingCheckS = "waiting_check_s"
         case driveByClimbM = "drive_by_climb_m"
+        case driveByDwellS = "drive_by_dwell_s"
         case jumpFreefallG = "jump_freefall_g"
         case jumpContactG = "jump_contact_g"
         case jumpMaxAirtimeMs = "jump_max_airtime_ms"
@@ -147,6 +149,7 @@ enum TunableDefaults {
     static let watchdogS = 600
     static let waitingCheckS = 300
     static let driveByClimbM = 100.0
+    static let driveByDwellS = 900
     static let jumpFreefallG = 0.35
     static let jumpContactG = 0.6
     static let jumpMaxAirtimeMs = 4000
@@ -164,6 +167,7 @@ extension Tunables {
     var watchdog: Int { max(60, watchdogS ?? TunableDefaults.watchdogS) }
     var waitingCheck: Int { max(1, waitingCheckS ?? TunableDefaults.waitingCheckS) }
     var driveByClimb: Double { max(0, driveByClimbM ?? TunableDefaults.driveByClimbM) }
+    var driveByDwell: Int { max(0, driveByDwellS ?? TunableDefaults.driveByDwellS) }
 
     /// What the jump detector needs, from the server where it says so.
     var jumpSettings: JumpDetector.Settings {

@@ -84,6 +84,8 @@ final class CodecTests: XCTestCase {
         XCTAssertEqual(c.tunables.liveIntervalS, 45)
         XCTAssertNil(c.tunables.moveRadiusM)
         XCTAssertEqual(c.tunables.moveRadius, TunableDefaults.moveRadiusM)
+        XCTAssertNil(c.tunables.driveByDwellS)
+        XCTAssertEqual(c.tunables.driveByDwell, 900, "0.8.5's drive_by_dwell_s defaults when left out")
         let noTrip = #"{"rider_id":"x","server_time":1,"resorts":[],"tunables":\#(String(json.split(separator: "\"tunables\":")[1].dropLast()))}"#
         let c2 = try JSONDecoder().decode(TrackerConfig.self, from: Data(noTrip.utf8))
         XCTAssertNil(c2.trip, "nobody rode today yet: no trip, START still works")
@@ -94,11 +96,14 @@ final class CodecTests: XCTestCase {
         var t = TestResort.tunables()
         t.moveRadiusM = 45
         t.pausedCheckMaxS = 120
+        t.driveByDwellS = 600
         let back = try JSONDecoder().decode(Tunables.self, from: try JSONEncoder().encode(t))
         XCTAssertEqual(back.moveRadius, 45)
         XCTAssertEqual(back.pausedCheckMax, 120)
+        XCTAssertEqual(back.driveByDwell, 600)
         let raw = String(decoding: try JSONEncoder().encode(t), as: UTF8.self)
         XCTAssertTrue(raw.contains("\"move_radius_m\""))
+        XCTAssertTrue(raw.contains("\"drive_by_dwell_s\":600"))
     }
 
     func testLivePingEncoding() throws {

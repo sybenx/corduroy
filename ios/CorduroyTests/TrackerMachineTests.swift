@@ -57,6 +57,7 @@ final class TrackerMachineTests: XCTestCase {
         // 200 m past the buffer, but the fix is only good to 300 m: could be inside, so START works.
         XCTAssertNil(h.start(east: 1700, acc: 300))
         XCTAssertEqual(h.m.state, .riding)
+        XCTAssertTrue(h.m.s.fromWaiting, "0.8.5: as if arriving from waiting, since it may be a drive-by")
         XCTAssertTrue(h.records.isEmpty, "that fix is outside, so it is not recorded")
         XCTAssertTrue(h.pings.isEmpty, "no inside fix yet, so the riding ping waits")
         XCTAssertTrue(h.m.s.pingPending)

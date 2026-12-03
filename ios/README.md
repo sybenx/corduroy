@@ -126,7 +126,7 @@ One light screen with the Hesh art at the top. The iPhone records; the map lives
 | State | GPS | Moves on when |
 | --- | --- | --- |
 | Off | off | Start skiing, anywhere: Riding inside a resort Hesh has a map for (boundary plus buffer), else Waiting |
-| Waiting | about 100 m, a best-accuracy check every `waiting_check_s` | a good fix inside a resort whose day isn't over: Riding; every resort's day over: Stopped |
+| Waiting | about 100 m, a best-accuracy check every `waiting_check_s` | a good fix (no worse than `outside_min_accuracy_m`) inside a resort whose day isn't over: Riding; every resort's day over: Stopped |
 | Riding | best accuracy, about 1 fix a second | no movement for `pause_after_still_s`: Paused |
 | Paused | coarse only, short GPS checks | movement: Riding, no tap needed |
 | Stopped | off | Start skiing only |
@@ -145,11 +145,20 @@ you're on the way. Arriving inside a resort whose day isn't over starts Riding t
 no tap. Cancel sends just the stopped ping. When every resort's day is over, Waiting stops with
 `day_over`.
 
-**Drive-bys** (0.8.1). A session begun from Waiting counts as a ski day from the first lift ride: a
-good fix inside the resort at least `drive_by_climb_m` above the session's lowest one, by barometer,
-else by GPS (only fixes inside count: roads climb away from resorts too). Leaving before that goes
-back to Waiting with a state event naming the resort just left, so the server can set that stretch
-aside. Leaving after it stops as below.
+**Good fix** (0.8.5): accuracy no worse than `outside_min_accuracy_m`, for arriving while Waiting,
+the outside stop, movement by distance and the lift ride below. `good_fix_accuracy_m` is only the
+sharper bar that ends a GPS check early (and that a speed reading needs), so a 40 m fix in a
+gondola cabin or a lodge still arrives.
+
+**Drive-bys** (0.8.1, 0.8.5). A session begun from Waiting counts as a ski day from the first lift
+ride (a good fix inside the resort at least `drive_by_climb_m` above the session's lowest one, by
+barometer, else by GPS; only fixes inside count, roads climb away from resorts too) or once it has
+spent `drive_by_dwell_s` inside, Riding and Paused added up, whenever the outside timer isn't
+running (a beginner day on the magic carpet). Leaving before that goes back to Waiting with a state
+event naming the resort just left, so the server can set that stretch aside. Leaving after it
+stops as below. A Start on a rough fix that is inside only thanks to its error counts as begun from
+Waiting too: its waiting ping goes first and alone, and the riding state event and pings go once
+that ping is answered (a waiting ping that can't be sent is dropped, never sent after them).
 
 Recording stops for exactly four reasons: clearly outside the resort plus buffer for
 `outside_stop_s` (only fixes better than `outside_min_accuracy_m` count; one bad fix does nothing;
@@ -172,8 +181,9 @@ stored or sent.
 - **Battery** at or below `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the
   GPS off in between, and `low_power` on pings (the battery saver card says so). At or below
   `battery_stop_pct` recording stops with `low_battery`, so the phone can still call or text.
-  **Start anyway** turns that stop off until the rider's local day ends (contract 0.8.1); the saver
-  still applies. While charging, neither battery rule applies.
+  **Start anyway** turns that stop off until the rider's local day ends (contract 0.8.1): the
+  session resort's date while recording, the phone's own otherwise, so it is never dated by the last
+  session's resort. The saver still applies. While charging, neither battery rule applies.
 - Start skiing refuses only when it can't work: battery at or below `battery_stop_pct` (with Start
   anyway), every resort's day already over, no config from the server yet, no resort maps at all,
   or the resort's setup (timezone, lifts-close) can't be read. A refusal for battery or day over
@@ -324,8 +334,9 @@ changes, pings, uploads, permission changes, relaunches). Useful lines:
 
 - `state riding -> paused: still after 120 s`, `state paused -> riding: moved 84 m`
 - `waiting check: ±12 m fix, not at an open resort; next in 60 s`, `state waiting -> riding`
-- `left Test Peak before a lift ride: waiting again` (a drive-by), `first lift ride: 140 m up by
-  barometer; leaving the resort now ends the day`
+- `left Test Peak before a lift ride, 3 min there: waiting again` (a drive-by), `first lift ride:
+  140 m up by barometer; leaving the resort now ends the day`, `15 min at Test Peak; leaving it now
+  ends the day`
 - `Start anyway: no battery stop for the rest of 2026-12-03`
 - `gps keepAlive -> high` (a GPS check starts), `GPS check: ±5 m fix, no movement; next in 40 s`
 - `restart-on-move on` (relaunch backstop armed), `left the pause spot region`

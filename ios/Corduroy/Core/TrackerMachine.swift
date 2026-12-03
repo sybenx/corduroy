@@ -7,8 +7,9 @@ import Foundation
 //
 // States: Off -> START -> Riding <-> Paused -> Stopped (only START restarts).
 // START away from every resort goes to Waiting instead (0.8.0), which goes to Riding on reaching
-// one. A session begun from Waiting that leaves its resort before the first lift ride goes back to
-// Waiting (the drive-by rule, 0.8.1).
+// one. A session begun from Waiting (or on a rough-fix START, 0.8.5) that leaves its resort before
+// it counts as real, by a first lift ride or `drive_by_dwell_s` inside, goes back to Waiting (the
+// drive-by rule, 0.8.1).
 // Stops happen for exactly four reasons: boundary, day_over, user, low_battery.
 
 struct BatteryReading: Codable, Equatable {
@@ -118,6 +119,10 @@ enum TrackerOutput: Equatable {
     case record(Fix)
     /// Send this live ping now.
     case ping(LivePing)
+    /// Send this live ping first and alone: a rough-fix START's `waiting` ping (0.8.5). Pings and
+    /// uploads after it wait until it is answered (`PingGate`); if it can't be sent it is dropped,
+    /// never sent after them.
+    case leadPing(LivePing)
     /// Queue this state event for upload.
     case event(EventIn)
     /// Show the "tracking ended" notification (never for STOP).
@@ -125,6 +130,50 @@ enum TrackerOutput: Equatable {
     case transition(from: TrackerState, to: TrackerState, note: TransitionNote)
     case lowPowerChanged(Bool)
     case log(String)
+}
+
+/// The wire order of a rough-fix START (0.8.5): its `waiting` ping goes out alone, and the riding
+/// state event and pings only once that ping is answered. Pings and uploads asked for meanwhile wait
+/// here, then go in order. A waiting ping that fails is dropped, never sent after them. Pure, so it
+/// is unit tested; the uploader does the sending.
+struct PingGate: Equatable {
+    /// A lead ping is out and not answered yet.
+    private(set) var holding = false
+    private(set) var heldPings: [LivePing] = []
+    private(set) var uploadHeld = false
+    private(set) var batchesHeld = false
+
+    /// A lead ping is about to go: hold everything after it. False when one is already out: then
+    /// the new one is dropped rather than sent after what the first one holds.
+    mutating func lead() -> Bool {
+        guard !holding else { return false }
+        holding = true
+        return true
+    }
+
+    /// Whether this ping may go now. If not, it goes after the lead ping's answer.
+    mutating func mayPing(_ p: LivePing) -> Bool {
+        guard holding else { return true }
+        heldPings.append(p)
+        return false
+    }
+
+    /// Whether an upload of events (and track batches, with `batches`) may run now. If not, one runs
+    /// after the lead ping's answer.
+    mutating func mayUpload(batches: Bool) -> Bool {
+        guard holding else { return true }
+        uploadHeld = true
+        batchesHeld = batchesHeld || batches
+        return false
+    }
+
+    /// The lead ping was answered, or failed (it is never sent again). What waited goes now: the
+    /// upload first (it carries the riding state event), then the pings in order.
+    mutating func answered() -> (upload: Bool, batches: Bool, pings: [LivePing]) {
+        let held = (upload: uploadHeld, batches: batchesHeld, pings: heldPings)
+        self = PingGate()
+        return held
+    }
 }
 
 /// Everything the machine remembers. Persisted to disk so a relaunch picks up where it left off.
@@ -171,13 +220,20 @@ struct MachineState: Codable, Equatable {
     /// While Waiting: the resort the phone's rough fixes last put it near, so entering one asks for a
     /// check once, the way a geofence would.
     var nearResortId: String?
-    /// This session began by arriving from Waiting (the drive-by rule applies until a lift ride).
+    /// This session began from Waiting: by arriving, or on a rough-fix START (0.8.5). The drive-by
+    /// rule applies until it counts as real (a lift ride or the dwell).
     var fromWaiting = false
     /// The drive-by rule's first lift ride was seen (0.8.1).
     var sawLiftRide = false
     /// The session's lowest good inside fix, by barometer altitude and by GPS altitude (meters).
     var lowestBaroAltM: Double?
     var lowestGPSAltM: Double?
+    /// Drive-by dwell (0.8.5): time so far in this session with the outside timer not running,
+    /// Riding and Paused alike, and the moment it was last added up.
+    var dwellMs: Int64 = 0
+    var dwellCountedTo: Int64?
+    /// The dwell reached `drive_by_dwell_s`: like a lift ride, leaving now ends the day.
+    var dwelled = false
     /// Start anyway (0.8.1): the rider's local date on which the battery stop rule is off.
     var batteryStopOffDate: String?
 
@@ -217,6 +273,9 @@ struct MachineState: Codable, Equatable {
         sawLiftRide = (try? c.decodeIfPresent(Bool.self, forKey: .sawLiftRide)) ?? false
         lowestBaroAltM = try? c.decodeIfPresent(Double.self, forKey: .lowestBaroAltM)
         lowestGPSAltM = try? c.decodeIfPresent(Double.self, forKey: .lowestGPSAltM)
+        dwellMs = (try? c.decodeIfPresent(Int64.self, forKey: .dwellMs)) ?? 0
+        dwellCountedTo = try? c.decodeIfPresent(Int64.self, forKey: .dwellCountedTo)
+        dwelled = (try? c.decodeIfPresent(Bool.self, forKey: .dwelled)) ?? false
         batteryStopOffDate = try? c.decodeIfPresent(String.self, forKey: .batteryStopOffDate)
     }
 }
@@ -290,18 +349,23 @@ struct TrackerMachine {
         }
     }
 
-    /// The battery stop rule is off today: the rider chose Start anyway (0.8.1).
+    /// The battery stop rule is off today: the rider chose Start anyway (0.8.1). It is chosen while
+    /// stopped, so it carries the phone's date, and that date still counts in a session at a resort
+    /// whose date differs (another timezone): Start anyway never stops again right away.
     func batteryStopOff(now: Int64) -> Bool {
         guard let d = s.batteryStopOffDate else { return false }
-        return d == riderDate(now)
+        return d == riderDate(now) || d == ResortClock(timeZone: phoneZone).localDate(now)
     }
 
-    /// The rider's local date (0.8.1): the session resort's date, or the phone's own while Waiting or
-    /// before any session.
+    /// The rider's local date (0.8.1): the session resort's date while Riding or Paused, otherwise the
+    /// phone's own (Waiting, and Off or Stopped: Start anyway is not dated by the last session's resort).
     func riderDate(_ now: Int64) -> String {
-        if s.state != .waiting, let clock { return clock.localDate(now) }
+        if isTracking, let clock { return clock.localDate(now) }
         return ResortClock(timeZone: phoneZone).localDate(now)
     }
+
+    /// Still a possible drive-by: begun from Waiting, with neither a lift ride nor the dwell yet.
+    var mayBeDriveBy: Bool { s.fromWaiting && !s.sawLiftRide && !s.dwelled }
 
     /// When the app should call `tick` next, at the latest.
     func nextWake(now: Int64) -> Int64? {
@@ -429,6 +493,14 @@ struct TrackerMachine {
         return unreadable ? .unreadable : .none
     }
 
+    /// A rough-fix START (0.8.5): the fix is not a good one and its center is outside the resort's
+    /// boundary plus buffer, so only its error puts the rider inside.
+    func insideOnlyByItsError(_ fix: Fix, _ r: TrackerResort) -> Bool {
+        guard let t = tunables, (fix.acc ?? .infinity) > t.outsideMinAccuracyM,
+              let b = Boundary(geoJSON: r.boundary, bufferM: r.resort.bufferM) else { return false }
+        return b.distanceOutside(fix) > b.bufferM
+    }
+
     // MARK: - START and STOP
 
     /// Everything START needs before a location fix. Nil means "go find a fix". Where the rider is,
@@ -453,7 +525,16 @@ struct TrackerMachine {
         if let fix {
             switch arrival(fix, now: now, rough: true) {
             case .ride(let resort, let dayOver):
-                beginRiding(resort, dayOver: dayOver, fix: fix, now: now, kind: .started, fromWaiting: false)
+                let rough = insideOnlyByItsError(fix, resort)
+                if rough {
+                    // 0.8.5: a rough-fix START may be a car driving past, so it counts as begun from
+                    // Waiting. Its waiting ping goes first and alone, the usual start of riding after it.
+                    emit(.log("START on a ±\(Int(fix.acc ?? -1)) m fix that may be inside \(resort.resort.name): "
+                              + "recording as if arriving from waiting"))
+                    emit(.leadPing(LivePing(t: now, batt: min(100, max(0, s.battery?.level ?? 100)), state: .waiting,
+                                            lowPower: lowPower(for: s.battery))))
+                }
+                beginRiding(resort, dayOver: dayOver, fix: fix, now: now, kind: .started, fromWaiting: rough)
                 return nil
             case .unreadable:
                 return .badConfig
@@ -494,6 +575,7 @@ struct TrackerMachine {
         }
         guard let b = boundary else { return }
         if dayOverCheck(now) { return }
+        countDwell(now)
 
         let dOut = b.distanceOutside(f)
         let inside = dOut <= b.bufferM
@@ -581,6 +663,7 @@ struct TrackerMachine {
             return
         }
         if dayOverCheck(now) { return }
+        countDwell(now)
         // The outside timer stops tracking when it runs out, fix or no fix (also while Paused).
         if let since = s.outsideSince, now - since >= Int64(t.outsideStopS) * 1000 {
             outsideRuleMet(now: now, meters: s.outsideMeters)
@@ -625,6 +708,8 @@ struct TrackerMachine {
             openWindow(.check, now: now)
             return
         }
+        // The time the app was gone counts toward the dwell as the outside timer stood (0.8.5).
+        countDwell(now)
         s.outsideSince = nil
         s.outsideMeters = nil
         if dayOverCheck(now) { return }
@@ -714,6 +799,7 @@ struct TrackerMachine {
         let acc = f.acc ?? .infinity
         if var w = s.window, w.purpose == .check {
             guard f.t >= w.openedAt else { return }
+            // A fix this sharp ends the check early; the best one so far decides at its deadline.
             if acc <= t.goodFixAccuracy {
                 finishCheck(f, now: now)
             } else if acc < (w.best?.acc ?? .infinity) {
@@ -722,9 +808,10 @@ struct TrackerMachine {
             }
             return
         }
-        // Between checks: the phone's own coarse fixes. A good one inside a resort is an arrival like
-        // a check's; a rougher one that may be inside works like a geofence and asks for a check.
-        if acc <= t.goodFixAccuracy, case .ride(let resort, let dayOver) = arrival(f, now: now, rough: false) {
+        // Between checks: the phone's own coarse fixes. A good one (no worse than
+        // outside_min_accuracy_m, 0.8.5) inside a resort is an arrival like a check's; a rougher one
+        // that may be inside works like a geofence and asks for a check.
+        if acc <= t.outsideMinAccuracyM, case .ride(let resort, let dayOver) = arrival(f, now: now, rough: false) {
             beginRiding(resort, dayOver: dayOver, fix: f, now: now, kind: .arrived, fromWaiting: true)
             return
         }
@@ -763,7 +850,8 @@ struct TrackerMachine {
         s.window = nil
         s.lastProbeEndedAt = now
         s.nextWindowAt = now + Int64(t.waitingCheck) * 1000
-        if let f, (f.acc ?? .infinity) <= t.goodFixAccuracy {
+        // A good fix (no worse than outside_min_accuracy_m, 0.8.5) inside an open resort arrives.
+        if let f, (f.acc ?? .infinity) <= t.outsideMinAccuracyM {
             switch arrival(f, now: now, rough: false) {
             case .ride(let resort, let dayOver):
                 beginRiding(resort, dayOver: dayOver, fix: f, now: now, kind: .arrived, fromWaiting: true)
@@ -796,6 +884,7 @@ struct TrackerMachine {
         n.sessionStart = now
         n.dayOverAt = dayOver
         n.fromWaiting = fromWaiting
+        n.dwellCountedTo = now
         n.lastMovementAt = now
         n.anchor = acc <= t.outsideMinAccuracyM ? fix : nil
         n.lastUsable = n.anchor
@@ -867,11 +956,12 @@ struct TrackerMachine {
         44_330.77 * (1 - pow(hPa / 1013.25, 0.190263))
     }
 
-    /// The first lift ride, for a session begun from Waiting: a good fix inside boundary plus buffer
-    /// at least `drive_by_climb_m` above the session's lowest good inside fix, by barometer where the
-    /// fix has a reading, else by GPS. Only inside fixes count: roads climb away from resorts too.
+    /// The first lift ride, for a session begun from Waiting: a good fix (no worse than
+    /// `outside_min_accuracy_m`, 0.8.5) inside boundary plus buffer at least `drive_by_climb_m` above
+    /// the session's lowest good inside fix, by barometer where the fix has a reading, else by GPS.
+    /// Only inside fixes count: roads climb away from resorts too.
     private mutating func noteClimb(_ f: Fix) {
-        guard s.fromWaiting, !s.sawLiftRide, let t = tunables, (f.acc ?? .infinity) <= t.goodFixAccuracy else { return }
+        guard mayBeDriveBy, let t = tunables, (f.acc ?? .infinity) <= t.outsideMinAccuracyM else { return }
         let baro = f.p.flatMap { $0 > 0 && $0.isFinite ? TrackerMachine.pressureAltitude($0) : nil }
         let gps = f.alt.flatMap { $0.isFinite ? $0 : nil }
         var climb: Double?
@@ -888,10 +978,27 @@ struct TrackerMachine {
         }
     }
 
+    /// The dwell (0.8.5): a session begun from Waiting also counts as real once it has spent
+    /// `drive_by_dwell_s` in its resort, Riding and Paused added up, counting the time the outside
+    /// timer is not running (days that never climb far: a magic carpet, a beginner lift). Called on
+    /// each fix and tick before the outside timer can change, so the time since the last call goes
+    /// by the timer as it stood.
+    private mutating func countDwell(_ now: Int64) {
+        guard isTracking, mayBeDriveBy, let t = tunables else { return }
+        // A session saved by a build before 0.8.5 counts from its start: a real day stays a day.
+        if s.outsideSince == nil, let from = s.dwellCountedTo ?? s.sessionStart { s.dwellMs += max(0, now - from) }
+        s.dwellCountedTo = now
+        if s.dwellMs >= Int64(t.driveByDwell) * 1000 {
+            s.dwelled = true
+            emit(.log("\(s.dwellMs / 60_000) min at \(s.sessionResort?.resort.name ?? "the resort"); leaving it now ends the day"))
+        }
+    }
+
     /// Outside boundary plus buffer for `outside_stop_s`: stop, or for a drive-by, wait again.
     private mutating func outsideRuleMet(now: Int64, meters: Double?) {
-        if s.fromWaiting && !s.sawLiftRide {
-            emit(.log("left \(s.sessionResort?.resort.name ?? "the resort") before a lift ride: waiting again"))
+        if mayBeDriveBy {
+            emit(.log("left \(s.sessionResort?.resort.name ?? "the resort") before a lift ride, "
+                      + "\(s.dwellMs / 60_000) min there: waiting again"))
             enterWaiting(now: now, kind: .droveBy, meters: meters)
         } else {
             enterStopped(.boundary, now: now, at: now, meters: meters)
@@ -1098,6 +1205,8 @@ struct TrackerMachine {
         s.lastPingAt = back(s.lastPingAt)
         s.nextWindowAt = back(s.nextWindowAt)
         s.lastProbeEndedAt = back(s.lastProbeEndedAt)
+        // The dwell so far keeps counting under the new clock; time the outside timer ran does not.
+        if s.dwellCountedTo != nil { s.dwellCountedTo = s.outsideSince == nil ? back(s.dwellCountedTo) : now }
         if var w = s.window {
             w.openedAt -= shift
             w.deadline -= shift

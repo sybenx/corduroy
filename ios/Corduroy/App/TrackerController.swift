@@ -461,6 +461,8 @@ final class TrackerController: NSObject, ObservableObject {
                 record(f)
             case .ping(let p):
                 uploader.sendPing(p)
+            case .leadPing(let p):
+                uploader.sendLeadPing(p)
             case .event(let e):
                 uploader.queue(event: e)
             case .notifyStop(let r, let at):
