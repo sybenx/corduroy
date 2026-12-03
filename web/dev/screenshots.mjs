@@ -219,7 +219,7 @@ try {
       await join.locator('.en-big.primary', { hasText: 'Join the group' }).click();
       ok(await join.waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false), 'joining closes the join screens and shows the map');
       ok((await page.evaluate(() => localStorage.getItem('corduroy.token')))?.startsWith('dev-token-'), 'joining stores the token');
-      ok(await page.locator('button.en-me').count() === 1, 'the top bar then shows you');
+      ok(await page.locator('button.en-me').waitFor({ timeout: 5000 }).then(() => true, () => false), 'the top bar then shows you');
       const more = await page.waitForFunction((n) => document.querySelectorAll('.mpin').length > n, pinsBefore, { timeout: 10_000 }).then(() => true, () => false);
       ok(more, 'joining brings in photos shared with the group, no reload');
       await shot('joined', 400);
@@ -425,6 +425,12 @@ try {
       ok(await g.locator('.en-row:has-text("16 runs")').waitFor({ timeout: 8000 }).then(() => true, () => false), 'a watch file: the day it went to, with its runs and vertical');
       ok(await dayReload, 'the day reloads after a watch file is added');
       await shot('garmin', 300);
+      ok((await g.textContent()).includes("your phone's own numbers stay"), 'the Garmin screen says the phone numbers stay');
+      await g.locator('button.en-row', { hasText: '16 runs' }).first().click();
+      const cmp = page.locator('.en-overlay[aria-label="Phone vs watch"]');
+      ok(await cmp.locator('.en-vs').waitFor({ timeout: 8000 }).then(() => true, () => false), 'an added day opens phone vs watch');
+      await cmp.locator('.en-icon-btn[aria-label="Close"]').click();
+      await g.waitFor();
       await fitInput.setInputFiles(fitFile('a day of riding'));
       ok(await g.locator('.en-row:has-text("Already added")').waitFor({ timeout: 8000 }).then(() => true, () => false), 'the same file again: "Already added"');
       await fitInput.setInputFiles(fitFile('NORESORT'));
@@ -491,6 +497,18 @@ try {
       ok(await sum.locator('.en-tile').count() === 6 && await sum.locator('.en-group-card li').count() >= 2, 'the day summary has your numbers and the group');
       ok(await sum.locator('.en-day-map path').count() > 0, 'the day summary draws the tracks');
       await shot('summary', 500);
+      // Phone vs watch: a small table on Your day, then the runs and lifts side by side.
+      const vs = sum.locator('.en-vs-card');
+      ok(await vs.locator('tbody tr').count() === 5 && (await vs.textContent()).includes('Difference'), 'Your day compares the phone with the watch');
+      await vs.locator('.en-day-action').click();
+      const cmp = page.locator('.en-overlay[aria-label="Phone vs watch"]');
+      await cmp.waitFor();
+      ok(await cmp.locator('.en-vs-list li').count() >= 6, 'runs and lifts are listed side by side');
+      ok(await cmp.locator('.en-vs-list li.one', { hasText: 'Only the watch found this' }).count() === 1
+        && await cmp.locator('.en-vs-list li.one', { hasText: 'Only the phone found this' }).count() === 1, 'what only one side found is marked');
+      await shot('compare', 400);
+      await cmp.locator('.en-icon-btn[aria-label="Close"]').click();
+      ok(await sum.waitFor({ timeout: 3000 }).then(() => true, () => false), 'closing goes back to Your day');
     });
   }
 

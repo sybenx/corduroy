@@ -415,6 +415,24 @@ function statsFor(riderId, segs, events) {
   };
 }
 
+/**
+ * Phone vs watch (0.8.4) for the first rider, as if she wore a watch too: the
+ * phone misses one run and reads a little low, the watch misses one lift.
+ */
+function compareFor(riderId, segs) {
+  const mine = segs.filter((s) => s.type !== 'idle');
+  if (riderId !== RIDERS[0].id || mine.length < 6) return null;
+  const runs = mine.filter((s) => s.type === 'run'), lifts = mine.filter((s) => s.type === 'lift');
+  const phoneMiss = runs[2], watchMiss = lifts[1];
+  const phoneSegs = mine.filter((s) => s !== phoneMiss).map((s) => ({ ...s, start: s.start + 25_000, end: s.end + 9_000, vertical_m: Math.round(s.vertical_m * 0.95), distance_m: Math.round(s.distance_m * 0.97), top_speed_mps: +(s.top_speed_mps - 1.1).toFixed(1) }));
+  const watchSegs = mine.filter((s) => s !== watchMiss).map((s) => ({ ...s, start: s.start - 6_000, end: s.end + 4_000, vertical_m: Math.round(s.vertical_m * 1.01), top_speed_mps: +(s.top_speed_mps + 0.4).toFixed(1) }));
+  return {
+    rider_id: riderId,
+    phone: { stats: statsFor(riderId, phoneSegs, []), segments: phoneSegs },
+    watch: { stats: statsFor(riderId, watchSegs, []), segments: watchSegs },
+  };
+}
+
 // ---------------------------------------------------------------- chat
 const TOKENS = new Map([['dev-token', RIDERS[0].id]]);
 const riderFor = (req) => {
@@ -524,6 +542,7 @@ function day(date, since, req) {
   const segs = win ? simulated().flatMap((r) => segmentsFor(r.id, win[0], win[1])) : [];
   const events = win ? simulated().flatMap((r) => eventsFor(r.id, segs.filter((s) => s.rider_id === r.id))) : [];
   const stats = win ? simulated().map((r) => statsFor(r.id, segs.filter((s) => s.rider_id === r.id), events.filter((e) => e.rider_id === r.id))) : [];
+  const compare = win ? simulated().map((r) => compareFor(r.id, segs.filter((s) => s.rider_id === r.id))).filter(Boolean) : [];
   const inDay = (ms) => localDate(ms) === date;
   const media = visibleMedia(req).filter((m) => inDay(m.taken_at) && (!since || m.taken_at > Number(since)));
   return {
@@ -538,6 +557,7 @@ function day(date, since, req) {
     ...(since ? { removed_media: [] } : {}),
     messages: MESSAGES.filter((m) => inDay(m.t) && (!since || m.t > Number(since))),
     stats,
+    ...(compare.length ? { compare } : {}),
     ...(isToday ? { last_seen: simulated().map((r) => lastSeen(r.id, now)) } : {}),
     processed_until: now - 15 * 60_000,
     // The whole day's zip, also on a top-up (the contract: the day's originals, not just the new ones).
