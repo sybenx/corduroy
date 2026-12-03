@@ -34,6 +34,8 @@ the contract instead.
 | `SSE_KEEPALIVE_MS` | `20000` | Comment line on open streams so proxies keep them. |
 | `CODE_ATTEMPTS` / `CODE_WINDOW_MS` | `10` / 10 min | Wrong group codes allowed per address (IPv6: per /64) before `429`. |
 | `CODE_GLOBAL_ATTEMPTS` | `100` | Wrong group codes allowed from everywhere together per window. |
+| `BACKUP_KEEP` / `BACKUP_HOUR` | `14` / `3` | Daily backups kept, and the server-local hour they run (also once on start). `BACKUP_KEEP=0` turns them off. |
+| `MIN_FREE_BYTES` | 5 GB | Below this much free space in the data folder, new photos and videos are refused for now (`507`); phones keep them and try later. |
 | `VAPID_SUBJECT` | `https://ski.aaro.cc` | Sent with web pushes so push services know who runs the server (`https:` URL or `mailto:`). |
 | `FCM_SERVICE_ACCOUNT` | first `.json` in `<data>/secrets/` | Firebase service account for Android pushes. Without one, Android pushes are skipped and everything else works. |
 
@@ -49,6 +51,7 @@ the contract instead.
 | `avatars/<rider>.jpg` | Profile pictures, 256 px squares. |
 | `packages/<resort>/` | Resort map packages. |
 | `apk/corduroy.apk` | The Android app download. |
+| `backups/<date>/` | Daily snapshot: `corduroy.db`, `secret.key`, `vapid.json`. The newest 14 are kept. |
 
 ## Deploy on xumbrel (Dockge)
 
@@ -101,6 +104,26 @@ docker exec corduroy node dist/cli.js group tunables --group "Family" --set live
 
 Lists: `group list`, `resort list`, `trip list`, `rider list`. A wrong code
 can be changed with `group set-code`; phones that already joined keep working.
+
+Organizers can do most of this from the app: the group's first rider is its
+organizer and can rename the group, change its code, make others organizers,
+remove a rider or a trip, and hide a resort (a test area only organizers
+see). Repairs from the CLI: `trip remove --id`, `resort remove --id`.
+
+### Backups
+
+A snapshot of the database plus `secret.key` and `vapid.json` is written to
+`<data>/backups/<date>/` on start and every day at 03:00 (server time); the
+newest 14 are kept. `docker exec corduroy node dist/cli.js backup now` writes
+one on demand. Photos and videos are plain files in `<data>/media`, so a full
+copy off the box is those two folders, for example:
+
+```bash
+rsync -a <host>:<data>/backups <host>:<data>/media /path/to/safe/place/
+```
+
+To restore: stop the stack, copy a backup's three files and the `media`
+folder into an empty data folder, start it.
 
 The Android app goes in `<data>/apk/corduroy.apk` and downloads from `/corduroy.apk`.
 

@@ -2,8 +2,6 @@
 // repair path: create a trip by hand with valid, non-overlapping dates. Data
 // that lands on or near those dates at that resort then joins it.
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
 import type { DB } from './db.js';
 import type { Store, TripRow } from './store.js';
 import { isDate } from './time.js';
@@ -29,23 +27,7 @@ export function plainDates(start: string, end: string): string {
   return `${MONTHS[m1 - 1]} ${d1} to ${d2}, ${y1}`;
 }
 
-/**
- * Removes a trip and what is filed under it: points, events, segments,
- * stats, photos and videos (files too). Messages are kept, without a trip.
- */
-export function removeTrip(db: DB, mediaDir: string, tripId: string): Record<string, number> {
-  const out: Record<string, number> = {};
-  db.transaction(() => {
-    const media = db.prepare('SELECT id FROM media WHERE trip_id = ?').all(tripId) as Array<{ id: string }>;
-    for (const table of ['points', 'events', 'segments', 'day_stats', 'media', 'trip_days']) {
-      out[table] = db.prepare(`DELETE FROM ${table} WHERE trip_id = ?`).run(tripId).changes;
-    }
-    out.messages_unfiled = db.prepare('UPDATE messages SET trip_id = NULL, day = NULL WHERE trip_id = ?').run(tripId).changes;
-    out.trips = db.prepare('DELETE FROM trips WHERE id = ?').run(tripId).changes;
-    for (const m of media) rmSync(join(mediaDir, m.id), { recursive: true, force: true });
-  })();
-  return out;
-}
+export { removeTrip } from './admin.js';
 
 export function createTrip(db: DB, store: Store, groupId: string, input: { resort_id: string; start_date: string; end_date: string }): TripRow {
   const { start_date: start, end_date: end } = input;

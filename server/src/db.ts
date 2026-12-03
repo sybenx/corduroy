@@ -253,6 +253,17 @@ const MIGRATIONS: string[] = [
   DELETE FROM trips WHERE NOT EXISTS (SELECT 1 FROM trip_days WHERE trip_id = trips.id);
   CREATE INDEX trips_resort ON trips(group_id, resort_id);
   `,
+  // 7: contract 0.6.0. Organizers (each group's first rider to start with)
+  // and hidden resorts (private test areas).
+  `
+  ALTER TABLE riders ADD COLUMN organizer INTEGER NOT NULL DEFAULT 0;
+  UPDATE riders SET organizer = 1 WHERE id IN (
+    SELECT (SELECT r2.id FROM riders r2 WHERE r2.group_id = g.id ORDER BY r2.created_at, r2.id LIMIT 1) FROM groups g
+  );
+  ALTER TABLE resorts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX events_rider ON events(rider_id);
+  CREATE INDEX messages_rider ON messages(rider_id);
+  `,
 ];
 
 /** Opens the database and brings it up to date (`upTo`: stop at that version, for tests). */

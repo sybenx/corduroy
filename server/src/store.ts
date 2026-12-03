@@ -14,9 +14,9 @@ export const DEFAULT_PALETTE = [
 ];
 
 export interface GroupRow { id: string; name: string; code_salt: string; code_hash: string; palette: string; tunables: string; created_at: number }
-export interface RiderRow { id: string; group_id: string; name: string; color: string; avatar_path: string | null; media_public: number; created_at: number; updated_at: number }
+export interface RiderRow { id: string; group_id: string; name: string; color: string; avatar_path: string | null; media_public: number; organizer: number; created_at: number; updated_at: number }
 export interface DeviceRow { id: string; rider_id: string; platform: string; device_name: string | null; token_hash: string; created_at: number }
-export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; created_at: number; updated_at: number }
+export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; hidden: number; created_at: number; updated_at: number }
 export interface TripRow { id: string; group_id: string; resort_id: string; start_date: string; end_date: string; created_at: number }
 
 export interface Auth { device: DeviceRow; rider: RiderRow; group: GroupRow }
@@ -116,6 +116,7 @@ export class Store {
       name: r.name,
       color: r.color,
       avatar_url: r.avatar_path ? `/api/riders/${r.id}/avatar?v=${r.updated_at}` : null,
+      organizer: !!r.organizer,
       media_public: !!r.media_public,
     };
   }
@@ -135,9 +136,11 @@ export class Store {
 
   createRider(groupId: string, name: string, color: string): RiderRow {
     const now = Date.now();
-    const row: RiderRow = { id: randomUUID(), group_id: groupId, name, color, avatar_path: null, media_public: 1, created_at: now, updated_at: now };
+    // The group's first rider is its organizer.
+    const first = !this.db.prepare('SELECT 1 FROM riders WHERE group_id = ?').get(groupId);
+    const row: RiderRow = { id: randomUUID(), group_id: groupId, name, color, avatar_path: null, media_public: 1, organizer: first ? 1 : 0, created_at: now, updated_at: now };
     this.db.prepare(
-      'INSERT INTO riders (id, group_id, name, color, avatar_path, media_public, created_at, updated_at) VALUES (@id, @group_id, @name, @color, @avatar_path, @media_public, @created_at, @updated_at)',
+      'INSERT INTO riders (id, group_id, name, color, avatar_path, media_public, organizer, created_at, updated_at) VALUES (@id, @group_id, @name, @color, @avatar_path, @media_public, @organizer, @created_at, @updated_at)',
     ).run(row);
     return row;
   }
@@ -212,7 +215,7 @@ export class Store {
     return this.db.prepare('SELECT * FROM resorts ORDER BY name').all() as ResortRow[];
   }
 
-  upsertResort(r: Omit<ResortRow, 'created_at' | 'updated_at'>): ResortRow {
+  upsertResort(r: Omit<ResortRow, 'created_at' | 'updated_at' | 'hidden'>): ResortRow {
     const now = Date.now();
     this.db.prepare(
       `INSERT INTO resorts (id, name, timezone, lifts_close, buffer_m, boundary, package_version, created_at, updated_at)
@@ -224,7 +227,28 @@ export class Store {
   }
 
   resortSummary(r: ResortRow): ResortSummary {
-    return { id: r.id, name: r.name, timezone: r.timezone, lifts_close: r.lifts_close, buffer_m: r.buffer_m, package_version: r.package_version };
+    const out: ResortSummary = { id: r.id, name: r.name, timezone: r.timezone, lifts_close: r.lifts_close, buffer_m: r.buffer_m, package_version: r.package_version };
+    if (r.hidden) out.hidden = true;
+    return out;
+  }
+
+  setResortHidden(id: string, hidden: boolean): ResortRow {
+    this.db.prepare('UPDATE resorts SET hidden = ?, updated_at = ? WHERE id = ?').run(hidden ? 1 : 0, Date.now(), id);
+    return this.getResort(id)!;
+  }
+
+  setOrganizer(riderId: string, organizer: boolean): RiderRow {
+    const r = this.getRider(riderId)!;
+    this.db.prepare('UPDATE riders SET organizer = ?, updated_at = ? WHERE id = ?').run(organizer ? 1 : 0, Math.max(Date.now(), r.updated_at + 1), riderId);
+    return this.getRider(riderId)!;
+  }
+
+  organizerCount(groupId: string): number {
+    return (this.db.prepare('SELECT COUNT(*) AS n FROM riders WHERE group_id = ? AND organizer = 1').get(groupId) as { n: number }).n;
+  }
+
+  renameGroup(groupId: string, name: string): void {
+    this.db.prepare('UPDATE groups SET name = ? WHERE id = ?').run(name, groupId);
   }
 
   // ------------------------------------------------------------ trips
