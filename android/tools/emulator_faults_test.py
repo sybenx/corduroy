@@ -60,7 +60,7 @@ def start_tracking():
     geo(LAT0, LON0)
     open_app()
     try:
-        tap(find(text="START", timeout=10))
+        tap(find(contains="Start recording", timeout=10))
     except AssertionError:
         pass  # already running
     wait_for("riding", lambda: events("riding"), 60)
@@ -77,7 +77,7 @@ def stop_tracking():
             if "Stop" in nodes:  # the confirm dialog is already up
                 tap(nodes["Stop"])
             else:
-                tap(find(text="STOP", timeout=5))
+                tap(find(contains="Stop recording.", timeout=5))
                 time.sleep(1.5)
                 tap(find(text="Stop", timeout=5))
         except AssertionError:
@@ -218,7 +218,7 @@ def drill_dayover():
     prepare(fresh=True)
     geo(LAT0, LON0 + 0.05)  # about 4 km east
     open_app()
-    tap(find(text="START", timeout=10))
+    tap(find(contains="Start recording", timeout=10))
     find(contains="once you're at Test Peak", timeout=60)
     assert not events(), "nothing may be sent when START is refused"
     step("  START outside refused with a plain reason")

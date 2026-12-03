@@ -24,6 +24,7 @@ import cc.aaro.corduroy.log.DebugLog
 import cc.aaro.corduroy.tracker.Health
 import cc.aaro.corduroy.tracker.StatusHub
 import cc.aaro.corduroy.tracker.TrackerService
+import cc.aaro.corduroy.update.Updater
 import cc.aaro.corduroy.upload.Uploads
 import kotlin.concurrent.thread
 
@@ -33,11 +34,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         takeMapPath(intent)
         setContent { CorduroyTheme { App() } }
+        Updater.start(this)
+        takeInstall(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         takeMapPath(intent)
+        takeInstall(intent)
+    }
+
+    /** "An update is ready. Tap to install." was tapped. */
+    private fun takeInstall(i: android.content.Intent?) {
+        if (i?.action != Updater.ACTION_INSTALL) return
+        i.action = null
+        Updater.onTap(this)
+    }
+
+    override fun onPause() {
+        Updater.foreground = false
+        super.onPause()
     }
 
     /** A chat alert was tapped: open the map where it points. */
@@ -47,6 +63,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Updater.onResume(this)
         val prefs = Prefs(this)
         if (!prefs.joined) return
         Uploads.schedulePeriodic(this)

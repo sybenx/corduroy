@@ -863,6 +863,74 @@ def h_push_clear(req):
     return no_content()
 
 
+# ------------------------------------------------------------ profile (PATCH /api/me, avatar, group)
+
+AVATARS = {}  # rider id -> (mime, bytes)
+
+
+def h_me_patch(req):
+    b = req.json_object()
+    rider = S.riders[req.dev["rider_id"]]
+    if not b or any(k not in ("name", "color", "media_public") for k in b):
+        raise invalid({"body": "send name, color and/or media_public"})
+    d = {}
+    if "name" in b and not (isinstance(b["name"], str) and 1 <= len(b["name"].strip()) <= 32):
+        d["name"] = "1 to 32 characters"
+    if "color" in b and (not isinstance(b["color"], str) or b["color"] not in S.palette):
+        d["color"] = "not one of the group's palette colors"
+    if "media_public" in b and not isinstance(b["media_public"], bool):
+        d["media_public"] = "must be a boolean"
+    if d:
+        raise invalid(d)
+    others = [r for r in S.riders.values() if r["id"] != rider["id"]]
+    if "name" in b and any(r["name"].casefold() == b["name"].strip().casefold() for r in others):
+        raise ApiError(409, "name_taken", "another rider already has that name")
+    if "color" in b and any(r["color"] == b["color"] for r in others):
+        raise ApiError(409, "color_taken", "another rider already has that color")
+    if "name" in b:
+        rider["name"] = b["name"].strip()
+    if "color" in b:
+        rider["color"] = b["color"]
+    if "media_public" in b:
+        rider["media_public"] = b["media_public"]
+    req.log = " ".join(f"{k}={b[k]}" for k in b)
+    return jr(rider)
+
+
+def h_avatar_put(req):
+    ctype = (req.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if ctype not in ("image/jpeg", "image/png", "image/webp"):
+        raise invalid({"Content-Type": "image/jpeg, image/png or image/webp"})
+    if not req.body:
+        raise invalid({"body": "empty"})
+    if len(req.body) > 10 * 1024 * 1024:
+        raise ApiError(413, "too_large", "picture over 10 MB")
+    rider = S.riders[req.dev["rider_id"]]
+    AVATARS[rider["id"]] = (ctype, bytes(req.body))
+    rider["avatar_url"] = f"/api/avatars/{rider['id']}?v={now_ms()}"
+    req.log = f"{len(req.body)} bytes {ctype}"
+    return jr(rider)
+
+
+def h_avatar_delete(req):
+    rider = S.riders[req.dev["rider_id"]]
+    AVATARS.pop(rider["id"], None)
+    rider["avatar_url"] = None
+    return no_content()
+
+
+def h_avatar_file(req):
+    rid = req.path.rsplit("/", 1)[-1]
+    if rid not in AVATARS:
+        raise ApiError(404, "not_found", "no picture")
+    mime, data = AVATARS[rid]
+    return 200, mime, data, {}
+
+
+def h_group(req):
+    return jr(S.group())
+
+
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -881,6 +949,10 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ccc; }
 <h1>Corduroy test map</h1>
 <p>@SUMMARY@ This page reloads every 5 s.</p>
 <p>App bridge: <strong id="app">checking</strong></p>
+<p><label>Test picture: <input id="pic" type="file" accept="image/*"></label> <span id="picked"></span></p>
+<script>document.getElementById("pic").addEventListener("change", function (e) {
+  document.getElementById("picked").textContent = e.target.files.length ? "picked " + e.target.files[0].name : "none";
+});</script>
 <table>
 <tr><th>Rider</th><th>State</th><th>Position</th><th>Battery</th><th>Last ping</th></tr>
 @ROWS@
@@ -1017,6 +1089,10 @@ ROUTES = {  # (method, path) -> (handler, needs a rider token)
     ("GET", "/api/group/riders"): (h_group_riders, False),
     ("POST", "/api/join"): (h_join, False),
     ("GET", "/api/me"): (h_me, True),
+    ("PATCH", "/api/me"): (h_me_patch, True),
+    ("PUT", "/api/me/avatar"): (h_avatar_put, True),
+    ("DELETE", "/api/me/avatar"): (h_avatar_delete, True),
+    ("GET", "/api/group"): (h_group, False),
     ("GET", "/api/tracker/config"): (h_config, True),
     ("POST", "/api/live"): (h_live, True),
     ("POST", "/api/points/batch"): (h_batch, True),
@@ -1030,10 +1106,13 @@ ROUTES = {  # (method, path) -> (handler, needs a rider token)
     ("POST", "/debug/fail"): (h_debug_fail, False),
 }
 
+AVATAR_RE = re.compile(r"/api/avatars/([0-9a-f-]{36})")
+
 PATTERN_ROUTES = (  # (method, path pattern, handler, needs a rider token); the pattern's groups become req.args
     ("HEAD", MEDIA_FILE_RE, h_media_head, True),
     ("PATCH", MEDIA_FILE_RE, h_media_patch, True),
     ("GET", MEDIA_FILE_RE, h_media_file, False),
+    ("GET", AVATAR_RE, h_avatar_file, False),
 )
 
 

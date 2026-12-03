@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import cc.aaro.corduroy.core.UpdateRules
+import cc.aaro.corduroy.update.Updater
 import java.io.File
 import java.util.Date
 import kotlin.math.max
@@ -322,10 +325,17 @@ fun YouScreen(onBack: () -> Unit, onLeave: () -> Unit) {
                 OutlinedButton(onClick = { shareLog(context, prefs) }) { Text("Share log") }
             }
             Text("Server: ${prefs.server}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val update by Updater.view.collectAsState()
+            val installed = BuildConfig.VERSION_NAME + if (BuildConfig.DEBUG) " (test build)" else ""
+            val tappable = update.status == UpdateRules.Status.NEEDS_TAP
             Text(
-                "Version ${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " (test build)" else ""}",
+                UpdateRules.statusLine(installed, update.status, update.newName),
                 fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (tappable) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = if (tappable) {
+                    Modifier.clickable(onClickLabel = "Install the update", role = Role.Button) { Updater.onTap(context) }
+                        .padding(vertical = 12.dp)
+                } else Modifier,
             )
             if (!(StatusHub.session.value ?: prefs.session()).state.active) {
                 TextButton(onClick = {

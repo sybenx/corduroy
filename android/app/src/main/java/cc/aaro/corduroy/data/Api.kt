@@ -76,6 +76,9 @@ class Api(private val base: String, private val token: String? = null) {
 
     // ---------------------------------------------------------------- join
 
+    /** GET /api/app/android: the newest Android app on the server (404 when there is none). */
+    fun androidRelease(): HttpResult = json("GET", "/api/app/android")
+
     fun joinScreen(code: String): HttpResult = json("GET", "/api/group/riders?code=" + URLEncoder.encode(code.trim(), "UTF-8"))
 
     fun parseJoinScreen(r: HttpResult): JoinScreen {

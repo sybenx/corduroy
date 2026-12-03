@@ -43,8 +43,9 @@ android {
         applicationId = "cc.aaro.corduroy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.1"
+        // -PcorduroyVersionCode / -PcorduroyVersionName only for updater tests (a "newer" build).
+        versionCode = (findProperty("corduroyVersionCode") as String?)?.toInt() ?: 5
+        versionName = (findProperty("corduroyVersionName") as String?) ?: "0.3.2"
         buildConfigField("boolean", "HAS_FCM", hasFcm.toString())
     }
 

@@ -79,9 +79,10 @@ def find(text=None, contains=None, timeout=20):
     end = time.time() + timeout
     while time.time() < end:
         for n in ui_nodes():
-            t = n.get("text") or ""
-            if (text is not None and t == text) or (contains is not None and contains.lower() in t.lower()):
-                return n
+            # Compose may put a button's words in its text or in its description.
+            for t in (n.get("text") or "", n.get("content-desc") or ""):
+                if (text is not None and t == text) or (contains is not None and contains.lower() in t.lower()):
+                    return n
         time.sleep(1)
     raise AssertionError(f"no element with text {text or contains!r} on screen")
 
@@ -166,7 +167,7 @@ def prepare(fresh=False):
         assert palette, "no free color to pick"
         tap(palette[0])
         tap(find(text="Join"))
-    find(text="START", timeout=30)
+    find(contains="Start recording", timeout=30)
     step("joined; main screen shows START")
 
 
@@ -180,10 +181,10 @@ def main():
 
     step("START inside the area")
     geo(LAT0, LON0)
-    tap(find(text="START"))
+    tap(find(contains="Start recording"))
     wait_for("riding event on the server", lambda: events("riding"), 60)
     find(text="Recording", timeout=20)
-    find(text="At Test Peak", timeout=10)
+    find(contains="at Test Peak", timeout=10)
     step("Recording at Test Peak (picked from the server's resort maps, no trip needed)")
     step("riding north for 15 s")
     ride([(LAT0 + 0.0001 * i, LON0) for i in range(1, 16)])
