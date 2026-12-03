@@ -115,7 +115,14 @@ Pages:
   the app's version and update line, and Share log.
 - **Add a Garmin watch day** (from You): pick one or more .fit files; each
   goes up with a progress line and is listed with the day it went to ("Monday,
-  Dec 7 · 16 runs · 21,900 ft"), then the day reloads.
+  Dec 7 · 16 runs · 21,900 ft"), then the day reloads. Each added day opens
+  Phone vs watch.
+- **Phone vs watch** (contract 0.8.4 `Day.compare`): when both your phone and
+  a watch recorded the day, Your day gets a small table (runs, vertical, top
+  speed, distance, time on snow, and the difference), and a page lists the
+  day's runs and lifts with the phone's and the watch's time side by side,
+  matched by overlap, marking what only one of them found. The map itself
+  keeps the merged day.
 - **Day summary** (from the day picker, "See your day"): runs, vertical, top
   speed, biggest air, named runs, time on snow, your track, and the group
   ranked by vertical, with Share and the day's photos and videos.

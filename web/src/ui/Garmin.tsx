@@ -9,7 +9,8 @@ import { update } from '../store';
 import type { components } from '../generated/api';
 import { useEscape, useStore } from './common';
 import { fmt } from './format';
-import { IcCheck, IcClose, IcDownload } from './entryParts';
+import { IcCheck, IcClose, IcDownload, IcNext } from './entryParts';
+import { openCompare } from './Compare';
 import './entry.css';
 
 type FitResult = components['schemas']['FitImportResult'];
@@ -71,7 +72,7 @@ function dateLabel(date: string | null, t: number): string {
 }
 
 /** One line per ride day the file went to (a file can span two days). */
-function lines(i: Item): { title: string; detail: string; ok: boolean }[] {
+function lines(i: Item): { title: string; detail: string; ok: boolean; day?: { trip_id: string; date: string } }[] {
   const r = i.result;
   if (!r) return [{ title: i.file, detail: detail(i), ok: false }];
   const days = r.days ?? [];
@@ -80,6 +81,7 @@ function lines(i: Item): { title: string; detail: string; ok: boolean }[] {
       title: dateLabel(d.date, r.start),
       detail: `${d.run_count} ${d.run_count === 1 ? 'run' : 'runs'} · ${fmt.height(d.vertical_m)}`,
       ok: true,
+      day: { trip_id: d.trip_id, date: d.date },
     }));
   }
   return [{ title: dateLabel(days[0]?.date ?? null, r.start), detail: detail(i), ok: !r.duplicate && r.points > 0 }];
@@ -140,7 +142,7 @@ export function Garmin() {
           <button type="button" class="en-icon-btn" aria-label="Close" onClick={back}><IcClose /></button>
         </header>
         <div class="en-sheet-body">
-          <p class="en-text">Export the day from Garmin Connect as a .fit file and pick it here. Its runs merge into your track for that day, and your watch's numbers win where both recorded.</p>
+          <p class="en-text">Export the day from Garmin Connect as a .fit file and pick it here. Its runs join your track for that day, and your phone's own numbers stay so you can compare.</p>
           <button type="button" class="en-big primary" onClick={() => input.current?.click()}>Choose a .fit file</button>
           <input ref={input} type="file" multiple accept=".fit,application/vnd.ant.fit,application/octet-stream" hidden
             onChange={(e) => void add((e.currentTarget as HTMLInputElement).files)} />
@@ -148,15 +150,24 @@ export function Garmin() {
             <>
               <h3 class="en-label">Added</h3>
               <div class="en-rows tight" aria-live="polite">
-                {items.flatMap((i) => lines(i).map((l, n) => (
-                  <div class="en-row" key={`${i.key}-${n}`}>
-                    <span class={`en-row-icon${l.ok ? ' ok' : ''}`}>{i.status === 'done' ? <IcCheck /> : <IcDownload />}</span>
-                    <span class="en-row-text">
-                      <b class={l.ok ? 'tone-ok' : i.status === 'failed' ? 'tone-danger' : ''}>{l.title}</b>
-                      <small>{l.detail}</small>
-                    </span>
-                  </div>
-                )))}
+                {items.flatMap((i) => lines(i).map((l, n) => {
+                  const body = (
+                    <>
+                      <span class={`en-row-icon${l.ok ? ' ok' : ''}`}>{i.status === 'done' ? <IcCheck /> : <IcDownload />}</span>
+                      <span class="en-row-text">
+                        <b class={l.ok ? 'tone-ok' : i.status === 'failed' ? 'tone-danger' : ''}>{l.title}</b>
+                        <small>{l.detail}</small>
+                      </span>
+                    </>
+                  );
+                  const day = l.day;
+                  return day ? (
+                    <button type="button" class="en-row" key={`${i.key}-${n}`} onClick={() => void openCompare(day.trip_id, day.date, 'garmin')}>
+                      {body}
+                      <span class="en-row-end word">Compare<IcNext /></span>
+                    </button>
+                  ) : <div class="en-row" key={`${i.key}-${n}`}>{body}</div>;
+                }))}
               </div>
             </>
           )}

@@ -7,7 +7,9 @@
 //   'watch-menu' WatchMenu (a watcher's More menu)
 //   'days'       DayPicker
 //   'summary'    DaySummary (from the day picker)
+//   'compare'    ComparePanel (phone vs watch, from Your day or Garmin)
 // `onStop` is You's Stop button; the map builder's StopConfirm answers it.
+import { ComparePanel } from './Compare';
 import { DayPicker } from './DayPicker';
 import { DaySummary } from './DaySummary';
 import { Garmin } from './Garmin';
@@ -26,6 +28,7 @@ export function EntryScreens({ onStop }: { onStop?: () => void }) {
       <DaySummary />
       <You onStop={onStop} />
       <Garmin />
+      <ComparePanel />
       <JoinOverlay />
     </>
   );

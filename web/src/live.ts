@@ -10,6 +10,7 @@ import { applyStatus } from './map/status';
 import { autoSavePackage, checkSaved, setPrimer } from './offline';
 import { keepTrying } from './retry';
 import { localDate, tripDays } from './time';
+import { applyCompare } from './ui/compareData';
 
 export { localDate };
 
@@ -238,6 +239,7 @@ function applyDay(d: Day, full: boolean) {
     mergeTrack(tr.rider_id, tr);
   }
   for (const s of d.stats) state.stats.set(s.rider_id, s);
+  applyCompare(d, full);
   // Segments come in full for every rider with new data.
   const segs = new Map<string, typeof d.segments>();
   for (const s of d.segments) (segs.get(s.rider_id) ?? segs.set(s.rider_id, []).get(s.rider_id)!).push(s);

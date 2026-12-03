@@ -288,3 +288,31 @@ button.en-row:active, a.en-row:active { opacity: 0.7; }
   .en-sheet { left: 0; right: 0; margin: 0 auto; width: 420px; bottom: auto; top: calc(var(--app-h, 700px) / 2); transform: translateY(-50%); animation: en-fade 0.2s; }
   .en-overlay { background: rgba(244, 245, 247, 0.98); }
 }
+
+/* ------------------------------------------------------------ phone vs watch */
+.en-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.en-vs-card { display: flex; flex-direction: column; gap: 6px; }
+.en-vs { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.en-vs th, .en-vs td { padding: 7px 0; text-align: right; white-space: nowrap; }
+.en-vs thead th { font-size: 12px; font-weight: 650; color: var(--muted); padding-top: 2px; }
+.en-vs tbody th { text-align: left; font-weight: 550; color: var(--body-ink); }
+.en-vs td { padding-left: 10px; font-weight: 600; }
+.en-vs td:last-child { color: var(--muted); font-weight: 550; }
+.en-vs td.same { color: var(--muted); font-weight: 450; }
+.en-vs tbody tr + tr > * { border-top: 1px solid var(--line); }
+.en-vs-card .en-day-action { padding: 10px 0 2px; justify-content: space-between; border-top: 1px solid var(--line); border-radius: 0; margin-top: 2px; }
+.en-vs-note { margin: 0; font-size: 13px; color: var(--muted); }
+.en-vs-head, .en-vs-list li { display: grid; grid-template-columns: 22px minmax(0, 1fr) 64px 64px; align-items: center; gap: 8px; }
+.en-vs-head { font-size: 12px; font-weight: 650; color: var(--muted); padding-top: 4px; }
+.en-vs-head span:nth-child(n + 3) { text-align: right; }
+.en-vs-list { list-style: none; margin: 0; padding: 0; }
+.en-vs-list li { padding: 8px 0; }
+.en-vs-list li + li { border-top: 1px solid var(--line); }
+.en-vs-ico { display: grid; place-items: center; color: var(--muted); }
+.en-vs-name { min-width: 0; display: flex; flex-direction: column; }
+.en-vs-name b { font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.en-vs-name small { font-size: 12.5px; color: var(--muted); }
+.en-vs-name em { font-style: normal; color: var(--warn); font-weight: 600; }
+.en-vs-t { text-align: right; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.en-vs-t.none { font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.en-row-end.word { align-items: center; gap: 2px; font-size: 13.5px; font-weight: 600; color: var(--link); }

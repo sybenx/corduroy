@@ -8,6 +8,8 @@ import { dayName, localDate } from '../time';
 import { Avatar, useEscape, useStore } from './common';
 import { fmt } from './format';
 import { IcClose, IcDownload, IcShare, shareText, watchLink } from './entryParts';
+import { compareFor } from './compareData';
+import { PhoneVsWatch } from './Compare';
 import './entry.css';
 
 /** "22.4k ft" for big imperial numbers, as the summary tiles have little room. */
@@ -93,6 +95,7 @@ export function DaySummary() {
 
   const meId = s.me?.rider.id ?? null;
   const mine = meId ? s.stats.get(meId) : undefined;
+  const vs = mine ? compareFor(meId) : null;
   const group = [...s.stats.values()]
     .filter((st) => s.riders.has(st.rider_id) && (st.vertical_m > 0 || st.run_count > 0))
     .sort((a, b) => b.vertical_m - a.vertical_m);
@@ -126,6 +129,7 @@ export function DaySummary() {
           </div>
           <div class="en-day-card"><DayTracks me={mine ? meId : null} /></div>
           {mine ? <Tiles st={mine} /> : s.me ? <p class="en-text">You weren't out this day. Here is how the group did.</p> : null}
+          {vs && <PhoneVsWatch c={vs} />}
           {group.length > 0 && (
             <div class="en-group-card">
               <h3 class="en-label">The group</h3>
