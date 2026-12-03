@@ -327,6 +327,22 @@ describe('drive-bys', () => {
     }
   });
 
+  it('treats a rough-fix START (waiting ping, then riding at once) as arriving from waiting', async () => {
+    const a = await join(t, 'Ann', red);
+    const t0 = Date.now() - 10 * 60_000;
+    // 0.8.5: the waiting ping first, then the riding event and ping in the same moment.
+    await ping(a, { t: t0, batt: 80, state: 'waiting' });
+    await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [{ id: randomUUID(), t: t0, type: 'state', state: 'riding', resort_id: t.resort.id }] } });
+    await ping(a, { t: t0, batt: 80, state: 'riding', resort_id: t.resort.id, fix: { t: t0, lat: IN.lat, lon: IN.lon, acc: 80 } });
+    await batch(a, pts(t0 + 1000, 30));
+    expect((await t.app.inject('/api/trips')).json().trips).toHaveLength(1);
+    await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [{ id: randomUUID(), t: t0 + 195_000, type: 'state', state: 'waiting', resort_id: t.resort.id }] } });
+    await ping(a, { t: t0 + 200_000, batt: 80, state: 'waiting' });
+    expect((await t.app.inject('/api/trips')).json().trips).toEqual([]);
+    expect(count(`SELECT COUNT(*) AS n FROM points WHERE rider_id = '${a.rider.id}' AND trip_id != ''`)).toBe(0);
+    expect(count(`SELECT COUNT(*) AS n FROM events WHERE rider_id = '${a.rider.id}' AND trip_id != ''`)).toBe(0);
+  });
+
   it('leaves a day someone else rode, and a session started on the mountain', async () => {
     const a = await join(t, 'Ann', red);
     const b = await join(t, 'Bo', blue);
