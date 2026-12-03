@@ -94,3 +94,31 @@ def bbox_polygon(b: list[float]) -> ogr.Geometry:
     poly = ogr.Geometry(ogr.wkbPolygon)
     poly.AddGeometry(ring)
     return poly
+
+
+def simplify_m(geom: ogr.Geometry, meters: float) -> ogr.Geometry:
+    """Simplify a lon/lat geometry with a tolerance in meters, keeping it valid."""
+    lon, lat = centroid_lonlat(geom)
+    src, dst = wgs84(), local_meters(lon, lat)
+    g = geom.Clone()
+    g.Transform(osr.CoordinateTransformation(src, dst))
+    g = g.SimplifyPreserveTopology(meters)
+    if not g.IsValid():
+        g = g.MakeValid()
+    g.Transform(osr.CoordinateTransformation(dst, src))
+    return g
+
+
+def polygons_only(geom: ogr.Geometry) -> ogr.Geometry:
+    """The polygon parts of a geometry as a MultiPolygon (clipping and
+    MakeValid can leave stray lines or points)."""
+    out = ogr.Geometry(ogr.wkbMultiPolygon)
+    t = ogr.GT_Flatten(geom.GetGeometryType())
+    if t == ogr.wkbPolygon:
+        out.AddGeometry(geom)
+    elif t in (ogr.wkbMultiPolygon, ogr.wkbGeometryCollection):
+        for i in range(geom.GetGeometryCount()):
+            sub = polygons_only(geom.GetGeometryRef(i))
+            for j in range(sub.GetGeometryCount()):
+                out.AddGeometry(sub.GetGeometryRef(j))
+    return out

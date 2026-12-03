@@ -229,14 +229,18 @@ def _props(kind: str, oid: str, tags: dict) -> dict:
     return p
 
 
-def runs_and_lifts(pbf: Path, work: Path, area: ogr.Geometry) -> tuple[dict, dict, dict]:
-    """Piste and aerialway features intersecting `area` (lon/lat polygon)."""
-    b = geo.bbox(area)
+def runs_and_lifts(pbf: Path, work: Path, area: ogr.Geometry,
+                   trees_area: ogr.Geometry | None = None) -> tuple[dict, dict, dict, dict | None]:
+    """Piste and aerialway features intersecting `area` (lon/lat polygon), and
+    wooded areas clipped to `trees_area`, from one clip of the extract."""
+    whole = area if trees_area is None else area.Union(trees_area)
+    b = geo.bbox(whole)
     clip = work / "area.osm.pbf"
     filt = work / "pistes.osm.pbf"
     run(["osmium", "extract", "-O", "-s", "smart", "-S", "types=multipolygon,route,superroute",
          "-b", ",".join(f"{v:.6f}" for v in b), "-o", clip, pbf])
     run(["osmium", "tags-filter", "-O", "-o", filt, clip, "nwr/piste:type", "wr/aerialway"])
+    trees = None if trees_area is None else wooded_areas(clip, work, trees_area)
 
     routes = _RouteMembers()
     routes.apply_file(str(filt))
@@ -268,7 +272,54 @@ def runs_and_lifts(pbf: Path, work: Path, area: ogr.Geometry) -> tuple[dict, dic
         fs.sort(key=lambda f: f["properties"]["osm_id"])
     stats = coverage_stats(runs, lifts, routes)
     stats["skipped"] = dict(h.skipped)
-    return _fc(runs), _fc(lifts), stats
+    return _fc(runs), _fc(lifts), stats, trees
+
+
+class _Woods(osmium.SimpleHandler):
+    def __init__(self):
+        super().__init__()
+        self.factory = osmium.geom.GeoJSONFactory()
+        self.items: list[tuple[str, str, dict]] = []
+        self.broken = 0
+
+    def area(self, a):
+        tags = _tags(a)
+        cls = "wood" if tags.get("natural") == "wood" else "forest" if tags.get("landuse") == "forest" else None
+        if not cls:
+            return
+        try:
+            gj = json.loads(self.factory.create_multipolygon(a))
+        except Exception:
+            self.broken += 1
+            return
+        self.items.append((cls, _osm_id("way" if a.from_way() else "relation", a.orig_id()), gj))
+
+
+def wooded_areas(clip: Path, work: Path, area: ogr.Geometry, simplify_m: float = 3.0) -> dict:
+    """OSM natural=wood and landuse=forest, clipped to `area`, simplified and
+    valid. Returns {"fc": FeatureCollection, "union": geometry or None,
+    "broken": areas OSM could not assemble}."""
+    filt = work / "woods.osm.pbf"
+    run(["osmium", "tags-filter", "-O", "-o", filt, clip, "wr/natural=wood", "wr/landuse=forest"])
+    h = _Woods()
+    h.apply_file(str(filt), locations=True)
+    feats, union = [], None
+    for cls, oid, gj in h.items:
+        g = geo.from_geojson(gj)
+        if not g.IsValid():
+            g = g.MakeValid()
+        if not g.Intersects(area):
+            continue
+        g = geo.polygons_only(geo.simplify_m(geo.polygons_only(g.Intersection(area)), simplify_m))
+        if g.IsEmpty():
+            continue
+        if g.GetGeometryCount() == 1:
+            g = g.GetGeometryRef(0).Clone()
+        feats.append({"type": "Feature", "properties": {"osm_id": oid, "class": cls},
+                      "geometry": json.loads(g.ExportToJson(["COORDINATE_PRECISION=6"]))})
+        union = g if union is None else union.Union(g)
+    feats.sort(key=lambda f: f["properties"]["osm_id"])
+    return {"fc": _fc(feats), "union": union, "broken": h.broken}
 
 
 def _fc(features: list[dict]) -> dict:
