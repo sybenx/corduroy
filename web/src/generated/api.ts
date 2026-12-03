@@ -721,6 +721,8 @@ export interface components {
         Group: {
             id: components["schemas"]["Id"];
             name: string;
+            /** @description The colors riders of this group can pick, in display order. Taken ones are the riders' own colors. */
+            palette: components["schemas"]["Color"][];
             riders: components["schemas"]["Rider"][];
         };
         PaletteColor: {
