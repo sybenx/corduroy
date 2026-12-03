@@ -84,6 +84,7 @@ struct RunsAndLiftsView: View {
             .background(.regularMaterial, in: Capsule())
             .padding(.bottom, 18)
             .transition(.opacity)
+            .allowsHitTesting(false)  // the page's own buttons underneath still work
             .accessibilityIdentifier("status-shared")
     }
 }
