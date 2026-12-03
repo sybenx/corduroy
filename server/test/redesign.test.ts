@@ -311,6 +311,22 @@ describe('drive-bys', () => {
     expect((await t.app.inject('/api/trips')).json().trips[0].days).toEqual([localDate(t0 + 300_000, TZ)]);
   });
 
+  it('takes the drive-by state event with the left resort, before or after the ping', async () => {
+    for (const eventFirst of [true, false]) {
+      t.ctx.db.prepare('DELETE FROM trip_days').run();
+      t.ctx.db.prepare('DELETE FROM trips').run();
+      const a = await join(t, eventFirst ? 'Cy' : 'Di', eventFirst ? green : DEFAULT_PALETTE[3]);
+      const t0 = Date.now() - 10 * 60_000;
+      await driveThrough(a, t0);
+      const event = () => t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [{ id: randomUUID(), t: t0 + 195_000, type: 'state', state: 'waiting', resort_id: t.resort.id }] } });
+      const back = () => ping(a, { t: t0 + 200_000, batt: 80, state: 'waiting' });
+      if (eventFirst) { await event(); await back(); } else { await back(); await event(); }
+      expect((await t.app.inject('/api/trips')).json().trips).toEqual([]);
+      expect(count(`SELECT COUNT(*) AS n FROM events WHERE rider_id = '${a.rider.id}' AND trip_id = ''`)).toBe(2);
+      expect(count(`SELECT COUNT(*) AS n FROM drive_bys WHERE rider_id = '${a.rider.id}'`)).toBe(1);
+    }
+  });
+
   it('leaves a day someone else rode, and a session started on the mountain', async () => {
     const a = await join(t, 'Ann', red);
     const b = await join(t, 'Bo', blue);

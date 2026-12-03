@@ -206,6 +206,11 @@ export class Ingest {
     const fresh: Event[] = [];
     const touched = new Map<string, Touched>();
     const seq = this.seq.next();
+    // A drive-by's `state` event (to waiting) may come before its ping.
+    for (const raw of events) {
+      const e = raw as EventIn;
+      if (isEvent(raw) && e.type === 'state' && e.state === 'waiting' && validTime(e.t, now)) this.driveByFromEvent(rider, e.t);
+    }
     const driveBys = this.driveBys(rider.id);
     this.db.transaction(() => {
       for (const raw of events) {
@@ -330,6 +335,18 @@ export class Ingest {
     const view = this.view(row, tun, now);
     this.hub.broadcast(group.id, { type: 'ping', ping: view });
     return view;
+  }
+
+  /**
+   * A `waiting` state event at `t` ends a drive-by when the rider's last
+   * ping still has them on the mountain after arriving from waiting. The
+   * ping that follows then finds nothing left to do.
+   */
+  private driveByFromEvent(rider: RiderRow, t: number): void {
+    const ls = this.getLastSeen(rider.id);
+    if (!ls || (ls.state !== 'riding' && ls.state !== 'paused') || !ls.arrived_at || t < ls.arrived_at) return;
+    this.driveBy(rider, ls.arrived_at - DRIVE_BY_LEAD_MS, t);
+    this.db.prepare('UPDATE last_seen SET arrived_at = NULL WHERE rider_id = ?').run(rider.id);
   }
 
   private driveBys(riderId: string): Array<[number, number]> {

@@ -130,6 +130,8 @@ describe('trips build themselves', () => {
       let list = await trips();
       expect(list).toHaveLength(2);
       const older = list.find((x) => x.days.includes(first))!.id;
+      // Both trips can be made in the same millisecond; make the first one clearly older.
+      t.ctx.db.prepare('UPDATE trips SET created_at = created_at - 1000 WHERE id = ?').run(older);
       // Day 3 joins d0's trip; day 5 is then within 3 days of both and joins them.
       await send(a, [at(addDays(d0, 3))]);
       expect(await trips()).toHaveLength(2);
