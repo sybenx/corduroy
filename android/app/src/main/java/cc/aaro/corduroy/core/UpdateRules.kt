@@ -85,9 +85,9 @@ object UpdateRules {
         if (url.startsWith("http://") || url.startsWith("https://")) url
         else server.trimEnd('/') + "/" + url.trimStart('/')
 
-    /** The line behind the gear, e.g. "Corduroy 0.3.2 · Up to date". */
+    /** The line behind the gear, e.g. "Hesh 0.3.7 · Up to date". */
     fun statusLine(installedName: String, status: Status, newName: String?): String {
-        val head = "Corduroy $installedName"
+        val head = "Hesh $installedName"
         return when (status) {
             Status.UNKNOWN -> head
             Status.UP_TO_DATE -> "$head · Up to date"

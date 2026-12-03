@@ -154,7 +154,8 @@ fun JoinScreen(onJoined: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Spacer(Modifier.height(24.dp))
-            Text("Corduroy", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text("Hesh", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            Text("Ski Tracker", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             val d = data
             if (d == null) {
                 Text(

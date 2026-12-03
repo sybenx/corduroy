@@ -56,7 +56,7 @@ class ChatPushService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val d = message.data
-        val title = d["title"] ?: message.notification?.title ?: "Corduroy"
+        val title = d["title"] ?: message.notification?.title ?: "Hesh"
         val body = d["body"] ?: message.notification?.body ?: return
         Notifications.chat(this, title, body, d["url"], d["tag"] ?: "chat")
     }

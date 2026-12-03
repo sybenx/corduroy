@@ -92,15 +92,15 @@ class UpdateRulesTest {
 
     @Test
     fun statusLineWords() {
-        assertEquals("Corduroy 0.3.2 · Up to date", UpdateRules.statusLine("0.3.2", Status.UP_TO_DATE, null))
-        assertEquals("Corduroy 0.3.2 · Updating…", UpdateRules.statusLine("0.3.2", Status.UPDATING, "0.3.3"))
-        assertEquals("Corduroy 0.3.2", UpdateRules.statusLine("0.3.2", Status.UNKNOWN, null))
+        assertEquals("Hesh 0.3.2 · Up to date", UpdateRules.statusLine("0.3.2", Status.UP_TO_DATE, null))
+        assertEquals("Hesh 0.3.2 · Updating…", UpdateRules.statusLine("0.3.2", Status.UPDATING, "0.3.3"))
+        assertEquals("Hesh 0.3.2", UpdateRules.statusLine("0.3.2", Status.UNKNOWN, null))
         assertEquals(
-            "Corduroy 0.3.2 · Updates to 0.3.3 when you stop recording",
+            "Hesh 0.3.2 · Updates to 0.3.3 when you stop recording",
             UpdateRules.statusLine("0.3.2", Status.WAITING_FOR_STOP, "0.3.3"),
         )
         assertEquals(
-            "Corduroy 0.3.2 · Updates to 0.3.3 when you close the app",
+            "Hesh 0.3.2 · Updates to 0.3.3 when you close the app",
             UpdateRules.statusLine("0.3.2", Status.WAITING_FOR_CLOSE, "0.3.3"),
         )
         for (s in Status.entries) assertFalse("no em dash in $s", UpdateRules.statusLine("0.3.2", s, "0.3.3").contains('—'))

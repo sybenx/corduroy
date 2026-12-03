@@ -179,7 +179,7 @@ class TrackerMachineTest {
     @Test fun startOutsideEveryResortIsRefused() {
         val r = m.start(config, fix(lon = EAST_EDGE + 0.03)) // about 2.4 km east of the edge
         assertTrue(r is StartResult.Refused)
-        assertEquals("You're not at a resort Corduroy has a map for.", (r as StartResult.Refused).why)
+        assertEquals("You're not at a resort Hesh has a map for.", (r as StartResult.Refused).why)
         assertEquals(TrackerState.OFF, m.session.state)
         assertFalse(ports.gpsOn)
         assertTrue(ports.recorded.isEmpty() && ports.lives.isEmpty() && ports.events.isEmpty())

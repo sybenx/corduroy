@@ -52,7 +52,7 @@ import kotlin.concurrent.thread
  * `GET /api/app/android`. A higher `version_code` is downloaded into app
  * storage, its sha256 checked, and handed to the system installer in a
  * PackageInstaller session. On Android 12+ the session asks for no user
- * action, so once Corduroy may install apps, updates are silent. Until
+ * action, so once Hesh may install apps, updates are silent. Until
  * then the rider sees one "An update is ready. Tap to install." note that
  * opens the switch and carries on.
  *
@@ -282,7 +282,7 @@ object Updater {
             return false
         }
         if (!context.packageManager.canRequestPackageInstalls()) {
-            DebugLog.log("Update $name is ready; Corduroy needs the one-time install switch")
+            DebugLog.log("Update $name is ready; Hesh needs the one-time install switch")
             set(context, Status.NEEDS_TAP, name)
             notifyTap(context, code)
             return false
@@ -358,7 +358,7 @@ object Updater {
             setAppPackageName(context.packageName)
             setSize(file.length())
             setInstallReason(PackageManager.INSTALL_REASON_USER)
-            // Silent once Corduroy is allowed to install (it updates itself).
+            // Silent once Hesh is allowed to install (it updates itself).
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         val id = installer.createSession(params)
