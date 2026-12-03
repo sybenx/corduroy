@@ -16,7 +16,7 @@ export const DEFAULT_PALETTE = [
 export interface GroupRow { id: string; name: string; code_salt: string; code_hash: string; palette: string; tunables: string; created_at: number }
 export interface RiderRow { id: string; group_id: string; name: string; color: string; avatar_path: string | null; media_public: number; organizer: number; created_at: number; updated_at: number }
 export interface DeviceRow { id: string; rider_id: string; platform: string; device_name: string | null; token_hash: string; created_at: number }
-export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; hidden: number; created_at: number; updated_at: number }
+export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; hidden: number; status_url: string | null; created_at: number; updated_at: number }
 export interface TripRow { id: string; group_id: string; resort_id: string; start_date: string; end_date: string; created_at: number }
 
 export interface Auth { device: DeviceRow; rider: RiderRow; group: GroupRow }
@@ -215,7 +215,7 @@ export class Store {
     return this.db.prepare('SELECT * FROM resorts ORDER BY name').all() as ResortRow[];
   }
 
-  upsertResort(r: Omit<ResortRow, 'created_at' | 'updated_at' | 'hidden'>): ResortRow {
+  upsertResort(r: Omit<ResortRow, 'created_at' | 'updated_at' | 'hidden' | 'status_url'>): ResortRow {
     const now = Date.now();
     this.db.prepare(
       `INSERT INTO resorts (id, name, timezone, lifts_close, buffer_m, boundary, package_version, created_at, updated_at)
@@ -229,7 +229,13 @@ export class Store {
   resortSummary(r: ResortRow): ResortSummary {
     const out: ResortSummary = { id: r.id, name: r.name, timezone: r.timezone, lifts_close: r.lifts_close, buffer_m: r.buffer_m, package_version: r.package_version };
     if (r.hidden) out.hidden = true;
+    if (r.status_url) out.status_url = r.status_url;
     return out;
+  }
+
+  setStatusUrl(id: string, url: string | null): ResortRow {
+    this.db.prepare('UPDATE resorts SET status_url = ?, updated_at = ? WHERE id = ?').run(url, Date.now(), id);
+    return this.getResort(id)!;
   }
 
   setResortHidden(id: string, hidden: boolean): ResortRow {

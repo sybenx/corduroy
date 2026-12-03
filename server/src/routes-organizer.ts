@@ -8,6 +8,17 @@ import { ApiError } from './errors.js';
 import type { Helpers } from './routes-media-chat.js';
 import type { Auth } from './store.js';
 
+/** An https link (status pages open in the app's browser). */
+export function isHttpsUrl(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length > 2000) return false;
+  try {
+    const u = new URL(v.trim());
+    return u.protocol === 'https:' && !!u.hostname;
+  } catch {
+    return false;
+  }
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** An organizer of this group (or of the token's group when none is given). */
@@ -94,9 +105,17 @@ export async function registerOrganizerRoutes(app: FastifyInstance, ctx: Ctx, h:
       const { id } = req.params as { id: string };
       const r = UUID.test(id) ? store.getResort(id.toLowerCase()) : undefined;
       if (!r) throw new ApiError(404, 'not_found', 'No such resort.');
-      const body = req.body as { hidden?: unknown } | undefined;
-      if (typeof body?.hidden !== 'boolean') throw new ApiError(422, 'invalid', 'Send { "hidden": true or false }.', { hidden: 'must be a boolean' });
-      return store.resortSummary(store.setResortHidden(r.id, body.hidden));
+      const body = req.body as { hidden?: unknown; status_url?: unknown } | undefined;
+      const details: Record<string, string> = {};
+      if (!body || typeof body !== 'object' || (body.hidden === undefined && body.status_url === undefined)) details.body = 'send hidden or status_url';
+      if (body?.hidden !== undefined && typeof body.hidden !== 'boolean') details.hidden = 'must be a boolean';
+      const url = body?.status_url;
+      if (url !== undefined && url !== null && !isHttpsUrl(url)) details.status_url = 'must be an https link, or null to clear';
+      if (Object.keys(details).length) throw new ApiError(422, 'invalid', 'Send hidden (true or false) or status_url (an https link, or null).', details);
+      let row = r;
+      if (typeof body!.hidden === 'boolean') row = store.setResortHidden(r.id, body!.hidden);
+      if (url !== undefined) row = store.setStatusUrl(r.id, url === null ? null : String(url).trim());
+      return store.resortSummary(row);
     });
   });
 }

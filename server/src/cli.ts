@@ -10,6 +10,7 @@ import { isDate } from './time.js';
 import { createTrip, removeTrip, TripError } from './trips.js';
 import { removeResort } from './admin.js';
 import { backupNow } from './backup.js';
+import { isHttpsUrl } from './routes-organizer.js';
 import { join } from 'node:path';
 
 const dataDirOf = () => loadConfig().dataDir;
@@ -27,6 +28,7 @@ const HELP = `Corduroy admin
   resort import --dir PACKAGE_DIR [--id RESORT_ID] [--name NAME] [--timezone TZ]
                 [--lifts-close HH:MM] [--buffer-m M]
   resort list
+  resort set-status-url --id RESORT_ID --url https://... (or --url none to clear)
   resort remove --id RESORT_ID
                 (repair: removes the resort, its trips with their data, and its map)
 
@@ -80,6 +82,7 @@ async function main(argv: string[]): Promise<void> {
       resort: { type: 'string' },
       start: { type: 'string' },
       end: { type: 'string' },
+      url: { type: 'string' },
     },
     strict: true,
   });
@@ -188,6 +191,15 @@ function run(store: Store, packagesDir: string, cmd: string, v: Values): void {
         bufferM: bufferM(v),
       });
       out(`resort ${r.id} "${r.name}" imported, package ${r.package_version}`);
+      return;
+    }
+    case 'resort set-status-url': {
+      const id = need(v, 'id');
+      if (!store.getResort(id)) throw new UsageError(`no resort ${id}`);
+      const url = need(v, 'url');
+      if (url !== 'none' && !isHttpsUrl(url)) throw new UsageError('--url must be an https link (or none to clear)');
+      const r = store.setStatusUrl(id, url === 'none' ? null : url);
+      out(`resort ${r.id} "${r.name}" status page: ${r.status_url ?? '(none)'}`);
       return;
     }
     case 'resort remove': {
