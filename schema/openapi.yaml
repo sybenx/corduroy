@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.6.1
+  version: 0.6.2
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -919,6 +919,28 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
 
   # ---------------------------------------------------------------- push
+
+  /api/app/android:
+    get:
+      tags: [read]
+      operationId: getAndroidRelease
+      summary: The newest Android app on this server, for the app's own updater.
+      description: |
+        The Android app checks this on launch and about every 6 hours. When
+        `version_code` is higher than its own, it downloads `url`, checks
+        `sha256`, and installs it with the system installer (the first update
+        after a browser install asks the rider once; later ones are silent).
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AndroidRelease" }
+        "404":
+          description: No Android app on this server yet (`not_found`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/push/vapid-key:
     get:
@@ -1900,6 +1922,16 @@ components:
         kind: { type: string, enum: [fcm, webpush] }
         token: { type: string, description: "Firebase Cloud Messaging registration token (Android)." }
         subscription: { $ref: "#/components/schemas/WebPushSubscription" }
+
+    AndroidRelease:
+      type: object
+      required: [version_code, version_name, url, bytes, sha256]
+      properties:
+        version_code: { type: integer }
+        version_name: { type: string }
+        url: { type: string, format: uri-reference, description: "Usually /corduroy.apk." }
+        bytes: { type: integer, format: int64 }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
 
     PushNote:
       type: object
