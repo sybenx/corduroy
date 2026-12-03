@@ -474,12 +474,42 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Hide or show a resort. Organizers only.
+         * Hide or show a resort, or set its status page. Organizers only.
          * @description A hidden resort (a private test area) is left out of the map and of
          *     `/api/resorts` for everyone but organizers, and trackers cannot START
          *     there. Its trips stay but are hidden too.
          */
         patch: operations["updateResort"];
+        trace?: never;
+    };
+    "/api/resorts/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Which runs and lifts are open and which runs are groomed, as last shared.
+         * @description Shared by riders: when someone opens the resort's own status page in
+         *     the app (`status_url`), the app reads the lists on that page and sends
+         *     them here. `404` when nobody has shared one yet.
+         */
+        get: operations["getResortStatus"];
+        put?: never;
+        /**
+         * Share the run and lift lists read from the resort's status page.
+         * @description The server keeps the newest by `source_time` (an older report is
+         *     accepted and ignored), matches names to the resort map's runs and
+         *     lifts, and sends a `resort_status` stream event.
+         */
+        post: operations["shareResortStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/trips/{id}/days/{date}": {
@@ -606,6 +636,29 @@ export interface paths {
          *     OwnTracks expects.
          */
         post: operations["owntracks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app/android": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The newest Android app on this server, for the app's own updater.
+         * @description The Android app checks this on launch and about every 6 hours. When
+         *     `version_code` is higher than its own, it downloads `url`, checks
+         *     `sha256`, and installs it with the system installer (the first update
+         *     after a browser install asks the rider once; later ones are silent).
+         */
+        get: operations["getAndroidRelease"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -777,6 +830,11 @@ export interface components {
             buffer_m: number;
             /** @description Only shown to organizers; true for a hidden resort. */
             hidden?: boolean;
+            /**
+             * Format: uri
+             * @description The resort's own run and lift status page, if set.
+             */
+            status_url?: string | null;
             package_version: string;
         };
         Trip: {
@@ -1366,13 +1424,15 @@ export interface components {
          *       connection.
          *     - `message`: `message`.
          *     - `rider`: `rider`. A rider joined or changed name, color or avatar.
+         *     - `resort_status`: `resort_id`. Someone shared new run and lift
+         *       status; fetch `/api/resorts/{id}/status`.
          *     - `day_updated`: `trip_id`, `date`, `rider_id`. Late data (a detailed
          *       batch, an original, a FIT import, reprocessed segments) changed that
          *       day; fetch it again with your `cursor`.
          */
         StreamEvent: {
             /** @enum {string} */
-            type: "snapshot" | "ping" | "event" | "media" | "media_removed" | "message" | "rider" | "day_updated";
+            type: "snapshot" | "ping" | "event" | "media" | "media_removed" | "message" | "rider" | "day_updated" | "resort_status";
             server_time?: components["schemas"]["TimeMs"];
             trip?: components["schemas"]["Trip"];
             riders?: components["schemas"]["Rider"][];
@@ -1387,6 +1447,7 @@ export interface components {
             /** Format: date */
             date?: string;
             rider_id?: components["schemas"]["Id"];
+            resort_id?: components["schemas"]["Id"];
         };
         FitImportResult: {
             import_id: components["schemas"]["Id"];
@@ -1429,6 +1490,75 @@ export interface components {
             /** @description Firebase Cloud Messaging registration token (Android). */
             token?: string;
             subscription?: components["schemas"]["WebPushSubscription"];
+        };
+        /**
+         * @description Normalized from the status page. Vail Resorts pages carry it as
+         *     `FR.TerrainStatusFeed` (lift Status 0 closed, 1 open, 2 on hold,
+         *     3 scheduled, 4 unknown; trails `IsOpen`, `IsGroomed`).
+         */
+        ResortStatusIn: {
+            /** @description The page's own as-of time. */
+            source_time: components["schemas"]["TimeMs"];
+            /** Format: uri */
+            source_url?: string;
+            lifts: {
+                name: string;
+                /** @enum {string} */
+                status: "open" | "closed" | "hold" | "scheduled" | "unknown";
+                area?: string;
+            }[];
+            runs: {
+                name: string;
+                open: boolean;
+                groomed?: boolean;
+                /** @enum {string} */
+                difficulty?: "green" | "blue" | "black" | "double_black" | "park" | "unknown";
+                area?: string;
+            }[];
+        };
+        /**
+         * @description The newest shared status, with each entry matched to the resort map:
+         *     `osm_ids` are the runs.geojson / lifts.geojson features with that name
+         *     (segment suffixes such as " - Upper" and lift numbers such as "#38"
+         *     are ignored when matching). An entry with no `osm_ids` is shown in
+         *     lists but not on the map.
+         */
+        ResortStatus: {
+            resort_id: components["schemas"]["Id"];
+            source_time: components["schemas"]["TimeMs"];
+            received_at: components["schemas"]["TimeMs"];
+            /**
+             * Format: uuid
+             * @description Rider id.
+             */
+            shared_by?: string | null;
+            lifts: {
+                name: string;
+                /** @enum {string} */
+                status: "open" | "closed" | "hold" | "scheduled" | "unknown";
+                area?: string;
+                osm_ids: string[];
+            }[];
+            runs: {
+                name: string;
+                open: boolean;
+                groomed?: boolean;
+                difficulty?: string;
+                area?: string;
+                osm_ids: string[];
+            }[];
+        };
+        AndroidRelease: {
+            version_code: number;
+            version_name: string;
+            /**
+             * Format: uri-reference
+             * @description A per-version link such as /corduroy.apk?v=5, so caches never hand out an older build.
+             */
+            url: string;
+            /** Format: int64 */
+            bytes: number;
+            sha256: string;
         };
         /**
          * @description The payload of a chat alert. Web push sends it as the JSON message
@@ -2343,7 +2473,12 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    hidden: boolean;
+                    hidden?: boolean;
+                    /**
+                     * Format: uri
+                     * @description The resort's own run and lift status page (https). Null clears it.
+                     */
+                    status_url?: string | null;
                 };
             };
         };
@@ -2360,6 +2495,58 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    getResortStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResortStatus"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    shareResortStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResortStatusIn"];
+            };
+        };
+        responses: {
+            /** @description Stored (or older than the one already kept). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResortStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["Invalid"];
         };
     };
     getDay: {
@@ -2494,6 +2681,35 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    getAndroidRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AndroidRelease"];
+                };
+            };
+            /** @description No Android app on this server yet (`not_found`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getVapidKey: {
