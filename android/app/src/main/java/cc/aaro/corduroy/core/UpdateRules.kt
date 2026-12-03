@@ -15,7 +15,7 @@ object UpdateRules {
 
     data class Release(val versionCode: Long, val versionName: String, val url: String, val bytes: Long, val sha256: String)
 
-    enum class Status { UNKNOWN, UP_TO_DATE, UPDATING, WAITING_FOR_STOP, NEEDS_TAP, FAILED }
+    enum class Status { UNKNOWN, UP_TO_DATE, UPDATING, WAITING_FOR_STOP, WAITING_FOR_CLOSE, NEEDS_TAP, FAILED }
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
 
@@ -77,6 +77,7 @@ object UpdateRules {
             Status.UP_TO_DATE -> "$head · Up to date"
             Status.UPDATING -> "$head · Updating…"
             Status.WAITING_FOR_STOP -> "$head · ${newName?.let { "Updates to $it" } ?: "Updates"} when you stop recording"
+            Status.WAITING_FOR_CLOSE -> "$head · ${newName?.let { "Updates to $it" } ?: "Updates"} when you close the app"
             Status.NEEDS_TAP -> "$head · An update is ready. Tap to install."
             Status.FAILED -> "$head · Couldn't update. It tries again later."
         }

@@ -233,10 +233,14 @@ object Updater {
         }
     }
 
-    /** Install the downloaded update if nothing is recording. True when it went to the system installer. */
-    fun installIfReady(context: Context): Boolean = synchronized(lock) { installLocked(context) }
+    /**
+     * Install the downloaded update if nothing is recording. Unless the rider
+     * tapped Install ([asked]), it also waits until the app is not on screen,
+     * so it never closes under their finger. True when it went to the installer.
+     */
+    fun installIfReady(context: Context, asked: Boolean = false): Boolean = synchronized(lock) { installLocked(context, asked) }
 
-    private fun installLocked(context: Context): Boolean {
+    private fun installLocked(context: Context, asked: Boolean = false): Boolean {
         val p = store(context)
         val code = p.getLong("readyCode", 0)
         if (code <= BuildConfig.VERSION_CODE) return false
@@ -258,6 +262,12 @@ object Updater {
             DebugLog.log("Update $name waits: the tracker is ${state.name.lowercase()}")
             set(context, Status.WAITING_FOR_STOP, name)
             if (!charging) installSoon(context, delayMin = 0, needsCharger = true) // paused on a charger counts too
+            return false
+        }
+        if (!asked && foreground && context.packageManager.canRequestPackageInstalls()) {
+            DebugLog.log("Update $name waits until the app is closed")
+            set(context, Status.WAITING_FOR_CLOSE, name)
+            installSoon(context, delayMin = 5, needsCharger = false)
             return false
         }
         if (!context.packageManager.canRequestPackageInstalls()) {
@@ -397,7 +407,7 @@ object Updater {
         val app = context.applicationContext
         thread(name = "update-install") {
             try {
-                installIfReady(app)
+                installIfReady(app, asked = true)
             } catch (e: Exception) {
                 DebugLog.log("Update install failed: ${Api.problem(e)}")
                 set(app, Status.FAILED)

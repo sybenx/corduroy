@@ -77,6 +77,10 @@ class UpdateRulesTest {
             "Corduroy 0.3.2 · Updates to 0.3.3 when you stop recording",
             UpdateRules.statusLine("0.3.2", Status.WAITING_FOR_STOP, "0.3.3"),
         )
+        assertEquals(
+            "Corduroy 0.3.2 · Updates to 0.3.3 when you close the app",
+            UpdateRules.statusLine("0.3.2", Status.WAITING_FOR_CLOSE, "0.3.3"),
+        )
         for (s in Status.entries) assertFalse("no em dash in $s", UpdateRules.statusLine("0.3.2", s, "0.3.3").contains('—'))
     }
 }
