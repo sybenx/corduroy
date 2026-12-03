@@ -956,7 +956,7 @@ def h_debug_release(req):
     with open(path, "rb") as f:
         data = f.read()
     RELEASE.clear()
-    RELEASE.update(path=path, version_code=code, version_name=req.q("name") or str(code), url="/corduroy.apk",
+    RELEASE.update(path=path, version_code=code, version_name=req.q("name") or str(code), url=f"/corduroy.apk?v={code}",
                    bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
     req.log = f"{RELEASE['version_name']} ({code}) {len(data)} bytes"
     return jr({"release": {k: v for k, v in RELEASE.items() if k != "path"}})

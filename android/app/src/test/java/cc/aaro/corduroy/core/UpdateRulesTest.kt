@@ -66,6 +66,7 @@ class UpdateRulesTest {
         assertEquals("https://ski.example/corduroy.apk", UpdateRules.resolve("https://ski.example/", "corduroy.apk"))
         assertEquals("http://10.0.2.2:7490/corduroy.apk", UpdateRules.resolve("http://10.0.2.2:7490/", "/corduroy.apk"))
         assertEquals("https://files.example/a.apk", UpdateRules.resolve("https://ski.example", "https://files.example/a.apk"))
+        assertEquals("https://ski.example/corduroy.apk?v=6", UpdateRules.resolve("https://ski.example", "/corduroy.apk?v=6"))
     }
 
     @Test
