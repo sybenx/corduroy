@@ -97,7 +97,7 @@ export class Store {
   }
 
   groupView(g: GroupRow): Group {
-    return { id: g.id, name: g.name, riders: this.ridersOf(g.id).map((r) => this.riderView(r)) };
+    return { id: g.id, name: g.name, palette: this.palette(g), riders: this.ridersOf(g.id).map((r) => this.riderView(r)) };
   }
 
   // ------------------------------------------------------------ riders
