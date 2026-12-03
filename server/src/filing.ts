@@ -10,6 +10,14 @@ import { bbox, distanceToEdge, inside } from './geo.js';
 import type { ResortRow, Store, TripRow } from './store.js';
 import { addDays, dayRange, localDate } from './time.js';
 
+/** Times before this are a broken clock, not a ride. */
+export const EARLIEST_T = Date.UTC(2020, 0, 1);
+
+/** A time worth filing: after 2020 and no more than a day ahead of the server. */
+export function validTime(t: number, now = Date.now()): boolean {
+  return Number.isFinite(t) && t >= EARLIEST_T && t <= now + 86_400_000;
+}
+
 export interface ResortGeo {
   row: ResortRow;
   boundary: GeoJsonPolygon;

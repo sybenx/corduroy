@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { DB, Seq } from './db.js';
 import type { S, StreamEvent } from './contract.js';
 import type { Hub } from './hub.js';
-import type { Filing } from './filing.js';
+import { validTime, type Filing } from './filing.js';
 import type { Store } from './store.js';
 
 export type Media = S['Media'];
@@ -171,6 +171,7 @@ export class MediaService {
       }
       return this.upload(this.get(id)!);
     }
+    if (!validTime(body.taken_at)) throw new MediaError(422, 'outside_trip', 'The time this was taken is not a real ride day.');
     // The rider's trip on the local date it was taken; an EXIF position inside
     // a resort picks that resort. Media never starts a ride day.
     const exifOk = typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180;

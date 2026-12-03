@@ -6,7 +6,7 @@ import type { BatchResult, Event, EventIn, LastSeen, Point, StopReason, TrackerS
 import { TUNABLE_DEFAULTS } from './contract.js';
 import { validator } from './contract.js';
 import { haversine } from './geo.js';
-import { DayCache, type Filing } from './filing.js';
+import { DayCache, validTime, type Filing } from './filing.js';
 import type { Hub } from './hub.js';
 import type { Processor } from './processor.js';
 import type { GroupRow, RiderRow, Store } from './store.js';
@@ -88,11 +88,14 @@ export class Ingest {
     const maxAcc = this.recordMaxAccuracy(rider);
     const days = new DayCache();
     const trips = new Map<string, string>();
+    const now = Date.now();
     const seq = this.seq.next();
     this.db.transaction(() => {
       for (const p of points) {
         // Defence in depth: trackers never send fixes this rough.
         if (p.acc !== undefined && p.acc > maxAcc) { rejected++; continue; }
+        // A broken clock would start a trip in 1970 or 3270.
+        if (!validTime(p.t, now)) { rejected++; continue; }
         const resort = this.filing.resortAt(p.lon, p.lat);
         if (!resort) { dropped++; continue; }
         const day = days.date(p.t, resort.row.timezone);
@@ -155,6 +158,7 @@ export class Ingest {
         const e = raw as EventIn;
         if (e.type === 'jump' && e.airtime_ms === undefined) { rejected++; continue; }
         if (e.type === 'state' && e.state === undefined) { rejected++; continue; }
+        if (!validTime(e.t, now)) { rejected++; continue; }
         const id = e.id.toLowerCase();
         const exists = this.db.prepare('SELECT 1 FROM events WHERE id = ?').get(id);
         if (exists) { duplicates++; continue; }
@@ -198,12 +202,13 @@ export class Ingest {
       // Nothing from outside every resort is recorded, not even as the dot.
       this.storePoints(rider, src, [ping.fix]);
       const rough = ping.fix.acc !== undefined && ping.fix.acc > this.recordMaxAccuracy(rider);
-      if (!rough && this.filing.resortAt(ping.fix.lon, ping.fix.lat)) fixJson = JSON.stringify(ping.fix);
+      if (!rough && validTime(ping.fix.t, now) && this.filing.resortAt(ping.fix.lon, ping.fix.lat)) fixJson = JSON.stringify(ping.fix);
     }
     // Riding at the session resort files the ride day even before a point lands.
     const resort = this.filing.resortById(ping.resort_id);
     if (ping.state === 'riding' && resort) {
-      this.filing.rideDay(rider.group_id, resort.row.id, localDate(Math.min(ping.t ?? now, now), resort.row.timezone));
+      const at = ping.t !== undefined && validTime(ping.t, now) ? Math.min(ping.t, now) : now;
+      this.filing.rideDay(rider.group_id, resort.row.id, localDate(at, resort.row.timezone));
     }
     const row: LastSeenRow = {
       rider_id: rider.id,
@@ -243,6 +248,7 @@ export class Ingest {
     const batt = typeof m.batt === 'number' && Number.isInteger(m.batt) && m.batt >= 0 && m.batt <= 100 ? m.batt : null;
 
     if (p.acc !== undefined && p.acc > this.recordMaxAccuracy(rider)) return; // too rough to use
+    if (!validTime(p.t)) return; // a broken clock
     const prev = this.getLastSeen(rider.id);
     if (prev && prev.src === SRC.owntracks && prev.fix && JSON.parse(prev.fix).t > p.t) {
       // An older queued fix: keep it for the track, do not move the dot back.

@@ -159,6 +159,31 @@ describe('trips build themselves', () => {
   });
 });
 
+describe('broken clocks', () => {
+  it('never start a trip: points, live fixes, events, media and FIT before 2020 or over a day ahead are refused', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const far = Date.UTC(3270, 0, 1);
+    const ahead = Date.now() + 5 * 86_400_000;
+    let res = await send(a, [{ t: 0, lat: IN.lat, lon: IN.lon }, { t: ahead, lat: IN.lat, lon: IN.lon }, { t: far, lat: IN.lat, lon: IN.lon }, { t: Date.UTC(2019, 11, 31), lat: IN.lat, lon: IN.lon }]);
+    expect(res.json()).toEqual({ accepted: 0, duplicates: 0, dropped: 0, rejected: 4 });
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 50, state: 'paused', fix: { t: ahead, lat: IN.lat, lon: IN.lon } } });
+    expect(t.ctx.ingest.getLastSeen(a.rider.id)?.fix ?? null).toBeNull();
+    res = await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [
+      { id: randomUUID(), t: 5, type: 'state', state: 'riding', resort_id: t.resort.id },
+      { id: randomUUID(), t: far, type: 'jump', airtime_ms: 300, resort_id: t.resort.id },
+    ] } });
+    expect(res.json()).toMatchObject({ accepted: 0, rejected: 2 });
+    expect(await trips()).toEqual([]);
+    // One day ahead is still fine (phone clocks drift, time zones).
+    expect((await send(a, [{ t: Date.now() + 3_600_000, lat: IN.lat, lon: IN.lon }])).json().accepted).toBe(1);
+    const p = Buffer.from('x');
+    res = await t.app.inject({ method: 'POST', url: '/api/media', headers: a.auth, payload: { id: randomUUID(), kind: 'photo', taken_at: far, preview: { bytes: 1, mime: 'image/jpeg', sha256: 'a'.repeat(64) } } });
+    expect(res.statusCode).toBe(422);
+    expect(res.json().error).toBe('outside_trip');
+    void p;
+  });
+});
+
 describe('moving to self-building trips', () => {
   it('recomputes existing trips from their data and removes trips without any', () => {
     const dir = mkdtempSync(pjoin(tmpdir(), 'corduroy-mig-'));

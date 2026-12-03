@@ -71,6 +71,24 @@ describe('admin CLI', () => {
     }
   });
 
+  it('removes a trip with its data, keeping its messages', () => {
+    const db = openDb(join(dataDir, 'corduroy.db'));
+    const store = new Store(db);
+    const g = store.listGroups()[0];
+    const r = store.listResorts()[0];
+    const trip = store.createTrip(g.id, r.id, '2027-02-01', '2027-02-02');
+    db.prepare('INSERT INTO points (rider_id, src, t, trip_id, day, lat, lon, seq) VALUES (?, 0, ?, ?, ?, 0, 0, 1)').run('x', 1, trip.id, '2027-02-01');
+    db.prepare('INSERT INTO trip_days (trip_id, day) VALUES (?, ?)').run(trip.id, '2027-02-01');
+    db.prepare('INSERT INTO messages (id, rider_id, group_id, trip_id, day, t, text, seq, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?)').run('m-remove', 'x', g.id, trip.id, '2027-02-01', 2, 'hi', 1);
+    db.close();
+    expect(cli('trip', 'remove', '--id', trip.id)).toMatch(/removed: points 1.*messages_unfiled 1.*trips 1/);
+    const db2 = openDb(join(dataDir, 'corduroy.db'));
+    expect(db2.prepare('SELECT COUNT(*) AS n FROM points WHERE trip_id = ?').get(trip.id)).toEqual({ n: 0 });
+    expect(db2.prepare('SELECT trip_id FROM messages WHERE id = ?').get('m-remove')).toEqual({ trip_id: null });
+    db2.close();
+    expect(() => cli('trip', 'remove', '--id', trip.id)).toThrow(/no trip/);
+  });
+
   it('explains bad input', () => {
     expect(() => cli('trip', 'create', '--group', 'Nope', '--resort', 'x', '--start', '2026-01-01', '--end', '2026-01-02')).toThrow(/no group/);
     expect(() => cli('resort', 'create', '--name', 'X', '--boundary', boundary, '--timezone', 'Mars/Base', '--lifts-close', '16:00')).toThrow(/unknown timezone/);

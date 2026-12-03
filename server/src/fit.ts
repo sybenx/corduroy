@@ -53,9 +53,10 @@ export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, byt
   const prior = db.prepare('SELECT result FROM fit_imports WHERE rider_id = ? AND sha256 = ?').get(rider.id, sha) as { result: string } | undefined;
   if (r.accepted === 0 && r.duplicates > 0) {
     if (prior) return { ...(JSON.parse(prior.result) as FitImportResult), duplicate: true };
-    return { import_id: randomUUID(), points: 0, dropped: r.dropped, start, end, duplicate: true };
+    return { import_id: randomUUID(), points: 0, dropped: r.dropped + r.rejected, start, end, duplicate: true };
   }
-  const result: FitImportResult = { import_id: randomUUID(), points: r.accepted, dropped: r.dropped, start, end, duplicate: false };
+  // Fixes with a broken time or accuracy count as dropped here (FIT results have no `rejected`).
+  const result: FitImportResult = { import_id: randomUUID(), points: r.accepted, dropped: r.dropped + r.rejected, start, end, duplicate: false };
   if (r.accepted > 0) {
     db.prepare(
       `INSERT INTO fit_imports (id, rider_id, sha256, result, created_at) VALUES (?, ?, ?, ?, ?)
