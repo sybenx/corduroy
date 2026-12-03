@@ -17,6 +17,9 @@ final class AppModel: ObservableObject {
         var palette: [String]?
         /// The rider's picture as the server last gave it.
         var avatarUrl: String?
+        /// The group code for "Group code: X" with Copy: the server's (0.8.0), else the one typed
+        /// to join. Nil for a phone that joined before this was kept and talks to an older server.
+        var groupCode: String?
     }
 
     /// The cached config plus when it was fetched and the measured clock offset.
@@ -45,8 +48,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// "Share photos you take while skiing" (on by default): off, new photos and videos stay on the phone.
+    @Published var sharePhotos: Bool {
+        didSet {
+            defaults.set(sharePhotos, forKey: Keys.sharePhotos)
+            if oldValue != sharePhotos { onSharePhotosChanged?() }
+        }
+    }
+
     var onConfig: ((TrackerConfig) -> Void)?
     var onCellChanged: (() -> Void)?
+    var onSharePhotosChanged: (() -> Void)?
 
     let paths: AppPaths
     let log: DebugLog
@@ -65,6 +77,7 @@ final class AppModel: ObservableObject {
     private enum Keys {
         static let setupDone = "setupDone"
         static let cellUpload = "cellUpload"
+        static let sharePhotos = "sharePhotos"
         static let pendingDeviceId = "pendingDeviceId"
         static let serverText = "serverText"
     }
@@ -77,6 +90,7 @@ final class AppModel: ObservableObject {
         serverText = saved?.server ?? UserDefaults.standard.string(forKey: Keys.serverText) ?? ServerAddress.defaultText
         setupDone = UserDefaults.standard.bool(forKey: Keys.setupDone)
         cellUpload = UserDefaults.standard.bool(forKey: Keys.cellUpload)
+        sharePhotos = UserDefaults.standard.object(forKey: Keys.sharePhotos) as? Bool ?? true
         if let cached = JSONFile.load(CachedConfig.self, from: paths.config) {
             config = cached.config
             configFetchedAt = cached.fetchedAt
@@ -85,6 +99,9 @@ final class AppModel: ObservableObject {
     }
 
     var serverURL: URL? { ServerAddress.normalize(identity?.server ?? serverText) }
+
+    /// "Open the map": the group map in Safari, signed in as this rider.
+    var mapURL: URL? { ServerAddress.mapLink(server: identity?.server ?? serverText, token: identity?.token) }
 
     func api() -> APIClient? {
         guard let id = identity, let url = ServerAddress.normalize(id.server) else { return nil }
@@ -207,7 +224,7 @@ final class AppModel: ObservableObject {
             let id = Identity(server: api.base.absoluteString, token: r.token, riderId: r.rider.id,
                               riderName: r.rider.name, riderColor: r.rider.color, groupId: r.group.id,
                               groupName: r.group.name, deviceId: r.deviceId, palette: r.group.palette ?? lookedUpPalette,
-                              avatarUrl: r.rider.avatarUrl)
+                              avatarUrl: r.rider.avatarUrl, groupCode: r.groupCode ?? req.code)
             try JSONFile.save(id, to: paths.identity)
             identity = id
             needsRejoin = false
@@ -222,13 +239,15 @@ final class AppModel: ObservableObject {
     }
 
     /// The rider changed on the server (the "You" screen): keep this phone's copy in step.
-    func riderChanged(_ r: Rider, group: String? = nil, palette: [String]? = nil) {
+    func riderChanged(_ r: Rider, group: String? = nil, palette: [String]? = nil, groupCode: String? = nil) {
         guard var id = identity, r.id == id.riderId else { return }
         id.riderName = r.name
         id.riderColor = r.color
         id.avatarUrl = r.avatarUrl
         if let group { id.groupName = group }
         if let palette, !palette.isEmpty { id.palette = palette }
+        // Null from the server only means it doesn't know the code yet (0.8.0): keep the typed one.
+        if let groupCode, !groupCode.isEmpty { id.groupCode = groupCode }
         guard id != identity else { return }
         do {
             try JSONFile.save(id, to: paths.identity)

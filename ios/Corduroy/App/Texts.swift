@@ -144,7 +144,18 @@ enum Texts {
 
     // MARK: - Other START answers
 
-    /// The START refusals that have no card of their own.
+    /// The card for a START refusal that has no card of its own (no config, no resorts, a setup
+    /// that can't be read).
+    static func refusalCard(_ r: StartRefusal) -> Card {
+        switch r {
+        case .noConfig: return Card(title: "Can't reach the server yet", body: refusal(r))
+        case .noResorts: return Card(title: "No mountain yet", body: refusal(r))
+        case .badConfig: return Card(title: "Can't start here", body: refusal(r))
+        case .alreadyTracking, .dayOver, .batteryLow: return Card(title: "Not started", body: refusal(r))
+        }
+    }
+
+    /// What a refused START says, in one line (the log, and the body of the cards above).
     static func refusal(_ r: StartRefusal) -> String {
         switch r {
         case .alreadyTracking: return "Already on."
@@ -179,6 +190,26 @@ enum Texts {
         case .user:
             return waited ? "Hesh stopped waiting." : "Recording stopped."
         }
+    }
+
+    // MARK: - Joining
+
+    /// Under the color picker: "This is you on everyone's map. Maya, Sam, Jo and Rae are already in."
+    static func alreadyIn(_ names: [String]) -> String {
+        let base = "This is you on everyone's map."
+        let n = names.filter { !$0.isEmpty }
+        switch n.count {
+        case 0: return base
+        case 1: return base + " \(n[0]) is already in."
+        case 2...4: return base + " \(n.dropLast().joined(separator: ", ")) and \(n.last!) are already in."
+        default: return base + " \(n.prefix(3).joined(separator: ", ")) and \(n.count - 3) more are already in."
+        }
+    }
+
+    /// "Three taps now" for the setup screen.
+    static func taps(_ n: Int) -> String {
+        let words = [1: "One tap", 2: "Two taps", 3: "Three taps", 4: "Four taps", 5: "Five taps"]
+        return words[n] ?? "A few taps"
     }
 
     // MARK: - Small helpers

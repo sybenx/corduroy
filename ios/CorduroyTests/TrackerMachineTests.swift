@@ -192,7 +192,10 @@ final class TrackerMachineTests: XCTestCase {
     func testStartRefusedOnLowBatteryUnlessCharging() {
         let h = Harness()
         h.battery(9)
+        h.out = []
         XCTAssertEqual(h.start(), .batteryLow(pct: 9))
+        XCTAssertTrue(h.out.isEmpty, "a refused START sends nothing (0.8.1: the stopped card shows, no ping)")
+        XCTAssertEqual(h.m.state, .off)
         h.battery(10)
         XCTAssertEqual(h.start(), .batteryLow(pct: 10), "at or below the percent (0.3.2: phones report 5% steps)")
         h.battery(9, charging: true)

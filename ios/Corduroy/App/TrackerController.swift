@@ -379,6 +379,40 @@ final class TrackerController: NSObject, ObservableObject {
         await askRemainingPermissions()
     }
 
+    /// Setup's Location row: While Using first, then Always right away (iOS asks for Always once).
+    func askLocation() async {
+        if manager.authorizationStatus == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+            await authWait.wait(timeout: 180) { () }
+        }
+        if manager.authorizationStatus == .authorizedWhenInUse, !defaults.bool(forKey: "askedAlways") {
+            defaults.set(true, forKey: "askedAlways")
+            manager.requestAlwaysAuthorization()
+            await waitForPrompt()
+        }
+        authorizationChanged()
+    }
+
+    /// iOS shows the Always question only once; after that the answer is changed in Settings.
+    var canAskAlways: Bool { !defaults.bool(forKey: "askedAlways") }
+
+    /// Motion has nothing to ask on a phone without the motion chip (the simulator).
+    var motionAvailable: Bool { CMMotionActivityManager.isActivityAvailable() }
+
+    /// Setup's Motion row.
+    func askMotion() async {
+        if CMMotionActivityManager.isActivityAvailable(), CMMotionActivityManager.authorizationStatus() == .notDetermined {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                activity.queryActivityStarting(from: Date(timeIntervalSinceNow: -600), to: Date(), to: .main) { _, _ in
+                    c.resume()
+                }
+            }
+            log.add("permission", "motion \(Texts.motionName(CMMotionActivityManager.authorizationStatus()))")
+        }
+        motionStatus = CMMotionActivityManager.authorizationStatus()
+        applyHardware()
+    }
+
     /// Always (once, after When In Use), Motion, Notifications. Each waits for the one before.
     private func askRemainingPermissions() async {
         if manager.authorizationStatus == .authorizedWhenInUse, !defaults.bool(forKey: "askedAlways") {
@@ -577,8 +611,69 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func publish() {
+        #if DEBUG
+        if testScene { return }
+        #endif
         if snapshot != machine.s { snapshot = machine.s }
     }
+
+    #if DEBUG
+    private var testScene = false
+
+    /// Screenshots in a headless simulator (`-CorduroyTestScene <name>`): one state of the main
+    /// screen's cards as the rider sees it, without skiing there. Shown only, never saved or sent;
+    /// the next launch is back to the real state.
+    func showTestScene(_ name: String) {
+        let now = nowMs()
+        let hour: Int64 = 3_600_000
+        var s = MachineState()
+        s.sessionResort = machine.config?.resorts.first
+        s.battery = BatteryReading(level: 64, charging: false)
+        switch name {
+        case "waiting":
+            s.state = .waiting
+            s.sessionResort = nil
+            s.waitingSince = now - 600_000
+        case "recording", "paused", "saver", "location-off":
+            s.state = name == "paused" ? .paused : .riding
+            s.sessionStart = now - 3 * hour
+            s.dayOverAt = now + 4 * hour
+            if name == "saver" {
+                s.lowPower = true
+                s.battery = BatteryReading(level: 18, charging: false)
+            }
+            if name == "location-off" {
+                s.fault = .locationOff
+                s.lastFixT = now - 4 * 60_000
+            }
+        case "auto-stopped", "left":
+            s.state = .stopped
+            s.stopReason = name == "left" ? .boundary : .dayOver
+            s.sessionStart = now - 7 * hour
+            s.note = TransitionNote(kind: name == "left" ? .boundary : .dayOver, t: now - 1_200_000)
+        case "battery-stop":
+            s.state = .stopped
+            s.stopReason = .lowBattery
+            s.sessionStart = now - 5 * hour
+            s.battery = BatteryReading(level: 9, charging: false)
+            s.note = TransitionNote(kind: .lowBattery, t: now - 120_000, battery: 9)
+        case "battery-refused":
+            s.battery = BatteryReading(level: 9, charging: false)
+            problem = .refused(.batteryLow(pct: 9))
+        case "day-over-refused":
+            problem = .refused(.dayOver(at: now - hour / 2))
+        case "location-refused":
+            problem = .locationOff
+        default:
+            log.add("test", "no test scene called \(name)")
+            return
+        }
+        testScene = true
+        battery = s.battery
+        snapshot = s
+        log.add("test", "showing test scene \(name)")
+    }
+    #endif
 
     // MARK: - Hardware
 
@@ -963,6 +1058,9 @@ final class TrackerController: NSObject, ObservableObject {
     // MARK: - Battery and environment
 
     private func refreshBattery() {
+        #if DEBUG
+        if testScene { return }
+        #endif
         let d = UIDevice.current
         let level = d.batteryLevel < 0 ? nil : Int((d.batteryLevel * 100).rounded())
         let b = BatteryReading(level: level, charging: d.batteryState == .charging || d.batteryState == .full)

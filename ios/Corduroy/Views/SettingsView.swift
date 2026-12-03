@@ -2,88 +2,62 @@ import CoreLocation
 import SwiftUI
 import UIKit
 
-/// Photos and videos, where the server is, and a log to send when something looks wrong.
+/// Tracking details, from You: what Hesh is doing right now, how the photos are getting on, and a
+/// log to send when something looks wrong.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController
     @ObservedObject var uploader: Uploader
     @ObservedObject var media: MediaService
-    @Environment(\.dismiss) private var dismiss
     @State private var share: ShareItem?
-    @State private var confirmLeave = false
     @State private var lines: [String] = []
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    photosRow
-                    Toggle(isOn: $model.cellUpload) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Upload photos and videos over cell")
-                            Text("Your track always uploads as you go.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("cell-toggle")
-                } header: {
-                    Text("Photos and videos")
+        List {
+            Section {
+                photosRow
+            } header: {
+                Text("Photos and videos")
+            }
+            Section {
+                Button {
+                    share = makeLogFile().map(ShareItem.init)
+                } label: {
+                    Label("Send the tracking log", systemImage: "square.and.arrow.up")
+                        .foregroundStyle(Hesh.link)
                 }
-                if let id = model.identity {
-                    Section("Group") {
-                        LabeledContent("Group", value: id.groupName)
-                        LabeledContent("Server", value: id.server)
-                    }
+                .accessibilityIdentifier("send-log")
+            } footer: {
+                Text("If tracking ever looks wrong, send this to whoever runs the server.")
+            }
+            Section("Right now") {
+                LabeledContent("Location", value: locationText)
+                LabeledContent("Points waiting", value: uploader.pendingPoints.formatted())
+                if let p = uploader.lastProblem {
+                    LabeledContent("Upload", value: p)
                 }
-                Section {
-                    Button {
-                        share = makeLogFile().map(ShareItem.init)
-                    } label: {
-                        Label("Send the tracking log", systemImage: "square.and.arrow.up")
-                    }
-                } footer: {
-                    Text("If tracking ever looks wrong, send this to whoever runs the server.")
+                if let d = AppServices.shared.installExpires {
+                    Text(InstallInfo.untilText(d)).foregroundStyle(Hesh.muted)
                 }
-                Section("Right now") {
-                    LabeledContent("Location", value: locationText)
-                    LabeledContent("Points waiting", value: uploader.pendingPoints.formatted())
-                    if let p = uploader.lastProblem {
-                        LabeledContent("Upload", value: p)
-                    }
-                    LabeledContent("Version", value: DeviceInfo.appVersion)
-                }
-                Section("Recent log") {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption2, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                }
-                Section {
-                    Button("Leave the group on this phone", role: .destructive) { confirmLeave = true }
-                        .disabled(tracker.isActive)
-                } footer: {
-                    if tracker.isActive { Text("Stop tracking first.") }
+                LabeledContent("Version", value: DeviceInfo.appVersion)
+            }
+            Section("Recent log") {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
                 }
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-            .onAppear { lines = AppServices.shared.log.recentLines(150).reversed() }
-            .sheet(item: $share) { item in
-                ActivityView(items: [item.url])
-            }
-            .confirmationDialog("Leave the group on this phone?", isPresented: $confirmLeave, titleVisibility: .visible) {
-                Button("Leave", role: .destructive) {
-                    model.forgetThisPhone()
-                    dismiss()
-                }
-            } message: {
-                Text("You can join again with the group code.")
-            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Hesh.page.ignoresSafeArea())
+        .tint(Hesh.link)
+        .navigationTitle("Tracking details")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .onAppear { lines = AppServices.shared.log.recentLines(150).reversed() }
+        .sheet(item: $share) { item in
+            ActivityView(items: [item.url])
         }
     }
 
@@ -92,7 +66,7 @@ struct SettingsView: View {
         switch media.access {
         case .notDetermined:
             HStack {
-                Text("Photos and videos you take while tracking can show up on the map.")
+                Text("Photos and videos you take while skiing can show up on the map.")
                     .font(.subheadline)
                 Spacer(minLength: 8)
                 Button("Turn on") { Task { await media.requestAccess() } }
@@ -112,7 +86,8 @@ struct SettingsView: View {
                 Button("Settings") { tracker.openSettings() }
             }
         default:
-            Text(photosText).font(.subheadline)
+            Text(model.sharePhotos ? photosText : "Sharing photos is off, so new ones stay on the phone.")
+                .font(.subheadline)
         }
     }
 
@@ -128,7 +103,7 @@ struct SettingsView: View {
             return bulk ? "On the map. Sending the full size of \(n)." : "On the map. Full size of \(n) waiting for Wi-Fi."
         }
         if media.onMap > 0 { return "All on the map." }
-        return "Photos and videos you take while tracking show up on the map."
+        return "Photos and videos you take while skiing show up on the map."
     }
 
     private var locationText: String {
@@ -158,7 +133,8 @@ struct SettingsView: View {
         header += "Server \(model.identity?.server ?? model.serverText), resorts \(model.config?.resorts.map(\.resort.name).joined(separator: " / ") ?? "none"), "
         header += "session \(s.sessionResort?.resort.name ?? "none"), "
         header += "config fetched \(model.configFetchedAt.map { ISO8601DateFormatter().string(from: $0) } ?? "never"), "
-        header += "clock offset \(model.clockOffsetS.map { "\(Int($0)) s" } ?? "?")\n"
+        header += "clock offset \(model.clockOffsetS.map { "\(Int($0)) s" } ?? "?"), "
+        header += "sharing photos \(model.sharePhotos ? "on" : "off")\n"
         header += "Points waiting \(uploader.pendingPoints), events waiting \(services.store?.eventCount() ?? 0)\n"
         if let t = model.config?.tunables, let data = try? JSONEncoder().encode(t) {
             header += "Tunables \(String(decoding: data, as: UTF8.self))\n"

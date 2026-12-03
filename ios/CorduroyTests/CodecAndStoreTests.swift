@@ -134,6 +134,17 @@ final class CodecTests: XCTestCase {
         XCTAssertNil(ServerAddress.normalize("ski aaro"))
     }
 
+    func testMapLinkCarriesTheTokenInTheFragment() {
+        XCTAssertEqual(ServerAddress.mapLink(server: "ski.aaro.cc/", token: "abc-DEF_12")?.absoluteString,
+                       "https://ski.aaro.cc/#token=abc-DEF_12")
+        // The web map reads it with URLSearchParams: "+" and "/" must survive as themselves.
+        XCTAssertEqual(ServerAddress.mapLink(server: "https://ski.aaro.cc", token: "a+b/c=")?.absoluteString,
+                       "https://ski.aaro.cc/#token=a%2Bb%2Fc%3D")
+        XCTAssertEqual(ServerAddress.mapLink(server: "http://127.0.0.1:8787", token: nil)?.absoluteString,
+                       "http://127.0.0.1:8787")
+        XCTAssertNil(ServerAddress.mapLink(server: "", token: "abc"))
+    }
+
     func testAPIPaths() {
         let api = APIClient(base: URL(string: "https://ski.aaro.cc")!, token: "tok")
         XCTAssertEqual(api.url("api/group/riders", query: [URLQueryItem(name: "code", value: "a b")]).absoluteString,
