@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Icon Q from brand/ (twin blue tracks), full-bleed foreground on navy. -->
+<!-- Icon Q from brand/. Background: navy with corduroy lines (full bleed, safe to crop).
+     Foreground: skier and tracks scaled into the safe zone so no launcher mask cuts them.
+     Monochrome: the white skier for themed icons. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
+    <background android:drawable="@drawable/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>
