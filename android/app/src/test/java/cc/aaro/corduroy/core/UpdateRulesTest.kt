@@ -72,6 +72,20 @@ class UpdateRulesTest {
     }
 
     @Test
+    fun installsAsSoonAsTheAppLeavesTheScreen() {
+        val away = 60_000L
+        assertTrue(UpdateRules.installOnLeave(11, 10, TrackerState.STOPPED, charging = false, msSinceOwnLaunch = away))
+        assertTrue(UpdateRules.installOnLeave(11, 10, TrackerState.OFF, charging = false, msSinceOwnLaunch = away))
+        assertFalse("nothing downloaded", UpdateRules.installOnLeave(0, 10, TrackerState.STOPPED, false, away))
+        assertFalse("already on it", UpdateRules.installOnLeave(10, 10, TrackerState.STOPPED, false, away))
+        assertFalse("recording", UpdateRules.installOnLeave(11, 10, TrackerState.RIDING, false, away))
+        assertFalse("paused away from a charger", UpdateRules.installOnLeave(11, 10, TrackerState.PAUSED, false, away))
+        assertTrue("paused on a charger", UpdateRules.installOnLeave(11, 10, TrackerState.PAUSED, true, away))
+        assertFalse("the app just opened a picker or Settings", UpdateRules.installOnLeave(11, 10, TrackerState.STOPPED, false, 1_000))
+        assertTrue(UpdateRules.installOnLeave(11, 10, TrackerState.STOPPED, false, UpdateRules.OWN_LAUNCH_GRACE_MS))
+    }
+
+    @Test
     fun neverInstallsMidRun() {
         assertTrue(UpdateRules.mayInstallNow(TrackerState.OFF, charging = false))
         assertTrue(UpdateRules.mayInstallNow(TrackerState.STOPPED, charging = false))

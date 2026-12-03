@@ -77,6 +77,9 @@ object Updater {
     @Volatile var foreground = false
 
     @Volatile private var askedForPermission = false
+
+    /** When a screen of ours last opened another app's screen (elapsedRealtime). */
+    @Volatile var ownLaunchAt = 0L
     private val lock = Any()
 
     private fun store(c: Context) = c.getSharedPreferences("updater", Context.MODE_PRIVATE)
@@ -452,6 +455,21 @@ object Updater {
         installInBackground(context)
     }
 
+    /**
+     * The app left the screen (Home, Back, another app, screen off): a
+     * waiting update goes in now instead of at the next 5-minute look.
+     */
+    fun onLeftScreen(context: Context) {
+        foreground = false
+        val ready = store(context).getLong("readyCode", 0)
+        if (ready <= BuildConfig.VERSION_CODE) return
+        val since = android.os.SystemClock.elapsedRealtime() - ownLaunchAt
+        val state = Prefs(context).session().state
+        if (!UpdateRules.installOnLeave(ready, BuildConfig.VERSION_CODE.toLong(), state, charging(context), since)) return
+        DebugLog.log("App left the screen: installing the waiting update now")
+        installInBackground(context, asked = false)
+    }
+
     /** A screen came up: back from the switch, carry on. */
     fun onResume(context: Context) {
         foreground = true
@@ -461,11 +479,11 @@ object Updater {
         }
     }
 
-    private fun installInBackground(context: Context) {
+    private fun installInBackground(context: Context, asked: Boolean = true) {
         val app = context.applicationContext
         thread(name = "update-install") {
             try {
-                installIfReady(app, asked = true)
+                installIfReady(app, asked = asked)
             } catch (e: Exception) {
                 DebugLog.log("Update install failed: ${Api.problem(e)}")
                 set(app, Status.FAILED)
