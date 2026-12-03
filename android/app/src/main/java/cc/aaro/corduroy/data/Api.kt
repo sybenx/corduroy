@@ -24,11 +24,8 @@ data class Rider(
     val avatarUrl: String? = null,
     val mediaPublic: Boolean = false,
 )
-data class PaletteColor(val color: String, val takenBy: String?)
-data class JoinScreen(val groupName: String, val riders: List<Rider>, val palette: List<PaletteColor>)
-data class Joined(val token: String, val rider: Rider, val groupName: String, val groupId: String)
 
-/** GET /api/me: who this phone is, and its group (riders included, for taken colors). */
+/** GET /api/me: who this phone is, and its group. */
 data class Me(val rider: Rider, val groupId: String, val groupName: String, val others: List<Rider>)
 
 /**
@@ -74,7 +71,7 @@ class Api(private val base: String, private val token: String? = null) {
     private fun json(method: String, path: String, o: JSONObject? = null, timeoutMs: Int = 15_000) =
         request(method, path, o?.toString()?.toByteArray(), timeoutMs = timeoutMs)
 
-    // ---------------------------------------------------------------- join
+    // ---------------------------------------------------------------- resorts and the app
 
     /** GET /api/resorts: every resort with a map (with its status page, contract 0.7.0). */
     fun resorts(): HttpResult = json("GET", "/api/resorts")
@@ -85,41 +82,6 @@ class Api(private val base: String, private val token: String? = null) {
 
     /** GET /api/app/android: the newest Android app on the server (404 when there is none). */
     fun androidRelease(): HttpResult = json("GET", "/api/app/android")
-
-    fun joinScreen(code: String): HttpResult = json("GET", "/api/group/riders?code=" + URLEncoder.encode(code.trim(), "UTF-8"))
-
-    fun parseJoinScreen(r: HttpResult): JoinScreen {
-        val o = r.json()
-        val g = o.getJSONObject("group")
-        val ridersA = g.getJSONArray("riders")
-        val riders = (0 until ridersA.length()).map { i -> rider(ridersA.getJSONObject(i)) }
-        val pal = o.getJSONArray("palette")
-        val palette = (0 until pal.length()).map { i ->
-            val p = pal.getJSONObject(i)
-            PaletteColor(p.getString("color"), if (p.isNull("taken_by")) null else p.optString("taken_by"))
-        }
-        return JoinScreen(g.optString("name"), riders, palette)
-    }
-
-    fun join(code: String, deviceId: String, name: String?, color: String?, riderId: String?): HttpResult {
-        val o = JSONObject().apply {
-            put("code", code.trim())
-            put("platform", "android")
-            put("device_id", deviceId)
-            put("device_name", (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).take(64))
-            if (riderId != null) put("rider_id", riderId) else {
-                put("name", name)
-                put("color", color)
-            }
-        }
-        return json("POST", "/api/join", o)
-    }
-
-    fun parseJoined(r: HttpResult): Joined {
-        val o = r.json()
-        val g = o.getJSONObject("group")
-        return Joined(o.getString("token"), rider(o.getJSONObject("rider")), g.optString("name"), g.optString("id"))
-    }
 
     fun rider(o: JSONObject) = Rider(
         id = o.getString("id"),
@@ -141,27 +103,6 @@ class Api(private val base: String, private val token: String? = null) {
         val others = (0 until riders.length()).map { rider(riders.getJSONObject(it)) }.filter { it.id != me.id }
         return Me(me, g.optString("id"), g.optString("name"), others)
     }
-
-    /** PATCH /api/me with any of name, color, media_public. */
-    fun updateMe(changes: JSONObject): HttpResult = json("PATCH", "/api/me", changes)
-
-    fun putAvatar(bytes: ByteArray, mime: String): HttpResult =
-        request("PUT", "/api/me/avatar", bytes, contentType = mime, timeoutMs = 60_000)
-
-    fun deleteAvatar(): HttpResult = request("DELETE", "/api/me/avatar")
-
-    /** Bytes of a server URL as given (relative to the server, or absolute). Null on any failure. */
-    fun bytes(url: String): ByteArray? = runCatching {
-        val full = if (url.startsWith("http://") || url.startsWith("https://")) url else base.trimEnd('/') + "/" + url.trimStart('/')
-        val c = URL(full).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = 15_000
-            c.readTimeout = 15_000
-            if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
-        } finally {
-            c.disconnect()
-        }
-    }.getOrNull()
 
     // ---------------------------------------------------------------- tracking
 
@@ -212,6 +153,12 @@ class Api(private val base: String, private val token: String? = null) {
         json("PUT", "/api/device/push", JSONObject().put("kind", "fcm").put("token", fcmToken))
 
     companion object {
+        /**
+         * This phone's name for the server ("Google Pixel 9a"), as every join
+         * from this phone sends it: the web join screens ask the app for it.
+         */
+        fun deviceName(): String = (Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL).trim().take(64)
+
         /** Plain words for a failed call, for the screen and the log. */
         fun problem(e: Throwable): String = when (e) {
             is java.net.UnknownHostException -> "Can't find the server"

@@ -54,7 +54,7 @@ VERSION = "0.3.0"
 PACKAGE_VERSION = "test-1"
 MAX_BODY = 100 * 1024 * 1024  # the proxy limit from the project notes
 DEFAULT_MAX_CHUNK = 8 * 1024 * 1024  # max_chunk_bytes when the config has no usable one
-STATES = ("riding", "paused", "stopped")
+STATES = ("riding", "paused", "stopped", "waiting")  # waiting: contract 0.8.0
 REASONS = ("boundary", "day_over", "user", "low_battery")
 FAULTS = ("location_off", "no_permission", "approximate_location", "background_restricted",
           "restart_blocked", "app_closed")
@@ -605,7 +605,12 @@ def h_live(req):
         d["batt"] = "required integer from 0 to 100"
     state = b.get("state")
     if state not in STATES:
-        d["state"] = "required: riding, paused or stopped"
+        d["state"] = "required: riding, paused, stopped or waiting"
+    if state == "waiting":  # contract 0.8.0: no fix and no resort while waiting
+        if "fix" in b:
+            d["fix"] = "never sent while waiting"
+        if "resort_id" in b:
+            d["resort_id"] = "never sent while waiting"
     if "reason" in b:
         if state != "stopped":
             d["reason"] = "only allowed when state is stopped"
@@ -1044,38 +1049,122 @@ PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>setTimeout(function () { location.replace(location.pathname); }, 5000);</script>
-<title>Corduroy test map</title>
+<title>Hesh test map</title>
 <style>
-body { font: 16px/1.4 system-ui, sans-serif; margin: 16px; }
+body { font: 15px/1.35 system-ui, sans-serif; margin: 12px; }
 table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ccc; }
+th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #ccc; }
 .sw { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 6px; }
+button { min-height: 44px; margin: 2px 2px 2px 0; font-size: 14px; }
+p { margin: 4px 0; }
 </style>
 </head>
 <body>
-<h1>Corduroy test map</h1>
-<p>@SUMMARY@ This page reloads every 5 s.</p>
-<p>App bridge: <strong id="app">checking</strong></p>
+<h1 style="font-size:20px;margin:0 0 4px">Hesh test map</h1>
+<p>@SUMMARY@</p>
+<!-- What the Android app's bridge says (window.CorduroyApp) and what it pushes (window.Corduroy). -->
+<p id="app">App bridge: checking</p>
+<p id="token">Token: checking</p>
+<p id="tracker">Tracker: none yet</p>
+<p id="detail"></p>
+<p id="info"></p>
+<p id="error"></p>
+<div>
+<button onclick="joinAsTester()">Join as a tester</button>
+<button onclick="call('start')">Start skiing</button>
+<button onclick="call('stop')">Stop</button>
+<button onclick="call('startAnyway')">Start anyway</button>
+<button onclick="call('openSetup')">Finish setting up</button>
+<button onclick="call('openLocationSettings')">Turn on location</button>
+<button onclick="call('allowPhotos')">Allow photos</button>
+<button onclick="toggleCell()">Photos over cell</button>
+<button onclick="call('share', 'Watch us ski: ' + location.origin + '/')">Share the mountain</button>
+<button onclick="call('installUpdate')">Install update</button>
+<button onclick="call('signOut')">Sign out</button>
+<button id="status" onclick="call('openStatus', '@RESORT_ID@')">Lift status</button>
+</div>
 <p><label>Test picture: <input id="pic" type="file" accept="image/*"></label> <span id="picked"></span></p>
-<p><button id="status" style="min-height:48px" onclick="window.CorduroyApp && window.CorduroyApp.openStatus('@RESORT_ID@')">Lift status</button></p>
-<script>document.getElementById("pic").addEventListener("change", function (e) {
-  document.getElementById("picked").textContent = e.target.files.length ? "picked " + e.target.files[0].name : "none";
-});</script>
 <table>
 <tr><th>Rider</th><th>State</th><th>Position</th><th>Battery</th><th>Last ping</th></tr>
 @ROWS@
 </table>
 <script>
-(function () {
-  var found = false;
+var app = window.CorduroyApp || null;
+var pushes = 0;
+function $(id) { return document.getElementById(id); }
+function stored() { try { return localStorage.getItem("corduroy.token"); } catch (e) { return null; } }
+function keep(t) { try { if (t) localStorage.setItem("corduroy.token", t); else localStorage.removeItem("corduroy.token"); } catch (e) {} }
+function showToken() { $("token").textContent = "Token: " + (stored() ? "present" : "none"); }
+function showInfo() {
+  if (!app || !app.appInfo) return;
   try {
-    var m = /(?:^|[#&])token=([^&]+)/.exec(location.hash.slice(1));
-    if (m) localStorage.setItem("corduroy.token", decodeURIComponent(m[1]));
-    found = !!localStorage.getItem("corduroy.token");
-  } catch (e) {}
-  document.getElementById("app").textContent = found ? "app token present" : "no app token";
+    var i = JSON.parse(app.appInfo());
+    $("info").textContent = "App: " + i.version_name + " (" + i.version_code + ") · " + (i.update_line || "no update news") +
+      " · photos " + (i.photos_allowed ? "allowed" : "not allowed") + " · cell " + (i.cell_upload ? "on" : "off") +
+      " · unsent " + i.unsent_points + " · set aside " + i.set_aside_points;
+  } catch (e) { $("info").textContent = "App: unreadable " + e; }
+}
+function showState(json) {
+  var t;
+  try { t = typeof json === "string" ? JSON.parse(json) : json; } catch (e) { $("tracker").textContent = "Tracker: unreadable"; return; }
+  $("tracker").textContent = "Tracker: " + t.state + (t.stop_reason ? " (" + t.stop_reason + ")" : "");
+  $("detail").textContent = "Setup needed " + (t.setup_needed ? "yes" : "no") + " · battery " + t.battery_pct + "%" +
+    (t.charging ? " charging" : "") + (t.low_power ? " · saver" : "") + " · resort " + (t.resort_id ? t.resort_id.slice(0, 8) : "none") +
+    " · since " + (t.since_ms ? new Date(t.since_ms).toLocaleTimeString() : "none") + " · pushes " + pushes;
+}
+window.Corduroy = {
+  setToken: function (t) { keep(t); showToken(); },
+  clearToken: function () { keep(null); showToken(); },
+  hasToken: function () { return !!stored(); },
+  onTrackerState: function (json) { pushes++; showState(json); showInfo(); }
+};
+function call(name, arg) {
+  if (!app || !app[name]) { $("error").textContent = "No app here for " + name; return; }
+  try { arg === undefined ? app[name]() : app[name](arg); } catch (e) { $("error").textContent = name + " failed: " + e; }
+}
+// A JS boolean, the way the web passes it; the app gets "true" or "false".
+function toggleCell() {
+  if (!app || !app.appInfo) return;
+  try { call('setCellUpload', !JSON.parse(app.appInfo()).cell_upload); } catch (e) { $("error").textContent = "cell: " + e; }
+  showInfo();
+}
+function uuid() {
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+    var r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16);
+  });
+}
+// Like the web's join screens inside the app: this phone's own device id and name, then tell the app.
+function joinAsTester() {
+  var deviceId = app && app.deviceId ? app.deviceId() : uuid();
+  var deviceName = app && app.deviceName ? app.deviceName() : "Browser";
+  $("error").textContent = "Joining as " + deviceName;
+  fetch("/api/group/riders?code=test").then(function (r) { return r.json(); }).then(function (g) {
+    var free = g.palette.filter(function (p) { return !p.taken_by; })[0];
+    return fetch("/api/join", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "test", platform: "android", device_id: deviceId, device_name: deviceName,
+        name: "Tester" + Math.floor(Math.random() * 1000), color: free.color })
+    });
+  }).then(function (r) { return r.json().then(function (j) { return [r.ok, j]; }); }).then(function (x) {
+    if (!x[0]) { $("error").textContent = "Join failed: " + JSON.stringify(x[1]); return; }
+    keep(x[1].token); showToken();
+    $("error").textContent = "Joined as " + x[1].rider.name;
+    if (app && app.joined) app.joined(x[1].token, x[1].rider.id);
+  }).catch(function (e) { $("error").textContent = "Join failed: " + e; });
+}
+(function () {
+  var m = /(?:^|[#&])token=([^&]+)/.exec(location.hash.slice(1));
+  if (m) { keep(decodeURIComponent(m[1])); history.replaceState(null, "", location.pathname + location.search); }
+  $("app").textContent = "App bridge: " + (app ? "present" + (app.deviceName ? " on " + app.deviceName() : "") : "none");
+  showToken();
+  if (app && app.trackerState) { var s = app.trackerState(); if (s) showState(s); }
+  showInfo();
+  // A plain browser watches the riders table; inside the app the page stays put for the buttons.
+  if (!app) setTimeout(function () { location.replace(location.pathname); }, 5000);
 })();
+$("pic").addEventListener("change", function (e) {
+  $("picked").textContent = e.target.files.length ? "picked " + e.target.files[0].name : "none";
+});
 </script>
 </body>
 </html>

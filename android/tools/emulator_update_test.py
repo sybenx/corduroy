@@ -3,12 +3,13 @@
 
 Usage: emulator_update_test.py NEWER_APK [screenshot-dir]
 
-Installs the current debug build (0.3.2), has the fake server announce
-NEWER_APK (a debug build made with -PcorduroyVersionCode=6
--PcorduroyVersionName=0.3.3), and checks the first-time path: the row
-"An update is ready. Tap to install.", the one-time switch, then the
-install. Ends by putting the current build back (allowed downgrade, debug
-only) so later drills install normally.
+Installs the current debug build, has the fake server announce NEWER_APK (a
+debug build made with -PcorduroyVersionCode=13 -PcorduroyVersionName=0.4.1;
+set NEWER_CODE / NEWER_NAME in the environment for other numbers), and checks
+the first-time path: the map page's appInfo() says "An update is ready. Tap
+to install.", its installUpdate() opens the one-time switch, then the install.
+Ends by putting the current build back (allowed downgrade, debug only) so
+later drills install normally.
 """
 
 import os
@@ -20,10 +21,13 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from emulator_route_test import (  # noqa: E402
-    ADB, APK, PKG, SERIAL, SERVER_FROM_MAC, adb, app_log, find, prepare, step, tap, ui_nodes, wait_for,
+    ADB, APK, PKG, SERIAL, SERVER_FROM_MAC, adb, app_log, button, find, open_map, page_line, prepare, step, tap,
+    ui_nodes, wait_for,
 )
 
 NEWER = os.path.abspath(sys.argv[1])
+NEWER_CODE = int(os.environ.get("NEWER_CODE", "13"))
+NEWER_NAME = os.environ.get("NEWER_NAME", "0.4.1")
 OUT = sys.argv[2] if len(sys.argv) > 2 else "/tmp"
 
 
@@ -46,19 +50,20 @@ def announce(path, code, name):
 
 def main():
     assert os.path.isfile(NEWER), NEWER
-    step("the server has 0.3.3; this phone gets 0.3.2 and joins")
-    announce(NEWER, 6, "0.3.3")
+    step(f"the server has {NEWER_NAME}; this phone gets the current build and joins")
+    announce(NEWER, NEWER_CODE, NEWER_NAME)
     # The first-time path: the app may not install apps yet (set before the join's check runs).
     adb("shell", "appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "default", check=False)
     prepare(fresh=True)
-    assert installed_version() == "0.3.2", installed_version()
+    mine = installed_version()
+    assert mine != NEWER_NAME, mine
     # The first-time path: the app may not install apps yet.
     adb("shell", "appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "default", check=False)
 
-    step("the check after joining finds the update and asks for one tap")
-    find(text="An update is ready. Tap to install.", timeout=90)
-    shot("update-ready-row")
-    tap(find(text="Install"))
+    step("the check after joining finds the update; the map page's appInfo asks for one tap")
+    wait_for("update_line on the page", lambda: "An update is ready. Tap to install." in page_line("App: "), 90)
+    shot("update-ready-line")
+    button("Install update")
     time.sleep(3)
     shot("update-install-switch")
     switch = next((n for n in ui_nodes() if "Allow from this source" in (n.get("text") or "")), None)
@@ -73,7 +78,7 @@ def main():
 
     step("back in the app: it installs")
     end = time.time() + 120
-    while time.time() < end and installed_version() != "0.3.3":
+    while time.time() < end and installed_version() != NEWER_NAME:
         confirm = next((n for n in ui_nodes() if (n.get("text") or "") in ("Update", "UPDATE", "Install", "INSTALL")
                         and "packageinstaller" in (n.get("package") or "")), None)
         if confirm is not None:
@@ -81,14 +86,13 @@ def main():
             shot("update-system-question")
             tap(confirm)
         time.sleep(2)
-    assert installed_version() == "0.3.3", f"still on {installed_version()}"
-    step("  now on 0.3.3")
+    assert installed_version() == NEWER_NAME, f"still on {installed_version()}"
+    step(f"  now on {NEWER_NAME}")
 
     step("the new version opens and says it is up to date")
-    adb("shell", "am", "start", "-n", f"{PKG}/.ui.MainActivity")
-    tap(find(contains="Settings", timeout=30))
-    find(contains="Hesh 0.3.3", timeout=30)
-    wait_for("up to date", lambda: any("Up to date" in (n.get("text") or "") for n in ui_nodes()), 60)
+    open_map()
+    find(contains=f"App: {NEWER_NAME}", timeout=30)
+    wait_for("up to date", lambda: "Up to date" in page_line("App: "), 60)
     shot("update-done")
     for line in app_log().splitlines():
         if "pdate" in line:
@@ -97,7 +101,7 @@ def main():
     step("put the current build back for later drills")
     announce("", 0, "")
     adb("install", "-r", "-d", "-g", APK)
-    assert installed_version() == "0.3.2", installed_version()
+    assert installed_version() == mine, installed_version()
     step("PASS")
 
 

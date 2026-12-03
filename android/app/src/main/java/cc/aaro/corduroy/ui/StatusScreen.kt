@@ -87,7 +87,7 @@ fun StatusScreen(resortId: String?, onClose: () -> Unit) {
         if (w != null && w.canGoBack()) w.goBack() else onClose()
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars)) {
+    Column(Modifier.fillMaxSize().blockTouches().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             TopIcon("←", "Back", onClose)
             Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {

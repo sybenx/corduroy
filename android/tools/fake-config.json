@@ -69,6 +69,7 @@
     "paused_check_max_s": 40,
     "gps_window_s": 15,
     "start_fix_timeout_s": 20,
+    "waiting_check_s": 20,
     "watchdog_s": 120
   },
   "extra_resorts": [
