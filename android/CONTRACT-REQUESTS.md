@@ -49,9 +49,14 @@ All live in `app/src/main/java/cc/aaro/corduroy/core/Model.kt` (`Rules`).
   no usable resort (an area plus a readable zone and closing time) is used
   for its tunables only and not saved, so a restart can't bring it back; a
   recording day keeps the resort it started with.
-- **Config while waiting:** fetched again during a waiting check when the
-  saved one is over 10 minutes old (at most once a minute), so a resort
-  added during the day is watched too.
+- **Config while waiting:** fetched again as each waiting check begins
+  (one the wake-up alarm starts too) when the saved one is over 10 minutes
+  old (at most once a minute), and a fetch when the app opens reaches a
+  running tracker too, so a resort added during the day is watched.
+- **Start with no position:** when no fix comes within
+  `start_fix_timeout_s` (GPS slow at the lift), the first waiting check
+  runs at once instead of `waiting_check_s` later. The checks after it keep
+  the usual gap, as do a Start clearly outside every resort and a drive-by.
 - **Waiting with no readable resort:** waiting ends at the latest day over
   of every resort; when no resort's closing time can be read (or there are
   no maps yet), it ends at the phone's own midnight.
@@ -107,6 +112,9 @@ Android choices the web should know:
   moment location is allowed; the web needs no separate step.
 - `stop()` with nothing running clears a refused Start's stop card
   (`stop_reason` back to null).
+- `stop()` also ends a day that shows as `stopped` with `location_off`
+  because Hesh lost location access (Approximate or Don't allow): it is a
+  Stop like any other (`stop_reason` `user`), and the card goes away.
 - `setCellUpload(on)` takes `true` or `false` (a JS boolean arrives as that
   text); anything else is ignored.
 - Android adds `window.CorduroyApp` to every frame of the page, iframes

@@ -47,6 +47,9 @@ interface TrackerPorts {
     /** Wake the machine with [TrackerMachine.tick] at this UTC ms even if the phone sleeps. Null cancels. */
     fun wakeAt(t: Long?)
 
+    /** A waiting check began: the moment to pick up new settings (a resort added during the day). */
+    fun waitingCheck() {}
+
     /** Tracking ended: release GPS, sensors and the foreground service. */
     fun finished()
 
@@ -335,7 +338,8 @@ class TrackerMachine(
         startRefusal(cfg, now)?.let { return refuse(it) }
         if (cfg != null) config = cfg
         if (cfg == null) return enterWaiting(now, "No resort maps yet")
-        if (fix == null) return enterWaiting(now, "Couldn't find your location yet")
+        // GPS didn't answer in time (slow at the lift): keep looking at once rather than waiting_check_s from now.
+        if (fix == null) return enterWaiting(now, "Couldn't find your location yet", lookNow = true)
         val here = resortsAt(cfg, fix, strict = false)
         for (r in here) {
             val plan = dayPlan(r, now, cfg.tunables) ?: continue
@@ -454,9 +458,10 @@ class TrackerMachine(
      * Waiting (contract 0.8.0): GPS off but for a check every
      * waiting_check_s, nothing recorded, the outside rule off, pings with no
      * fix and no resort. Only a drive-by ([leftResortId], the resort just
-     * left) sends a `state` event, carrying that resort (0.8.3).
+     * left) sends a `state` event, carrying that resort (0.8.3). With
+     * [lookNow] (START found no fix) the first check runs at once.
      */
-    private fun enterWaiting(now: Long, why: String, leftResortId: String? = null): StartResult {
+    private fun enterWaiting(now: Long, why: String, leftResortId: String? = null, lookNow: Boolean = false): StartResult {
         val prev = session
         val b = battery.read()
         val keepFault = prev.state.running && prev.fault != null
@@ -466,7 +471,7 @@ class TrackerMachine(
             reason = why,
             since = now,
             waitEndsAt = waitEnd(config, now),
-            nextCheckAt = now + t.waitingCheckS * 1000,
+            nextCheckAt = if (lookNow) now else now + t.waitingCheckS * 1000,
             lowPower = b != null && !b.charging && b.percent <= t.batteryLowPct,
             lastBattery = b?.percent ?: prev.lastBattery,
             fault = if (keepFault) prev.fault else null,
@@ -712,8 +717,10 @@ class TrackerMachine(
      * session resort comes back from [savedResort] (saved at START), else
      * from [cfg] by id. Without a usable one nothing counts as inside, so
      * nothing is recorded or sent until a config carrying it arrives.
+     * [look] false picks it up only to stop it (the phone won't let the
+     * tracker see the rider): no GPS, no motion sensor.
      */
-    fun restore(cfg: TrackerConfig?, saved: Session, savedResort: ResortInfo? = null) {
+    fun restore(cfg: TrackerConfig?, saved: Session, savedResort: ResortInfo? = null, look: Boolean = true) {
         config = cfg
         session = saved
         resort = if (saved.state == TrackerState.WAITING) {
@@ -743,13 +750,13 @@ class TrackerMachine(
                 // Give GPS a full window to see movement before pausing.
                 session = session.copy(lastMoveAt = now, beyond = 0, reason = "Back after a restart")
                 ports.motion(false)
-                ports.gps(true, interval())
+                if (look) ports.gps(true, interval())
             }
             TrackerState.PAUSED -> {
                 // Look right away: the rider may have moved while the phone was down.
                 session = session.copy(checking = false, beyond = 0, nextCheckAt = now)
                 ports.gps(false, 0)
-                ports.motion(true)
+                if (look) ports.motion(true)
             }
             else -> Unit
         }
@@ -765,6 +772,7 @@ class TrackerMachine(
         ports.log("Waiting check: GPS on for up to ${t.gpsWindowS} s")
         ports.gps(true, t.fixIntervalMs)
         persist()
+        ports.waitingCheck()
     }
 
     /**

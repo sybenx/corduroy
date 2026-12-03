@@ -146,6 +146,8 @@ object ConfigHub {
                     } else {
                         DebugLog.log("New settings have no usable trip or area; keeping today's")
                     }
+                    // A tracker that is running (waiting for a resort added today, say) takes them now.
+                    TrackerService.takeConfig(cfg)
                 } else if (r.code == 401) {
                     DebugLog.log("Server no longer knows this phone (401)")
                     prefs.needsJoin = true

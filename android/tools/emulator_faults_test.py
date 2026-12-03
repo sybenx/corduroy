@@ -10,6 +10,8 @@ day can, and checks the tracker either keeps going or tells the rider:
                    both cleared when it comes back on
   no network    -> live pings fail quietly, the state event arrives later
   permission    -> revoked mid-day: a notification; opening the app resumes
+  stopblocked   -> precise location taken away: the map's Stop still ends the day
+  lookatonce    -> START that finds no position looks again at once
   reboot        -> the boot receiver resumes the day
 
 Usage: python3 android/tools/emulator_faults_test.py [drill ...]
@@ -26,7 +28,7 @@ import urllib.request
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from emulator_route_test import (  # noqa: E402
     FAR, LAT0, LON0, PKG, SERVER_FROM_MAC, adb, app_log, button, emu, events, find, geo, locked, open_map,
-    page_line, prepare, server_state, step, tap, ui_nodes, unlock, wait_for, wait_tracker,
+    page_line, pings, prepare, server_state, step, tap, ui_nodes, unlock, wait_for, wait_tracker,
 )
 
 
@@ -176,6 +178,52 @@ def drill_permission():
     wait_for("resumed on open", lambda: log_has("resuming", n) or log_has("Picked up", n), 30)
     wait_tracker("recording", 20)
     step("  opening the app resumed the day")
+    stop_tracking()
+
+
+def drill_stop_without_precise():
+    """Precise location taken away mid-day (Approximate): the map shows the day stopped with location
+    off, and its Stop still ends the day although the tracker itself can't run."""
+    step("stop without precise location drill")
+    reset_server()
+    start_tracking()
+    n = log_len()
+    adb("shell", "pm", "revoke", PKG, "android.permission.ACCESS_FINE_LOCATION")  # Approximate stays
+    open_app()
+    wait_tracker("stopped (location_off)", 30)
+    step("  the map shows the day stopped with location off")
+    before = pid()
+    button("Stop", timeout=10)
+    wait_for("a stopped event (user)", lambda: any(e.get("reason") == "user" for e in events("stopped")), 30)
+    wait_tracker("stopped (user)", 20)
+    assert log_has("Stop while the tracker can't run", n), "the stop did not take the can't-run path"
+    wait_for("the tracker service gone",
+             lambda: "TrackerService" not in adb("shell", "dumpsys", "activity", "services", PKG, check=False), 20)
+    assert pid() == before, "the app restarted while stopping"
+    last = (pings() or [{}])[-1]
+    assert last.get("state") == "stopped", f"the last live ping should say stopped: {last}"
+    assert "precise location" not in notification_text(), "the precise location notice is still up"
+    step("  Stop ended the day: stopped event and ping on the server, service gone, notice cleared")
+    adb("shell", "pm", "grant", PKG, "android.permission.ACCESS_FINE_LOCATION")
+
+
+def drill_look_at_once():
+    """START that finds no position (here location is off) waits and looks again at once, not
+    waiting_check_s later; once location is back it records."""
+    step("START without a position drill")
+    reset_server()
+    geo(LAT0, LON0)
+    adb("shell", "cmd", "location", "set-location-enabled", "false")
+    open_app()
+    n = log_len()
+    button("Start skiing", timeout=10)
+    wait_for("waiting", lambda: log_has("Waiting (Couldn't find your location yet)", n), 30)
+    wait_for("a check at once", lambda: log_has("Waiting check: GPS on", n), 10)
+    step("  waiting, and the first check ran at once")
+    adb("shell", "cmd", "location", "set-location-enabled", "true")
+    wait_for("riding once location is back", lambda: (geo(LAT0, LON0), events("riding"))[1], 90)
+    wait_tracker("recording", 20)
+    step("  recording as soon as location came back")
     stop_tracking()
 
 
@@ -343,6 +391,8 @@ DRILLS = {
     "location": drill_location_off,
     "network": drill_no_network,
     "permission": drill_permission,
+    "stopblocked": drill_stop_without_precise,
+    "lookatonce": drill_look_at_once,
     "reboot": drill_reboot,
 }
 

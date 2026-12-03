@@ -93,6 +93,14 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             ContextCompat.startForegroundService(context, i)
         }
 
+        /** Settings fetched elsewhere (the app opened): a running tracker takes them too. Any thread. */
+        fun takeConfig(cfg: TrackerConfig) {
+            Handler(Looper.getMainLooper()).post {
+                val svc = instance ?: return@post
+                if (svc.ready) svc.machine.updateConfig(cfg)
+            }
+        }
+
         /**
          * From the background (boot, alarm, watchdog). Checks first that
          * Android will let a location service start from the background; if
@@ -192,7 +200,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         DebugLog.log("Service command: ${action?.substringAfterLast('.') ?: "restart by Android"}")
         val blocker = PhoneChecks.runBlocker(this)
         if (blocker != null) {
-            exitBlocked(blocker)
+            // Stop always works, even when the tracker can't run (precise location taken away).
+            if (action == ACTION_STOP) stopBlocked(blocker) else exitBlocked(blocker)
             return START_NOT_STICKY
         }
         if (!goForeground()) {
@@ -254,21 +263,53 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
      * stop at once.
      */
     private fun exitBlocked(fault: TrackerFault) {
-        runCatching {
-            val type = when {
-                Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
-                Build.VERSION.SDK_INT >= 29 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                else -> 0
-            }
-            val (title, text) = faultText(fault)
-            ServiceCompat.startForeground(this, Notifications.ID_TRACKING, Notifications.tracking(this, title, text), type)
-        }.onFailure { DebugLog.log("Could not satisfy the foreground start: ${it.javaClass.simpleName}") }
+        foregroundWithoutLocation(faultText(fault))
         DebugLog.log("Tracker can't run: ${fault.wire}")
         StatusHub.message.value = faultText(fault).second
         FaultReporter.report(this, fault)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         StatusHub.serviceRunning.value = false
         stopSelf()
+    }
+
+    /** Satisfies startForegroundService without location access: a short service on Android 14+ needs none. */
+    private fun foregroundWithoutLocation(note: Pair<String, String>) {
+        runCatching {
+            val type = when {
+                Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
+                Build.VERSION.SDK_INT >= 29 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                else -> 0
+            }
+            ServiceCompat.startForeground(this, Notifications.ID_TRACKING, Notifications.tracking(this, note.first, note.second), type)
+        }.onFailure { DebugLog.log("Could not satisfy the foreground start: ${it.javaClass.simpleName}") }
+    }
+
+    /**
+     * Stop while the tracker can't run (precise location taken away, so the
+     * map shows the day stopped with location off): the rider can still end
+     * it. The saved session is picked up without looking for the rider and
+     * stopped as asked, so its stopped ping and event go out as usual and the
+     * map's card goes away. No fault report: the day ended by choice.
+     */
+    private fun stopBlocked(fault: TrackerFault) {
+        foregroundWithoutLocation("Hesh" to "Stopping")
+        DebugLog.log("Stop while the tracker can't run (${fault.wire})")
+        if (starting) {
+            startGen++
+            starting = false
+            StatusHub.starting.value = false
+        }
+        if (!ready) {
+            ready = true
+            machine.restore(prefs.config(), prefs.session(), prefs.sessionResort(), look = false)
+        }
+        Notifications.clearProblem(this)
+        if (machine.session.state.running) {
+            machine.stopByUser() // saves and shows it; its finished() ends the service
+        } else {
+            publish()
+            finishNow()
+        }
     }
 
     private fun goForeground(): Boolean = try {
@@ -484,7 +525,6 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                     lastFaultCheck = now
                     refreshFault()
                 }
-                if (machine.session.state == TrackerState.WAITING && machine.session.checking) refreshConfigWhileWaiting()
             }
             main.postDelayed(this, 2000)
         }
@@ -494,15 +534,22 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
      * While waiting, a check is the moment to pick up new settings (a resort
      * added, or none saved yet): at most one try a minute, and only when the
      * saved copy is missing or 10 minutes old, as when the network comes back.
+     * The tracker calls it as each check begins, on the wake-up alarm too.
      */
-    private fun refreshConfigWhileWaiting() {
+    override fun waitingCheck() {
         val now = System.currentTimeMillis()
         if (now - configTryAt < 60_000) return
         if (machine.config != null && now - prefs.configAt < 10 * 60 * 1000L) return
         configTryAt = now
+        // A check can end within seconds and let the phone sleep: keep it awake for the fetch.
+        netLock.acquire(20_000)
         io.launch {
-            val cfg = fetchConfig(timeoutMs = 15_000) ?: return@launch
-            main.post { if (ready) machine.updateConfig(cfg) }
+            try {
+                val cfg = fetchConfig(timeoutMs = 15_000) ?: return@launch
+                main.post { if (ready) machine.updateConfig(cfg) }
+            } finally {
+                if (netLock.isHeld) runCatching { netLock.release() }
+            }
         }
     }
 

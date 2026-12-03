@@ -112,7 +112,7 @@ install." line on the map (`appInfo().update_needs_tap`, then
 `installUpdate()`) and a notification, which open the "Install unknown apps"
 switch and carry on. After that, on Android 12+, updates install silently
 (`UPDATE_PACKAGES_WITHOUT_USER_ACTION`, the app updating itself). It never
-installs while recording or waiting (unless paused or waiting on a charger):
+installs while recording or waiting (unless paused on a charger):
 it waits for the stop, plus two minutes for the last uploads. With the app
 on screen it waits until the rider leaves it. `appInfo().update_line` says
 which ("Updates to 0.4.1 when you stop recording").
@@ -190,7 +190,7 @@ what the app pushes back ("Tracker: recording").
 python3 android/tools/fake_server.py                          # fake API and test page on :7490
 python3 android/tools/emulator_route_test.py --fresh          # join, ride, pause, leave, stop; wait, arrive, drive-by
 python3 android/tools/emulator_bridge_test.py                 # Setup, Start without location, photos, share, sign out
-python3 android/tools/emulator_faults_test.py                 # battery, kill, location, network, permission, reboot
+python3 android/tools/emulator_faults_test.py                 # battery, kill, location, network, permission, Stop without precise location, Start without a position, reboot
 python3 android/tools/emulator_update_test.py NEWER.apk       # the first self-update, from the fake server
 python3 android/tools/emulator_status_test.py                 # Runs and lifts from the map, refresh, back
 adb -s emulator-5582 emu kill

@@ -90,9 +90,13 @@ object UpdateRules {
     fun installOnLeave(readyCode: Long, installedCode: Long, state: TrackerState, charging: Boolean, msSinceOwnLaunch: Long): Boolean =
         readyCode > installedCode && mayInstallNow(state, charging) && msSinceOwnLaunch >= OWN_LAUNCH_GRACE_MS
 
-    /** Never mid-run: install when nothing is recording or waiting, or while paused or waiting on a charger. */
+    /**
+     * Never mid-run: install when nothing is recording or waiting, or while
+     * paused on a charger. Not while waiting, even on a charger: that is the
+     * drive up on a car charger, and the install would end the tracker.
+     */
     fun mayInstallNow(state: TrackerState, charging: Boolean): Boolean =
-        !state.running || ((state == TrackerState.PAUSED || state == TrackerState.WAITING) && charging)
+        !state.running || (state == TrackerState.PAUSED && charging)
 
     /** Where to download from: the release URL, relative to the server address unless absolute. */
     fun resolve(server: String, url: String): String =
