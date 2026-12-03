@@ -18,6 +18,7 @@ object Notifications {
     const val CH_TRACKING = "tracking"
     const val CH_ALERTS = "alerts"
     const val CH_CHAT = "chat"
+    const val CH_UPDATES = "updates"
     const val EXTRA_MAP_PATH = "map_path"
     const val ID_TRACKING = 1
     const val ID_STOPPED = 2
@@ -29,6 +30,12 @@ object Notifications {
         nm.createNotificationChannel(
             NotificationChannel(CH_TRACKING, "Recording your day", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Shows while Corduroy records your runs."
+                setShowBadge(false)
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_UPDATES, "App updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Only when an update needs one tap. Most install on their own."
                 setShowBadge(false)
             },
         )

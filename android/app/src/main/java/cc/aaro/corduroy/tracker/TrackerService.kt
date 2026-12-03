@@ -394,6 +394,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         Uploads.kickPoints(this)
         Uploads.kickEvents(this)
         Uploads.kickMedia(this)
+        // An app update that waited for the stop goes in after the last uploads.
+        cc.aaro.corduroy.update.Updater.afterStop(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         StatusHub.serviceRunning.value = false
         stopSelf()

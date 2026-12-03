@@ -14,6 +14,7 @@ class CorduroyApp : Application() {
         super.onCreate()
         DebugLog.init(this)
         Notifications.createChannels(this)
+        cc.aaro.corduroy.update.Updater.load(this)
         // A crash goes into the shared log before Android restarts the tracker.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->

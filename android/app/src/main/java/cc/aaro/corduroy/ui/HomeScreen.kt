@@ -69,6 +69,8 @@ import cc.aaro.corduroy.tracker.TrackerService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import cc.aaro.corduroy.core.UpdateRules
+import cc.aaro.corduroy.update.Updater
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +104,7 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
     val session by StatusHub.session.collectAsState()
     val starting by StatusHub.starting.collectAsState()
     val message by StatusHub.message.collectAsState()
+    val update by Updater.view.collectAsState()
     val running by StatusHub.serviceRunning.collectAsState()
     var check by remember { mutableStateOf(checks(context)) }
     var pending by remember { mutableIntStateOf(0) }
@@ -253,6 +256,9 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
                 Notice("This phone needs to join again. Your recorded track is kept.", "Join again", onJoinAgain)
             }
             message?.let { Notice(it, null, null) }
+            if (update.status == UpdateRules.Status.NEEDS_TAP) {
+                Notice("An update is ready. Tap to install.", "Install") { Updater.onTap(context) }
+            }
             if (!check.locationOn) Notice("Location is off on this phone. Turn it on to record.", null, null)
             if (!check.ready) {
                 Notice(

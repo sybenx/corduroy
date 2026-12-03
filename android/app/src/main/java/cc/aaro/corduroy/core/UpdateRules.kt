@@ -1,0 +1,84 @@
+package cc.aaro.corduroy.core
+
+import org.json.JSONObject
+import java.io.InputStream
+import java.security.MessageDigest
+
+/**
+ * The in-app updater's decisions (contract 0.6.2), free of Android so they
+ * can be tested. The app asks `GET /api/app/android` on launch and about
+ * every 6 hours, downloads a higher `version_code`, checks its sha256 and
+ * hands it to the system installer, never in the middle of a run.
+ */
+object UpdateRules {
+    const val CHECK_EVERY_HOURS = 6L
+
+    data class Release(val versionCode: Long, val versionName: String, val url: String, val bytes: Long, val sha256: String)
+
+    enum class Status { UNKNOWN, UP_TO_DATE, UPDATING, WAITING_FOR_STOP, NEEDS_TAP, FAILED }
+
+    private val HEX64 = Regex("^[0-9a-f]{64}$")
+
+    fun parse(json: String): Release {
+        val o = JSONObject(json)
+        return Release(
+            versionCode = o.getLong("version_code"),
+            versionName = o.optString("version_name"),
+            url = o.getString("url"),
+            bytes = o.optLong("bytes", 0),
+            sha256 = o.getString("sha256"),
+        )
+    }
+
+    /** Only a higher version code is an update. The same or an older one never installs. */
+    fun isNewer(release: Release?, installedCode: Long): Boolean = release != null && release.versionCode > installedCode
+
+    fun sha256Hex(input: InputStream): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+        }
+        return hex(md.digest())
+    }
+
+    fun sha256Hex(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    fun hex(digest: ByteArray): String = digest.joinToString("") { "%02x".format(it) }
+
+    /**
+     * The downloaded file is the release only when its sha256 matches exactly
+     * and, when the server gave one, its size. A malformed expected hash never
+     * matches, so a broken release is never installed.
+     */
+    fun verified(actualSha: String, actualBytes: Long, release: Release): Boolean {
+        val want = release.sha256.trim().lowercase()
+        if (!HEX64.matches(want)) return false
+        if (release.bytes > 0 && actualBytes != release.bytes) return false
+        return actualSha.trim().lowercase() == want
+    }
+
+    /** Never mid-run: install when nothing is recording, or while paused on a charger. */
+    fun mayInstallNow(state: TrackerState, charging: Boolean): Boolean =
+        !state.active || (state == TrackerState.PAUSED && charging)
+
+    /** Where to download from: the release URL, relative to the server address unless absolute. */
+    fun resolve(server: String, url: String): String =
+        if (url.startsWith("http://") || url.startsWith("https://")) url
+        else server.trimEnd('/') + "/" + url.trimStart('/')
+
+    /** The line behind the gear, e.g. "Corduroy 0.3.2 · Up to date". */
+    fun statusLine(installedName: String, status: Status, newName: String?): String {
+        val head = "Corduroy $installedName"
+        return when (status) {
+            Status.UNKNOWN -> head
+            Status.UP_TO_DATE -> "$head · Up to date"
+            Status.UPDATING -> "$head · Updating…"
+            Status.WAITING_FOR_STOP -> "$head · ${newName?.let { "Updates to $it" } ?: "Updates"} when you stop recording"
+            Status.NEEDS_TAP -> "$head · An update is ready. Tap to install."
+            Status.FAILED -> "$head · Couldn't update. It tries again later."
+        }
+    }
+}
