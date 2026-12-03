@@ -5,8 +5,10 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -172,6 +174,11 @@ object Updater {
             return true
         }
         val p = store(context)
+        if (UpdateRules.skipped(rel, p.getLong("skipCode", 0), p.getString("skipSha", null))) {
+            DebugLog.log("Update ${rel.versionName} (${rel.versionCode}) is signed by another key; not downloading it again")
+            set(context, Status.FAILED, rel.versionName)
+            return true
+        }
         val have = p.getLong("readyCode", 0) == rel.versionCode &&
             p.getString("readySha", null) == rel.sha256.lowercase() && apk(context, rel.versionCode).exists()
         if (!have) {
@@ -181,6 +188,10 @@ object Updater {
             if (!download(UpdateRules.resolve(server, rel.url), apk(context, rel.versionCode), rel)) {
                 set(context, Status.FAILED, rel.versionName)
                 return true // the next check (launch or 6 hours) tries again; no hammering on a bad file
+            }
+            if (signedLikeMe(context, apk(context, rel.versionCode)) == false) {
+                skip(context, rel.versionCode, rel.versionName, rel.sha256)
+                return true
             }
             p.edit().putLong("readyCode", rel.versionCode).putString("readyName", rel.versionName)
                 .putString("readySha", rel.sha256.lowercase()).apply()
@@ -286,9 +297,56 @@ object Updater {
             set(context, Status.FAILED, name)
             return false
         }
+        if (signedLikeMe(context, file) == false) {
+            skip(context, code, name, sha)
+            return false
+        }
         commit(context, file)
         set(context, Status.UPDATING, name)
         return true
+    }
+
+    /** A download signed by another key can never install: drop it and never fetch that build again. */
+    private fun skip(context: Context, code: Long, name: String?, sha: String) {
+        DebugLog.log("Update $name ($code) is signed by another key; skipped, and not downloaded again")
+        forgetReady(context)
+        store(context).edit().putLong("skipCode", code).putString("skipSha", sha.lowercase()).apply()
+        set(context, Status.FAILED, name)
+    }
+
+    /**
+     * Is [file] signed like the installed app? Null when the phone can't tell
+     * (older Android may not read an archive's signers); then the system
+     * installer has the last word.
+     */
+    private fun signedLikeMe(context: Context, file: File): Boolean? {
+        return try {
+            val pm = context.packageManager
+            val mine = signers(pm.getPackageInfo(context.packageName, signingFlags())) ?: return null
+            @Suppress("DEPRECATION")
+            val theirs = signers(pm.getPackageArchiveInfo(file.path, signingFlags())) ?: return null
+            UpdateRules.sameSigner(mine.first, theirs.first, theirs.second)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingFlags() = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
+    /** (current signers, signing history) as certificate SHA-256 hex; null when unknown. */
+    @Suppress("DEPRECATION")
+    private fun signers(info: PackageInfo?): Pair<Set<String>, Set<String>>? {
+        info ?: return null
+        fun hex(s: Signature) = UpdateRules.sha256Hex(s.toByteArray())
+        if (Build.VERSION.SDK_INT >= 28) {
+            val si = info.signingInfo ?: return null
+            val current = si.apkContentsSigners.orEmpty().map(::hex).toSet()
+            val history = if (si.hasMultipleSigners()) emptySet() else si.signingCertificateHistory.orEmpty().map(::hex).toSet()
+            return if (current.isEmpty()) null else current to history
+        }
+        val sigs = info.signatures.orEmpty().map(::hex).toSet()
+        return if (sigs.isEmpty()) null else sigs to emptySet()
     }
 
     private fun charging(context: Context) = context.getSystemService(BatteryManager::class.java)?.isCharging == true

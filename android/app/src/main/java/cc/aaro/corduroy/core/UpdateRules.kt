@@ -60,6 +60,22 @@ object UpdateRules {
         return actualSha.trim().lowercase() == want
     }
 
+    /**
+     * True when the downloaded app is signed like the installed one: the same
+     * signers, or a rotated key whose history includes ours. The sets hold
+     * each certificate's SHA-256 in hex. Unknown (empty) never matches.
+     */
+    fun sameSigner(installed: Set<String>, archive: Set<String>, archiveHistory: Set<String> = emptySet()): Boolean =
+        installed.isNotEmpty() && archive.isNotEmpty() &&
+            (archive == installed || (installed.size == 1 && installed.first() in archiveHistory))
+
+    /**
+     * A release this phone already found signed by another key. It is never
+     * downloaded again; a fixed upload has a new hash and is tried as usual.
+     */
+    fun skipped(release: Release, skipCode: Long, skipSha: String?): Boolean =
+        skipSha != null && release.versionCode == skipCode && release.sha256.trim().lowercase() == skipSha.trim().lowercase()
+
     /** Never mid-run: install when nothing is recording, or while paused on a charger. */
     fun mayInstallNow(state: TrackerState, charging: Boolean): Boolean =
         !state.active || (state == TrackerState.PAUSED && charging)
