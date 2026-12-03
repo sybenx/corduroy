@@ -27,6 +27,7 @@ export function recomputeTrip(db: DB, tripId: string, days: string[]): boolean {
     db.prepare('UPDATE messages SET trip_id = NULL, day = NULL WHERE trip_id = ?').run(tripId);
     db.prepare('DELETE FROM segments WHERE trip_id = ?').run(tripId);
     db.prepare('DELETE FROM day_stats WHERE trip_id = ?').run(tripId);
+    db.prepare('DELETE FROM source_days WHERE trip_id = ?').run(tripId);
     db.prepare('DELETE FROM trips WHERE id = ?').run(tripId);
     return true;
   }
@@ -42,7 +43,7 @@ export function removeTrip(db: DB, mediaDir: string, tripId: string): Record<str
   const out: Record<string, number> = {};
   db.transaction(() => {
     const media = db.prepare('SELECT id FROM media WHERE trip_id = ?').all(tripId) as Array<{ id: string }>;
-    for (const table of ['points', 'events', 'segments', 'day_stats', 'media', 'trip_days']) {
+    for (const table of ['points', 'events', 'segments', 'day_stats', 'source_days', 'media', 'trip_days']) {
       out[table] = db.prepare(`DELETE FROM ${table} WHERE trip_id = ?`).run(tripId).changes;
     }
     out.messages_unfiled = db.prepare('UPDATE messages SET trip_id = NULL, day = NULL WHERE trip_id = ?').run(tripId).changes;
@@ -69,7 +70,7 @@ export function removeRider(db: DB, dataDir: string, riderId: string): Removed {
     removed.media = (db.prepare('SELECT id FROM media WHERE rider_id = ? AND deleted = 0').all(riderId) as Array<{ id: string }>).map((m) => m.id);
     const allMedia = (db.prepare('SELECT id FROM media WHERE rider_id = ?').all(riderId) as Array<{ id: string }>).map((m) => m.id);
     db.prepare('DELETE FROM push_held WHERE rider_id = ? OR message_id IN (SELECT id FROM messages WHERE rider_id = ?)').run(riderId, riderId);
-    for (const table of ['points', 'events', 'segments', 'day_stats', 'media', 'messages', 'last_seen', 'batches', 'fit_imports', 'drive_bys']) {
+    for (const table of ['points', 'events', 'segments', 'day_stats', 'media', 'messages', 'last_seen', 'batches', 'fit_imports', 'drive_bys', 'source_days']) {
       removed.counts[table] = db.prepare(`DELETE FROM ${table} WHERE rider_id = ?`).run(riderId).changes;
     }
     const avatar = db.prepare('SELECT avatar_path FROM riders WHERE id = ?').get(riderId) as { avatar_path: string | null } | undefined;
