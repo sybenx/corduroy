@@ -7,6 +7,7 @@ import { changed, state } from '../store';
 import { baseStyle } from './style';
 import { addContours, applyLook, remember3d, resetContours } from './snow';
 import { clearBase, setBase } from './status';
+import { loadAccess } from './trails';
 
 let protocolAdded = false;
 export let map: MLMap;
@@ -150,6 +151,7 @@ export async function showResort(pkg: ResortPackage) {
   (map.getSource('boundary') as GeoJSONSource).setData(boundary);
   // With the run status already drawn in when it came first.
   const shown = setBase(pkg.resort.id, runs, lifts);
+  void loadAccess(pkg);
   (map.getSource('runs') as GeoJSONSource).setData(shown.runs);
   (map.getSource('lifts') as GeoJSONSource).setData(shown.lifts);
   const stations: GeoJSON.Feature[] = [];
