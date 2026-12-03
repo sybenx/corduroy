@@ -171,7 +171,12 @@ def prepare(fresh=False):
 
 
 def main():
+    cell = "--cell" in sys.argv
     prepare(fresh="--fresh" in sys.argv)
+    if cell:
+        adb("shell", "svc", "wifi", "disable")
+        time.sleep(3)
+        step("wifi off: the phone is on cell only")
 
     step("START inside the area")
     geo(LAT0, LON0)
@@ -184,6 +189,10 @@ def main():
     ride([(LAT0 + 0.0001 * i, LON0) for i in range(1, 16)])
     step(f"server has {len(events())} events so far")
 
+    if cell:
+        # batch_max_points is 30 in fake-config.json: a batch must arrive while still recording.
+        wait_for("a track batch over cell while recording", lambda: server_state()["counts"]["batches"] >= 1, 60)
+        step("track batch arrived over cell while recording")
     step("standing still (pause after 20 s)")
     still = (LAT0 + 0.0015, LON0)
     end = time.time() + 45
@@ -244,6 +253,10 @@ if __name__ == "__main__":
     try:
         main()
     finally:
+        try:
+            adb("shell", "svc", "wifi", "enable")
+        except Exception:
+            pass
         try:
             emu("sensor", "set", "acceleration", "0:9.81:0")
         except Exception:
