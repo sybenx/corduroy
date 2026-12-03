@@ -1007,17 +1007,27 @@ export interface components {
          *     Rules both trackers follow (Android and iPhone must match):
          *
          *     - **Good fix:** accuracy no worse than `outside_min_accuracy_m`. Only
-         *       good fixes count for the outside rule and for movement. Fixes worse
-         *       than `record_max_accuracy_m` are not stored or sent.
+         *       good fixes count for the outside rule and for movement. Every "good
+         *       fix" in these rules means this one, including arrival while
+         *       Waiting and the drive-by climb (0.8.5); `good_fix_accuracy_m` only
+         *       ends a GPS check early. Fixes worse than `record_max_accuracy_m`
+         *       are not stored or sent.
          *     - **Outside:** a good fix outside boundary plus buffer starts the
          *       outside timer, a good fix inside clears it, rough fixes do neither.
          *       Stop with `boundary` when the timer reaches `outside_stop_s`, also
          *       while Paused. Points and the live ping `fix` are only ever positions
          *       inside boundary plus buffer.
-         *     - **Drive-by (0.8.1):** a session that began from Waiting and meets
-         *       the outside rule before its first lift ride goes back to `waiting`
-         *       instead of stopping, so driving past one resort on the way to
-         *       another does not end the day. The tracker counts a first lift ride
+         *     - **Drive-by (0.8.1):** a session that began from Waiting (including
+         *       a rough-fix START, see START) and meets the outside rule before it
+         *       counts as real goes back to `waiting` instead of stopping, so
+         *       driving past one resort on the way to another does not end the
+         *       day. It counts as real after its first lift ride, or once it has
+         *       spent `drive_by_dwell_s` inside the session resort's boundary plus
+         *       buffer (0.8.5). Dwell adds up over the session, Riding and Paused
+         *       alike, counting the time the outside timer is not running; it
+         *       covers days that never climb far (a magic carpet or beginner
+         *       lift). Driving through takes a few minutes; a longer jam inside
+         *       the buffer simply ends with the usual `boundary` stop. The tracker counts a first lift ride
          *       once a good fix is at least `drive_by_climb_m` above the session's
          *       lowest good fix (barometer altitude where the phone has one, else
          *       GPS). Only good fixes inside the session resort's boundary plus
@@ -1027,8 +1037,9 @@ export interface components {
          *       (`waiting`) carrying the left resort's `resort_id`, and a live ping
          *       that, like every waiting ping, has none (0.8.3). The session resort
          *       is chosen again on arrival.
-         *       A session started inside a resort, or one with a lift ride, stops
-         *       with `boundary` as before. The server does not file a drive-by
+         *       A session started inside a resort (on a fix whose center is inside
+         *       boundary plus buffer), or one that counts as real, stops with
+         *       `boundary` as before. The server does not file a drive-by
          *       (0.8.2): when a rider goes from `riding` or `paused` back to
          *       `waiting`, the points and events since they arrived are kept but
          *       belong to no ride day, and so do any that arrive later for that
@@ -1063,7 +1074,8 @@ export interface components {
          *       when you reach a mountain"). GPS stays off except for a check every
          *       `waiting_check_s` (at most `gps_window_s` long, ending early at a fix
          *       no worse than `good_fix_accuracy_m`); platform geofences around the
-         *       resorts may trigger a check sooner. A good fix inside a resort's
+         *       resorts may trigger a check sooner. A good fix (no worse than
+         *       `outside_min_accuracy_m`) inside a resort's
          *       boundary plus buffer, before that resort's day over, makes it the
          *       session resort and goes to `riding`. While Waiting nothing is
          *       recorded, the outside rule does not run, and pings carry no `fix`
@@ -1082,7 +1094,19 @@ export interface components {
          *       Inside a resort's boundary plus buffer it goes to `riding`; outside
          *       every one (a rough fix counts as outside only if it is outside by
          *       more than its own accuracy), or with no fix after
-         *       `start_fix_timeout_s`, it goes to `waiting`. Refused only at or
+         *       `start_fix_timeout_s`, it goes to `waiting`.
+         *       A rough-fix START (0.8.5), one that is inside only thanks to that
+         *       slack (the best fix is not a good fix and its center is outside
+         *       boundary plus buffer), counts as begun from Waiting, so the
+         *       Drive-by rule applies to it. On the wire: first a live ping with
+         *       state `waiting` (no `fix`, no `resort_id`, no `state` event), then,
+         *       only after that ping is answered, the usual start of riding: a
+         *       `state` event `riding` with the session resort's `resort_id` and a
+         *       live ping `riding` with its `fix`. The server takes a ping
+         *       `riding` or `paused` that follows a `waiting` ping in the same
+         *       session as the arrival that a later drive-by goes back to. If the
+         *       `waiting` ping cannot be sent, the phone drops it rather than
+         *       sending it after the riding one. Refused only at or
          *       below `battery_stop_pct` (unless the rider chooses Start anyway,
          *       see Battery), after every resort's day over, or inside a resort
          *       whose timezone or `lifts_close` cannot be read. Inside a resort
@@ -1208,6 +1232,11 @@ export interface components {
              * @default 100
              */
             drive_by_climb_m: number;
+            /**
+             * @description Time inside the session resort's boundary plus buffer, Riding and Paused added up, after which a session begun from Waiting is no longer a drive-by (0.8.5, see Drive-by above).
+             * @default 900
+             */
+            drive_by_dwell_s: number;
             /** @default 600 */
             watchdog_s: number;
             /** @default 20 */
@@ -1485,6 +1514,19 @@ export interface components {
              */
             on_snow_ms: number;
         };
+        /** @description One source's own result for a rider-day (0.8.4), from that source's fixes only, with the same processing as the merged day. */
+        SourceDay: {
+            stats: components["schemas"]["DayStats"];
+            segments: components["schemas"]["Segment"][];
+        };
+        /** @description A rider's day as the phone saw it and as the watch saw it (0.8.4). */
+        DayCompare: {
+            rider_id: components["schemas"]["Id"];
+            /** @description Phone fixes only (source 0). */
+            phone: components["schemas"]["SourceDay"];
+            /** @description Garmin fixes only (source 1). */
+            watch: components["schemas"]["SourceDay"];
+        };
         /**
          * @description What a riding rider is on right now (0.8.0), worked out by the server
          *     from the live fixes and the resort map: "Riding Riva Ridge", "On
@@ -1564,6 +1606,16 @@ export interface components {
             removed_media?: components["schemas"]["Id"][];
             messages: components["schemas"]["Message"][];
             stats: components["schemas"]["DayStats"][];
+            /**
+             * @description Phone vs watch (0.8.4). One entry per rider who has both phone
+             *     and Garmin fixes that day, each source processed on its own, so
+             *     the two can be compared side by side. `segments` and `stats`
+             *     above stay the merged result (the watch wins where both cover the
+             *     same time) and remain the default everywhere. Empty or absent
+             *     when no rider has both sources. With `since`, covers the same
+             *     riders as `stats`.
+             */
+            compare?: components["schemas"]["DayCompare"][];
             /** @description Latest ping per rider. Only for today. */
             last_seen?: components["schemas"]["LastSeen"][];
             /** @description Segments and stats cover data up to here; later points are raw only. */

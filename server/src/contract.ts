@@ -26,6 +26,7 @@ export type Day = S['Day'];
 export type Track = S['Track'];
 export type Segment = S['Segment'];
 export type DayStats = S['DayStats'];
+export type DayCompare = S['DayCompare'];
 export type BatchResult = S['BatchResult'];
 export type StreamEvent = S['StreamEvent'];
 export type ResortPackage = S['ResortPackage'];
