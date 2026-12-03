@@ -164,7 +164,7 @@ export class Filing {
       for (const table of ['points', 'events', 'media', 'messages']) {
         this.db.prepare(`UPDATE ${table} SET trip_id = ? WHERE trip_id = ?`).run(keep.id, drop.id);
       }
-      for (const table of ['segments', 'day_stats', 'trip_days']) {
+      for (const table of ['segments', 'day_stats', 'source_days', 'trip_days']) {
         this.db.prepare(`UPDATE OR IGNORE ${table} SET trip_id = ? WHERE trip_id = ?`).run(keep.id, drop.id);
         this.db.prepare(`DELETE FROM ${table} WHERE trip_id = ?`).run(drop.id);
       }
