@@ -692,7 +692,9 @@ html.page #ui { position: static; pointer-events: auto; }
 .chat-float > * { pointer-events: auto; }
 .chat-float.open {
   bottom: calc(var(--safe-b) + var(--gap) + 68px); max-width: calc(100% - 24px); z-index: 6;
-  max-height: calc(var(--app-h, 700px) - var(--ui-top, 70px) - 110px - var(--safe-b)); overflow-y: auto; overscroll-behavior: contain;
+  /* About half the screen, so the map and the dots stay in view above. */
+  max-height: min(calc(var(--app-h, 700px) - var(--ui-top, 70px) - 110px - var(--safe-b)), calc(var(--app-h, 700px) * 0.55));
+  overflow-y: auto; overscroll-behavior: contain;
   padding-top: 40px; scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 120px); mask-image: linear-gradient(to bottom, transparent 0, #000 120px);
 }
