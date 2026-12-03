@@ -2,6 +2,7 @@ import { render } from 'preact';
 import './tokens.css';
 import './styles.css';
 import { initToken } from './auth';
+import { installNativeBridge } from './nativeApp';
 import { registerServiceWorker } from './offline';
 import { Welcome } from './ui/Welcome';
 
@@ -19,6 +20,7 @@ window.addEventListener('orientationchange', () => setTimeout(setAppHeight, 300)
 if ('ResizeObserver' in window) new ResizeObserver(setAppHeight).observe(document.documentElement);
 
 initToken();
+installNativeBridge();
 registerServiceWorker();
 
 if (location.pathname.replace(/\/+$/, '') === '/welcome') {

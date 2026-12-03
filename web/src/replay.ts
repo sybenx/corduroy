@@ -3,7 +3,7 @@ import type { LastSeen } from './api';
 import { isLive, serverNow, state, viewT, type RiderTrack } from './store';
 import { zonedMs } from './time';
 
-export type Look = 'riding' | 'paused' | 'stopped' | 'stale' | 'none';
+export type Look = 'riding' | 'paused' | 'stopped' | 'waiting' | 'stale' | 'none';
 
 /** Index of the last fix at or before t, or -1. */
 export function idxAt(ts: number[], t: number): number {
@@ -65,7 +65,9 @@ export function riderNow(id: string): RiderNow {
       const i = tr.t.length - 1;
       if (t === null || tr.t[i] > t) { pos = { lon: tr.lon[i], lat: tr.lat[i] }; t = tr.t[i]; }
     }
-    return { pos, look: lookOfLive(ls), t, spd: ls?.fix?.spd ?? null, alt: ls?.fix?.alt ?? (tr?.alt[tr.alt.length - 1] ?? null), ls };
+    // Live speed from the server (0.8), else the last fix's.
+    const look = lookOfLive(ls);
+    return { pos, look, t, spd: look === 'riding' ? (ls?.speed_mps ?? ls?.fix?.spd ?? null) : null, alt: ls?.fix?.alt ?? (tr?.alt[tr.alt.length - 1] ?? null), ls };
   }
   const T = viewT();
   const at = tr ? trackAt(tr, T) : null;

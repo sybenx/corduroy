@@ -14,6 +14,36 @@ const imperial = (() => {
 })();
 
 export const fmt = {
+  /** "28" and "mph", for big numbers with a small unit. */
+  speedParts(mps: number | null | undefined): { n: string; unit: string } {
+    const unit = imperial ? 'mph' : 'km/h';
+    if (mps == null) return { n: '–', unit };
+    return { n: String(Math.round(mps * (imperial ? 2.23694 : 3.6))), unit };
+  },
+  /** "14.3k ft": big heights shortened. */
+  heightShort(m: number | null | undefined): string {
+    if (m == null) return '–';
+    const v = imperial ? m * 3.28084 : m;
+    const u = imperial ? 'ft' : 'm';
+    return v >= 10_000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k ${u}` : `${Math.round(v).toLocaleString()} ${u}`;
+  },
+  /** "11:31": the clock without AM or PM, for lists. */
+  clockShort(t: number): string {
+    return fmt.clock(t).replace(/\s?[AaPp]\.?[Mm]\.?$/, '');
+  },
+  /** "9 min", "1 h 5 min" */
+  duration(ms: number): string {
+    const m = Math.max(1, Math.round(ms / 60_000));
+    if (m < 60) return `${m} min`;
+    return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+  },
+  /** "40 min", "2 h": how long ago, without the "ago" (dot labels). */
+  agoShort(t: number): string {
+    const m = Math.max(1, Math.round((serverNow() - t) / 60_000));
+    if (m < 60) return `${m} min`;
+    const h = Math.floor(m / 60);
+    return h < 24 ? `${h} h` : '1 day';
+  },
   speed(mps: number | null | undefined): string {
     if (mps == null) return '–';
     return imperial ? `${Math.round(mps * 2.23694)} mph` : `${Math.round(mps * 3.6)} km/h`;
