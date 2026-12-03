@@ -68,18 +68,25 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 
 ## What the rider sees
 
-- **START / STOP**, the state (Off, Riding, Paused, Stopped) and why ("No movement since 12:03 PM.
-  Picks up again when you move.", "You left Test Peak at 4:40 PM."). While tracking, the title is
-  the resort you're at. Before START there is nothing to pick: no trip, no dates.
-- Battery, last upload and points waiting, whether the live spot is getting through.
-- **Photos**: whether the ones taken today are on the map, or waiting for signal or Wi-Fi. A
-  **Turn on** button if Photos was never allowed.
-- **Upload photos and videos over cell**: off by default, so full-size photos and videos wait for
-  Wi-Fi. Your track always uploads as you go, over any network (a ski day is a megabyte or two), and
-  the live spot and photo previews always show.
+Two huge buttons fill most of the screen, near-black **START** on top and light grey **MAPS** below,
+with a small status above them:
+
+- **START** becomes **STOP** while tracking, with a live dot (pulsing while Riding) and "Recording at
+  Test Peak". One tap on STOP only asks ("Stop tracking?"), so a tap in a pocket can't end the day.
 - **MAPS** opens the group map in the browser (add it to the Home Screen from there).
-- When this install stops working, and a warning two days before.
-- The gear button: who you are, the server, **Send the tracking log**, and the recent log.
+- The status: the state (Off, Riding, Paused, Stopped) and why ("No movement since 12:03 PM. Picks
+  up again when you move.", "You left Test Peak at 4:40 PM."), then battery, last upload and the
+  live spot in one short line, and when this install stops working. Before START there is nothing
+  to pick: no trip, no dates. Problems that need a tap (Location off, Precise Location off, the
+  install running out) show as small rows above the buttons.
+- Your picture and name, top left, open **You**: change the picture (the photo picker, no Photos
+  permission needed), remove it, change your name or color (colors someone else has are greyed
+  out; a name someone has gets "Someone in your group already has that name."), and **Show my
+  photos and videos to people without the code**. Each change goes up at once.
+- The gear, top right: **Photos and videos** (whether today's are on the map, a **Turn on** button
+  if Photos was never allowed, and **Upload photos and videos over cell**, off by default, so
+  full-size photos and videos wait for Wi-Fi; "Your track always uploads as you go."), the group
+  and server, **Send the tracking log**, and the recent log.
 
 ## How tracking works
 
@@ -279,9 +286,17 @@ xcodebuild -project Corduroy.xcodeproj -scheme Corduroy \
 Keep simulator builds signed ("Sign to Run Locally", as above): with `CODE_SIGNING_ALLOWED=NO` the
 simulator fails background uploads at once, which the tests below rely on.
 
-`CorduroyUITests` holds one UI test, `PhotosAccessUITests`, which opens the app and answers the
-Photos question with "Allow Full Access" (recent simulators ignore `simctl privacy grant photos`).
-The photo test below runs it; plain `test` without `-only-testing` runs it too.
+`CorduroyUITests` holds the UI tests. `PhotosAccessUITests` opens the app and answers the Photos
+question with "Allow Full Access" (recent simulators ignore `simctl privacy grant photos`); the
+photo test below runs it. `AccountUITests` edits yourself on the You screen and checks that STOP
+asks first; `Tools/sim_you_test.py` runs both against the mock server (with another rider already
+in the group), screenshots the main and You screens, and checks what the server got:
+
+```bash
+python3 Tools/sim_you_test.py --out /tmp/corduroy-you
+```
+
+Plain `test` without `-only-testing` runs the UI tests too (the account ones need the mock server).
 
 **A ski day in the simulator.** `Tools/sim_route_test.py` boots a simulator headless (or reuses a
 booted one), starts `Tools/mock_server.py` (a stand-in server for the tracker endpoints, with fast
@@ -320,8 +335,9 @@ The same GPX works in Xcode (Debug > Simulate Location) against the mock server:
 Debug builds accept launch arguments for this test (`-CorduroyTestServer`, `-CorduroyTestJoin
 "code|name|#color"`, `-CorduroyTestSkipSetup YES`, `-CorduroyTestStart YES`, and
 `-CorduroyTestQuiet YES` to skip the questions after START, for screenshots,
-`-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours, and
-`-CorduroyTestAskPhotos YES` to ask the Photos question at launch). Release builds, which is
+`-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours,
+`-CorduroyTestAskPhotos YES` to ask the Photos question at launch, `-CorduroyTestAvatar YES` to
+send a made-up picture after joining, and `-CorduroyTestShowYou YES` to open the You screen). Release builds, which is
 what Run installs on a phone, leave them out.
 
 Layout: `Corduroy/Core` (rules, boundary math, jump detector, media plan, store, codecs; plain

@@ -30,3 +30,12 @@ more than 10 minutes after it was taken means synced or saved), and this phone's
 learned from items that reached the library within 10 seconds of being taken (another model is
 then skipped). Someone else's phone of the same model, shared within 10 minutes, can still slip
 through. Android may want the same signals so both behave alike.
+
+## 4. The group's palette after joining
+
+The You screen offers the group's colors, but only the join screen (`GET /api/group/riders?code=`)
+lists the palette, and the phone doesn't keep the code. **iPhone today:** it keeps the palette from
+the join screen with its identity; a phone that joined before that uses the server's usual palette
+plus every color in use, and a color outside the group's palette gets "That color isn't one of your
+group's colors." Adding `palette` to `Group` (so `GET /api/me` and `GET /api/group` carry it) would
+let every phone offer exactly the group's colors.
