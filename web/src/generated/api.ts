@@ -192,6 +192,8 @@ export interface paths {
          *     answer is still `200`. The batch id makes retries safe: a repeat stores
          *     nothing new and counts every line in `duplicates`. The phone deletes
          *     its local copy after any `200`.
+         *     Phones send batches as they go, over any network, every few minutes
+         *     while tracking (see Tunables, Uploads).
          */
         post: operations["postPointsBatch"];
         delete?: never;
@@ -855,6 +857,11 @@ export interface components {
          *       item without a location is sent without one. Originals are copied
          *       for upload only when they may be sent (wifi, or the cell toggle),
          *       one at a time, never filling the phone.
+         *     - **Uploads:** track points, events and photo previews upload as they
+         *       are recorded over any network (a ski day of track is a megabyte or
+         *       two). Only full-size photos and videos wait for wifi; the rider's
+         *       one cell toggle ("Upload photos and videos over cell") lets them go
+         *       over cell too.
          */
         Tunables: {
             /**
