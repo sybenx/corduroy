@@ -106,24 +106,55 @@ describe('trips build themselves', () => {
     expect(byResort.get(east.id)).toEqual([addDays(t.today, -1)]);
   });
 
-  it('follows trip_gap_days per group, and joins the nearer trip', async () => {
+  it('follows trip_gap_days per group', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     t.ctx.store.setTunables(t.group.id, { trip_gap_days: 0 });
     await send(a, [at(addDays(t.today, -1))]);
     await send(a, [at(t.today)]);
     expect((await trips()).length).toBe(2);
+  });
 
-    t.ctx.store.setTunables(t.group.id, { trip_gap_days: 4 });
-    const d0 = addDays(t.today, -20), d6 = addDays(t.today, -14);
-    await send(a, [at(d0)]);
-    await send(a, [at(d6)]);
-    let list = await trips();
-    expect(list.filter((x) => x.days.includes(d0) || x.days.includes(d6))).toHaveLength(2);
-    // Two days after d0 is in reach of both; d0's trip is nearer.
-    await send(a, [at(addDays(d0, 2))]);
-    list = await trips();
-    expect(list.find((x) => x.days.includes(d0))!.days).toEqual([d0, addDays(d0, 2)]);
-    expect(list.find((x) => x.days.includes(d6))!.days).toEqual([d6]);
+  for (const order of ['early first', 'late first'] as const) {
+    it(`joins two trips when a late day bridges them (${order})`, async () => {
+      const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+      const b = await join(t, 'Bob', DEFAULT_PALETTE[1]);
+      const frames: Array<{ type: string; trip_id?: string; date?: string }> = [];
+      const res0 = { writableEnded: false, write: (x: string) => { const d = x.split('\n').find((l) => l.startsWith('data: ')); if (d) frames.push(JSON.parse(d.slice(6))); return true; }, end: () => {} };
+      t.ctx.hub.add({ res: res0 as never, groupId: t.group.id, riderId: null });
+      const d0 = addDays(t.today, -20), d4 = addDays(t.today, -16), d8 = addDays(t.today, -12);
+      // Two trips, 8 days apart (gap 3).
+      const [first, second] = order === 'early first' ? [d0, d8] : [d8, d0];
+      await send(a, [at(first)]);
+      await send(b, [at(second)]);
+      await t.app.inject({ method: 'POST', url: '/api/messages', headers: b.auth, payload: { id: randomUUID(), t: noon(d8) + 60_000, text: 'last run' } });
+      let list = await trips();
+      expect(list).toHaveLength(2);
+      const older = list.find((x) => x.days.includes(first))!.id;
+      // Day 3 joins d0's trip; day 5 is then within 3 days of both and joins them.
+      await send(a, [at(addDays(d0, 3))]);
+      expect(await trips()).toHaveLength(2);
+      frames.length = 0;
+      await send(a, [at(addDays(d4, 1))]);
+      list = await trips();
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({ id: older, start_date: d0, end_date: d8, days: [d0, addDays(d0, 3), addDays(d4, 1), d8] });
+      // Everything moved: the day-8 track and the message are on the joined trip.
+      const day = (await t.app.inject(`/api/trips/${older}/days/${d8}`)).json();
+      expect(day.tracks.map((x: { rider_id: string }) => x.rider_id)).toEqual([order === 'early first' ? b.rider.id : a.rider.id]);
+      expect(day.messages.map((m: { text: string }) => m.text)).toEqual(['last run']);
+      expect(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM trips').get()).toEqual({ n: 1 });
+      // Open maps hear about the moved days.
+      expect(frames.filter((f) => f.type === 'day_updated' && f.trip_id === older).map((f) => f.date)).toEqual(expect.arrayContaining([order === 'early first' ? d8 : d0, addDays(d4, 1)]));
+    });
+  }
+
+  it('tells an open map about the first ride of the day', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const frames: Array<{ type: string; date?: string }> = [];
+    const res0 = { writableEnded: false, write: (x: string) => { const d = x.split('\n').find((l) => l.startsWith('data: ')); if (d) frames.push(JSON.parse(d.slice(6))); return true; }, end: () => {} };
+    t.ctx.hub.add({ res: res0 as never, groupId: t.group.id, riderId: null });
+    await t.app.inject({ method: 'POST', url: '/api/live', headers: a.auth, payload: { t: Date.now(), batt: 80, state: 'riding', resort_id: t.resort.id, fix: { t: Date.now() - 500, lat: IN.lat, lon: IN.lon } } });
+    expect(frames.filter((f) => f.type === 'day_updated').map((f) => f.date)).toEqual([t.today]);
   });
 
   it('files events by session resort, else by the trip the rider is on that day', async () => {

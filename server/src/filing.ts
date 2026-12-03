@@ -42,8 +42,14 @@ export class DayCache {
   }
 }
 
+/** A trip gained ride days (`merged`: it absorbed another trip and its data). */
+export type DaysListener = (groupId: string, tripId: string, days: Array<{ day: string; riderId: string | null }>, merged: boolean) => void;
+
 export class Filing {
   private cache: { sig: string; list: ResortGeo[] } | null = null;
+  /** Counts merges, so callers can drop trip ids they cached. */
+  merges = 0;
+  onDays: DaysListener | null = null;
 
   constructor(private db: DB, private store: Store) {}
 
@@ -97,7 +103,7 @@ export class Filing {
    * trip_gap_days, cover the day (the nearer one if two do), stretched to
    * include it; otherwise a new trip. Records the day on the trip.
    */
-  rideDay(groupId: string, resortId: string, day: string): TripRow {
+  rideDay(groupId: string, resortId: string, day: string, riderId: string | null = null): TripRow {
     const gap = this.gapDays(groupId);
     const trips = this.db.prepare('SELECT * FROM trips WHERE group_id = ? AND resort_id = ?').all(groupId, resortId) as TripRow[];
     let best: TripRow | null = null;
@@ -116,12 +122,51 @@ export class Filing {
       this.db.prepare('UPDATE trips SET start_date = ?, end_date = ? WHERE id = ?').run(start, end, best.id);
       best = { ...best, start_date: start, end_date: end };
     }
-    this.addDay(best.id, day);
+    if (this.addDay(best.id, day)) this.onDays?.(groupId, best.id, [{ day, riderId }], false);
+    // A day that bridges two trips joins them into one.
+    for (;;) {
+      const keep: TripRow = best;
+      const other = trips.find((t) => t.id !== keep.id && this.store.getTrip(t.id) &&
+        t.start_date <= addDays(keep.end_date, gap) && t.end_date >= addDays(keep.start_date, -gap));
+      if (!other) break;
+      best = this.merge(keep, this.store.getTrip(other.id)!, riderId);
+    }
     return best;
   }
 
-  addDay(tripId: string, day: string): void {
-    this.db.prepare('INSERT OR IGNORE INTO trip_days (trip_id, day) VALUES (?, ?)').run(tripId, day);
+  /**
+   * Joins two trips of a group at one resort: everything filed under the
+   * newer one moves to the older one, in one transaction.
+   */
+  merge(a: TripRow, b: TripRow, riderId: string | null = null): TripRow {
+    const [keep, drop] = a.created_at < b.created_at || (a.created_at === b.created_at && a.id < b.id) ? [a, b] : [b, a];
+    const moved: Array<{ day: string; riderId: string | null }> = [];
+    this.db.transaction(() => {
+      const riderDays = this.db.prepare('SELECT DISTINCT day, rider_id FROM points WHERE trip_id = ?').all(drop.id) as Array<{ day: string; rider_id: string }>;
+      for (const r of riderDays) moved.push({ day: r.day, riderId: r.rider_id });
+      for (const d of this.db.prepare('SELECT day FROM trip_days WHERE trip_id = ?').all(drop.id) as Array<{ day: string }>) {
+        if (!moved.some((m) => m.day === d.day)) moved.push({ day: d.day, riderId });
+      }
+      for (const table of ['points', 'events', 'media', 'messages']) {
+        this.db.prepare(`UPDATE ${table} SET trip_id = ? WHERE trip_id = ?`).run(keep.id, drop.id);
+      }
+      for (const table of ['segments', 'day_stats', 'trip_days']) {
+        this.db.prepare(`UPDATE OR IGNORE ${table} SET trip_id = ? WHERE trip_id = ?`).run(keep.id, drop.id);
+        this.db.prepare(`DELETE FROM ${table} WHERE trip_id = ?`).run(drop.id);
+      }
+      const start = keep.start_date < drop.start_date ? keep.start_date : drop.start_date;
+      const end = keep.end_date > drop.end_date ? keep.end_date : drop.end_date;
+      this.db.prepare('UPDATE trips SET start_date = ?, end_date = ? WHERE id = ?').run(start, end, keep.id);
+      this.db.prepare('DELETE FROM trips WHERE id = ?').run(drop.id);
+    })();
+    this.merges++;
+    this.onDays?.(keep.group_id, keep.id, moved, true);
+    return this.store.getTrip(keep.id)!;
+  }
+
+  /** Records a ride day; true when it is new. */
+  addDay(tripId: string, day: string): boolean {
+    return this.db.prepare('INSERT OR IGNORE INTO trip_days (trip_id, day) VALUES (?, ?)').run(tripId, day).changes > 0;
   }
 
   hasDay(tripId: string, day: string): boolean {

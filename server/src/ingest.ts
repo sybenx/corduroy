@@ -102,7 +102,9 @@ export class Ingest {
         const key = `${resort.row.id}|${day}`;
         let tripId = trips.get(key);
         if (!tripId) {
-          tripId = this.filing.rideDay(rider.group_id, resort.row.id, day).id;
+          const merges = this.filing.merges;
+          tripId = this.filing.rideDay(rider.group_id, resort.row.id, day, rider.id).id;
+          if (this.filing.merges !== merges) trips.clear(); // a cached trip may be gone
           trips.set(key, tripId);
         }
         const r = this.insertPoint.run(rider.id, src, p.t, tripId, day, p.lat, p.lon, p.alt ?? null, p.p ?? null, p.spd ?? null, p.acc ?? null, seq);
@@ -113,7 +115,11 @@ export class Ingest {
         } else duplicates++;
       }
     })();
-    for (const t of touched.values()) this.processor.schedule(t);
+    // A merge during this call may have moved some of these days to another trip.
+    for (const [k, t] of touched) {
+      if (!this.store.getTrip(t.tripId)) touched.delete(k);
+      else this.processor.schedule(t);
+    }
     return { accepted, duplicates, dropped, rejected, touched };
   }
 
@@ -168,7 +174,7 @@ export class Ingest {
         let at: { tripId: string; day: string } | null = null;
         if (resort) {
           const day = localDate(e.t, resort.row.timezone);
-          at = { tripId: this.filing.rideDay(rider.group_id, resort.row.id, day).id, day };
+          at = { tripId: this.filing.rideDay(rider.group_id, resort.row.id, day, rider.id).id, day };
         } else {
           const on = this.filing.riderTripOn(rider.id, rider.group_id, e.t);
           if (on) at = { tripId: on.trip.id, day: on.day };
@@ -208,7 +214,7 @@ export class Ingest {
     const resort = this.filing.resortById(ping.resort_id);
     if (ping.state === 'riding' && resort) {
       const at = ping.t !== undefined && validTime(ping.t, now) ? Math.min(ping.t, now) : now;
-      this.filing.rideDay(rider.group_id, resort.row.id, localDate(at, resort.row.timezone));
+      this.filing.rideDay(rider.group_id, resort.row.id, localDate(at, resort.row.timezone), rider.id);
     }
     const row: LastSeenRow = {
       rider_id: rider.id,
