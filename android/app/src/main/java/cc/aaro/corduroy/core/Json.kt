@@ -79,6 +79,8 @@ object Json {
             pausedCheckMaxS = o.optLong("paused_check_max_s", d.pausedCheckMaxS).coerceAtLeast(5),
             gpsWindowS = o.optLong("gps_window_s", d.gpsWindowS).coerceAtLeast(5),
             startFixTimeoutS = o.optLong("start_fix_timeout_s", d.startFixTimeoutS).coerceIn(5, 120),
+            waitingCheckS = o.optLong("waiting_check_s", d.waitingCheckS).coerceAtLeast(15),
+            driveByClimbM = o.optDouble("drive_by_climb_m", d.driveByClimbM).takeIf { it.isFinite() } ?: d.driveByClimbM,
             watchdogS = o.optLong("watchdog_s", d.watchdogS).coerceAtLeast(60),
         )
     }
@@ -170,6 +172,13 @@ object Json {
         put("fixlessChecks", s.fixlessChecks)
         s.checkPressure?.let { put("checkPressure", it) }
         s.fault?.let { put("fault", it.wire) }
+        put("faultSince", s.faultSince)
+        put("waitEndsAt", s.waitEndsAt)
+        put("fromWaiting", s.fromWaiting)
+        put("rodeLift", s.rodeLift)
+        s.lowBaroM?.takeIf { it.isFinite() }?.let { put("lowBaroM", it) }
+        s.lowGpsM?.takeIf { it.isFinite() }?.let { put("lowGpsM", it) }
+        put("batteryOkDate", s.batteryOkDate)
     }.toString()
 
     fun parseSession(text: String): Session {
@@ -207,6 +216,13 @@ object Json {
             fixlessChecks = o.optInt("fixlessChecks"),
             checkPressure = if (o.has("checkPressure")) o.getDouble("checkPressure") else null,
             fault = TrackerFault.fromWire(o.optString("fault", "")),
+            faultSince = o.optLong("faultSince"),
+            waitEndsAt = o.optLong("waitEndsAt"),
+            fromWaiting = o.optBoolean("fromWaiting"),
+            rodeLift = o.optBoolean("rodeLift"),
+            lowBaroM = if (o.has("lowBaroM")) o.getDouble("lowBaroM") else null,
+            lowGpsM = if (o.has("lowGpsM")) o.getDouble("lowGpsM") else null,
+            batteryOkDate = o.optString("batteryOkDate"),
         )
     }
 

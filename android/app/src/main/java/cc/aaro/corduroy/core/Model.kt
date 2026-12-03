@@ -3,7 +3,7 @@ package cc.aaro.corduroy.core
 /**
  * Pure Kotlin model of the tracker. Nothing in `core` touches Android, so the
  * whole state machine runs in plain JVM unit tests with a fake clock.
- * Rules follow the `Tunables` description in contract 0.5.1.
+ * Rules follow the `Tunables` description in contract 0.8.2.
  */
 
 enum class TrackerState(val wire: String?) {
@@ -11,9 +11,16 @@ enum class TrackerState(val wire: String?) {
     OFF(null),
     RIDING("riding"),
     PAUSED("paused"),
-    STOPPED("stopped");
+    STOPPED("stopped"),
 
+    /** Contract 0.8.0: START away from every resort. A GPS check now and then; riding begins on arrival. */
+    WAITING("waiting");
+
+    /** Recording at a resort (Riding or Paused): the session resort, its outside rule and day over apply. */
     val active: Boolean get() = this == RIDING || this == PAUSED
+
+    /** The tracker runs (foreground service, wake-up alarm, watchdog): recording or waiting. */
+    val running: Boolean get() = active || this == WAITING
 }
 
 enum class StopReason(val wire: String) {
@@ -85,6 +92,10 @@ data class Tunables(
     val pausedCheckMaxS: Long = 300,
     val gpsWindowS: Long = 30,
     val startFixTimeoutS: Long = 20,
+    /** Contract 0.8.0: while Waiting, one GPS check this often. */
+    val waitingCheckS: Long = 300,
+    /** Contract 0.8.1: a climb this far above the session's lowest inside fix is its first lift ride. */
+    val driveByClimbM: Double = 100.0,
     val watchdogS: Long = 600,
 )
 
@@ -175,6 +186,9 @@ data class Battery(val percent: Int, val charging: Boolean)
 
 interface Clock {
     fun now(): Long
+
+    /** The phone's own zone: the rider's local day while no resort says otherwise (Start anyway). */
+    fun zone(): java.time.ZoneId = java.time.ZoneId.systemDefault()
 }
 
 object SystemClock : Clock {

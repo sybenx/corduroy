@@ -93,6 +93,10 @@ class UpdateRulesTest {
         assertFalse("riding on a charger still waits", UpdateRules.mayInstallNow(TrackerState.RIDING, charging = true))
         assertFalse(UpdateRules.mayInstallNow(TrackerState.PAUSED, charging = false))
         assertTrue("paused on a charger", UpdateRules.mayInstallNow(TrackerState.PAUSED, charging = true))
+        // Waiting (contract 0.8.0) is a run too: like paused, only on a charger (a car charger counts).
+        assertFalse(UpdateRules.mayInstallNow(TrackerState.WAITING, charging = false))
+        assertTrue("waiting on a charger", UpdateRules.mayInstallNow(TrackerState.WAITING, charging = true))
+        assertFalse(UpdateRules.installOnLeave(11, 10, TrackerState.WAITING, false, UpdateRules.OWN_LAUNCH_GRACE_MS))
     }
 
     @Test
