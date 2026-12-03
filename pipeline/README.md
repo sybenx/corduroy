@@ -23,6 +23,7 @@ The first Vail build takes about 15 to 20 minutes and downloads about
 | `boundary.geojson` | FeatureCollection, one Polygon/MultiPolygon feature | your GeoJSON file, or the OSM `landuse=winter_sports` area |
 | `runs.geojson` | piste lines and areas (`osm_id`, `name`, `piste:type`, `piste:difficulty`, `difficulty`, `piste:grooming`) | Geofabrik extract, filtered with osmium |
 | `lifts.geojson` | aerialway lines (`osm_id`, `name`, `aerialway`) | same |
+| `trees.geojson` | wooded areas for the Snow view: OSM `natural=wood` and `landuse=forest` polygons clipped to the boundary plus 1 km, simplified to 3 m (`osm_id`, `class` = `wood` or `forest`); only when there is a region | same |
 | `terrain.pmtiles` | Terrain-RGB (Mapbox encoding), PNG, 512 px tiles | USGS 3DEP: 1 m lidar where it exists, else the 1/3 arc-second (~10 m) DEM |
 | `imagery.pmtiles` | aerial photos, WebP, 512 px tiles | USDA NAIP via Microsoft Planetary Computer |
 | `manifest.json` | `ResortPackage`: sizes, sha256, bbox, center, version, attribution | |
@@ -30,6 +31,9 @@ The first Vail build takes about 15 to 20 minutes and downloads about
 
 `manifest.json` lists files by bare name (`"url": "terrain.pmtiles"`), relative
 to the manifest. The previous build is kept as `<slug>.prev/` until the next one.
+A build that comes out with far less than the last one (runs, lifts, boundary
+area or wooded area below 80%, or 1 m lidar coverage down by more than 10
+points) keeps the old package and says why; `--force` replaces it anyway.
 
 Runs and lifts within `buffer_m` of the boundary are kept (set
 `feature_margin_m` to change that). Terrain and imagery cover the boundary's
@@ -105,6 +109,7 @@ cd pipeline && nice -n 10 python3 -m corduroy_pipeline build resorts/vail.json
 | `boundary.file` | a GeoJSON file (FeatureCollection, Feature or geometry; all polygons are merged). Relative to the config |
 | `boundary.osm_winter_sports_area` | `{"names": [...]}` and/or `{"ids": ["way/123", "relation/456"]}`; every match is merged |
 | `feature_margin_m` | how far past the boundary runs and lifts are kept (default `buffer_m`) |
+| `trees_margin_m` | how far past the boundary wooded areas are kept (default 1000) |
 | `margin_m` | terrain and imagery margin around the boundary (default 1000) |
 | `terrain` | `enabled`, `min_zoom` (8), `max_zoom` (14 with lidar, 13 without), `lidar` (false to skip 1 m data) |
 | `imagery` | `enabled`, `min_zoom` (10), `max_zoom` (16), `quality` (WebP, 70) |
