@@ -1,26 +1,19 @@
 /* No viewport units (vh, dvh, svh) anywhere: inside the Android app's WebView
    they can resolve to 0, which collapsed every sheet to a thin strip.
    --app-h is the real height in px, set from script (main.tsx). */
+/* Colors, spacing, radii, shadows and type come from tokens.css (the design
+   system). The names below are short aliases kept for the existing rules. */
 :root {
   color-scheme: light;
-  --text: #1b1f26;
-  --muted: #687080;
-  --faint: #9aa1ad;
-  --line: rgba(20, 26, 36, 0.08);
-  --surface: rgba(255, 255, 255, 0.9);
-  --surface-solid: #ffffff;
-  --press: rgba(20, 26, 36, 0.06);
-  --green: #16833d;
-  --red: #d8333a;
-  --radius: 18px;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px rgba(16, 24, 40, 0.12);
+  --radius: var(--radius-glass);
+  --shadow: var(--shadow-glass);
+  --ink: var(--text);
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
-  --gap: 12px;
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  font-size: 15px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
   color: var(--text);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;

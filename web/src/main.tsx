@@ -1,4 +1,5 @@
 import { render } from 'preact';
+import './tokens.css';
 import './styles.css';
 import { initToken } from './auth';
 import { registerServiceWorker } from './offline';
