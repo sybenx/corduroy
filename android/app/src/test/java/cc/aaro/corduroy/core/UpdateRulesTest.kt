@@ -51,6 +51,27 @@ class UpdateRulesTest {
     }
 
     @Test
+    fun aDownloadSignedByAnotherKeyIsSkippedForGood() {
+        val ours = "aa".repeat(32)
+        val other = "bb".repeat(32)
+        val rotated = "cc".repeat(32)
+        assertTrue(UpdateRules.sameSigner(setOf(ours), setOf(ours)))
+        assertFalse("another key", UpdateRules.sameSigner(setOf(ours), setOf(other)))
+        assertFalse("signers that can't be read never match", UpdateRules.sameSigner(setOf(ours), emptySet()))
+        assertFalse(UpdateRules.sameSigner(emptySet(), setOf(ours)))
+        assertTrue("a rotated key that vouches for ours", UpdateRules.sameSigner(setOf(ours), setOf(rotated), setOf(ours, rotated)))
+        assertFalse("a rotated key without our key in its history", UpdateRules.sameSigner(setOf(ours), setOf(rotated), setOf(rotated)))
+        assertFalse("several signers must match exactly", UpdateRules.sameSigner(setOf(ours, other), setOf(ours)))
+
+        val rel = release(9)
+        assertTrue(UpdateRules.skipped(rel, 9, abcSha))
+        assertTrue("case of the stored hash", UpdateRules.skipped(rel, 9, abcSha.uppercase()))
+        assertFalse("a fixed upload has a new hash", UpdateRules.skipped(rel.copy(sha256 = "0".repeat(64)), 9, abcSha))
+        assertFalse("another version", UpdateRules.skipped(release(10), 9, abcSha))
+        assertFalse("nothing skipped yet", UpdateRules.skipped(rel, 0, null))
+    }
+
+    @Test
     fun neverInstallsMidRun() {
         assertTrue(UpdateRules.mayInstallNow(TrackerState.OFF, charging = false))
         assertTrue(UpdateRules.mayInstallNow(TrackerState.STOPPED, charging = false))
