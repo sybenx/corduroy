@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hesh API
-  version: 0.7.1
+  version: 0.8.0
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -326,9 +326,10 @@ paths:
         Trackers fetch this when START is tapped and whenever they come online,
         and cache the last copy so START works with no signal. It carries every
         resort this server has a map for (with boundary, timezone and
-        lifts-close) and every tunable. At START the tracker picks the resort
-        whose boundary plus buffer contains it; that resort governs the
-        session (outside rule, day over) and its id goes on pings and events.
+        lifts-close) and every tunable. START works anywhere: outside every
+        resort the tracker waits, and the first resort whose boundary plus
+        buffer it reaches governs the session (outside rule, day over); its id
+        goes on pings and events. See Tunables, Waiting.
       security: [{ riderToken: [] }]
       responses:
         "200":
@@ -347,7 +348,9 @@ paths:
         Sent every `live_interval_s` while Riding, over cell, and once on every
         state change, so the server sees Paused and Stopped right away (which
         releases held chat pushes). Small on purpose; the detailed track goes
-        through `/api/points/batch`.
+        through `/api/points/batch`. While Waiting the phone pings on entering
+        that state and after each waiting check, with no `fix` and no
+        `resort_id`.
 
         `t` is when the ping was sent. `fix` is the latest position inside the
         boundary plus buffer: required while `riding`, optional otherwise, and
@@ -689,8 +692,8 @@ paths:
       summary: Server-sent stream of everything live.
       description: |
         `text/event-stream`. On connect the server sends one `snapshot` event
-        with the latest ping of every rider in the current trip, then each
-        change as it happens. A reconnect simply gets a fresh snapshot; there is
+        with the latest ping of every rider who pinged today (at any resort,
+        or waiting for one), then each change as it happens. A reconnect simply gets a fresh snapshot; there is
         no replay by `Last-Event-ID`. A comment line (`: keepalive`) is sent
         every 20 s so proxies keep the connection open.
 
@@ -714,7 +717,12 @@ paths:
     get:
       tags: [read]
       operationId: listTrips
-      summary: Trips for the group, newest first, with resort and dates.
+      summary: Trips for the group, newest first, with resort, dates and what each day holds.
+      description: |
+        For the day picker. Each trip carries `day_info` here (photo and video
+        counts and the day's zip, for this caller's visibility); other places
+        that embed a `Trip` leave it out.
+      security: [{}, { riderToken: [] }]
       parameters:
         - $ref: "#/components/parameters/GroupId"
       responses:
@@ -918,7 +926,8 @@ paths:
       description: |
         Raw FIT bytes. Idempotent on file content: uploading the same file again
         returns the first result. Where Garmin and phone points overlap, track
-        processing prefers Garmin.
+        processing prefers Garmin. The server processes the touched days
+        before answering, so `days` already carries their runs and vertical.
       security: [{ riderToken: [] }]
       requestBody:
         required: true
@@ -1147,18 +1156,22 @@ components:
       description: Lowercase hex RGB, one of the group's palette.
     TrackerState:
       type: string
-      enum: [riding, paused, stopped]
+      enum: [riding, paused, stopped, waiting]
       description: |
         `riding`: full-rate GPS. `paused`: GPS off, motion sensor on, resumes by
-        itself. `stopped`: off until START. (The app's fourth state, Off, is
-        never sent: a phone in Off sends nothing.)
+        itself. `stopped`: off until START. `waiting` (0.8.0): START was
+        tapped away from every resort; the phone checks now and then and
+        starts riding when it reaches one (see Tunables, Waiting). (The app's
+        fifth state, Off, is never sent: a phone in Off sends nothing.)
     StopReason:
       type: string
       enum: [boundary, day_over, user, low_battery]
       description: |
         Why tracking went to `stopped`. `boundary`: outside boundary plus buffer
         for `outside_stop_s`. `day_over`: lifts-close plus `day_over_after_min`.
-        `user`: STOP tapped. `low_battery`: under `battery_stop_pct`.
+        `user`: STOP tapped (or Cancel while waiting). `low_battery`: under
+        `battery_stop_pct`. A waiting phone stops with `day_over` once every
+        resort's day is over.
     Platform:
       type: string
       enum: [android, ios, web]
@@ -1272,23 +1285,33 @@ components:
         color: { $ref: "#/components/schemas/Color" }
         rider_id: { $ref: "#/components/schemas/Id" }
 
+    GroupCode:
+      type: [string, "null"]
+      description: |
+        The group's code as it was set, for "Group code: X" with Copy (0.8.0).
+        Only for riders of the group (`/api/me`, `/api/join`), never on the
+        public `Group`. Null for a code set before 0.8.0 until someone joins
+        with it or an organizer sets it again.
+
     JoinResponse:
       type: object
-      required: [token, rider, device_id, group]
+      required: [token, rider, device_id, group, group_code]
       properties:
         token: { type: string, description: "Keep forever on this device." }
         rider: { $ref: "#/components/schemas/Rider" }
         device_id: { $ref: "#/components/schemas/Id" }
         group: { $ref: "#/components/schemas/Group" }
+        group_code: { $ref: "#/components/schemas/GroupCode" }
 
     Me:
       type: object
-      required: [rider, device_id, platform, group]
+      required: [rider, device_id, platform, group, group_code]
       properties:
         rider: { $ref: "#/components/schemas/Rider" }
         device_id: { $ref: "#/components/schemas/Id" }
         platform: { $ref: "#/components/schemas/Platform" }
         group: { $ref: "#/components/schemas/Group" }
+        group_code: { $ref: "#/components/schemas/GroupCode" }
 
     # ------------------------------------------------------------ resort + trip
 
@@ -1325,6 +1348,24 @@ components:
           type: string
           enum: [current, past]
           description: "`current` when someone in the group rode there today (resort-local)."
+        day_info:
+          type: array
+          description: Only from `GET /api/trips` (0.8.0). One entry per date in `days`, same order.
+          items: { $ref: "#/components/schemas/TripDay" }
+
+    TripDay:
+      type: object
+      description: What one ride day holds, for the day picker ("Save today's 23 photos and videos").
+      required: [date, media_count, media_zip_url]
+      properties:
+        date: { type: string, format: date }
+        media_count:
+          type: integer
+          description: Photos and videos on the map that day for this caller (preview complete, visible to them).
+        media_zip_url:
+          type: [string, "null"]
+          format: uri-reference
+          description: Same as the day's `media_zip_url`. Null when no original is complete yet.
 
     GeoJsonPolygon:
       type: object
@@ -1369,6 +1410,16 @@ components:
         `osm_id` is `way/<n>` or `relation/<n>`; `Segment.osm_id` uses the
         same string.
 
+        `access` (0.8.0): access.json, made by the server from `runs` and
+        `lifts` (the pipeline does not write it). For "Get there on Chair 11"
+        on a run's card: `{"package_version": "...", "runs": {"<run osm_id>":
+        ["<lift osm_id>", ...]}}`, the lifts that lead to that run, best first
+        (fewest runs in between, then nearest). Worked out from the drawn
+        geometry: lifts are drawn bottom to top and runs top to bottom, so a
+        lift leads to a run whose top is near the lift's top (or that passes
+        right by it), or to a run reached from such a run. Runs no lift leads
+        to are left out. Lift status comes from `ResortStatus` by `osm_ids`.
+
         `terrain`: Terrain-RGB elevation tiles, PMTiles. `imagery`: raster
         imagery tiles, PMTiles. Both carry `tile_size`, `minzoom`, `maxzoom`.
         `terrain` and `imagery` are absent when the package has none (a quick
@@ -1386,6 +1437,7 @@ components:
         runs: { $ref: "#/components/schemas/PackageFile" }
         lifts: { $ref: "#/components/schemas/PackageFile" }
         trees: { $ref: "#/components/schemas/PackageFile" }
+        access: { $ref: "#/components/schemas/PackageFile" }
         terrain: { $ref: "#/components/schemas/PackageFile" }
         imagery: { $ref: "#/components/schemas/PackageFile" }
 
@@ -1468,28 +1520,46 @@ components:
           worse than `good_fix_accuracy_m`) and resumes Riding if it sees
           movement against the pause spot. After each check the tracker sends
           a live ping (state `paused`), so the map knows the phone is alive.
-        - **Session resort:** at START the tracker picks the resort (from
-          `resorts`) whose boundary plus buffer contains the rider; if several
-          do, the nearest boundary. That resort governs the whole session:
-          the outside rule, day over, and the `resort_id` sent on live pings
-          and `state`/`jump` events.
+        - **Session resort:** at START, or on reaching a resort while
+          Waiting, the tracker picks the resort (from `resorts`) whose
+          boundary plus buffer contains the rider; if several do, the nearest
+          boundary. That resort governs the whole session: the outside rule,
+          day over, and the `resort_id` sent on live pings and `state`/`jump`
+          events.
+        - **Waiting (0.8.0):** START outside every resort's boundary plus
+          buffer goes to `waiting` instead of being refused ("Recording begins
+          when you reach a mountain"). GPS stays off except for a check every
+          `waiting_check_s` (at most `gps_window_s` long, ending early at a fix
+          no worse than `good_fix_accuracy_m`); platform geofences around the
+          resorts may trigger a check sooner. A good fix inside a resort's
+          boundary plus buffer, before that resort's day over, makes it the
+          session resort and goes to `riding`. While Waiting nothing is
+          recorded, the outside rule does not run, and pings carry no `fix`
+          and no `resort_id`; the tracker pings on entering Waiting and after
+          each check. Waiting ends with `stopped`: `user` (Cancel),
+          `low_battery`, or `day_over` once every resort's day over has
+          passed. Trackers send Waiting only as live pings; a `state` event
+          with `waiting` is stored only if the rider already has a ride day
+          that day.
         - **Day over:** the session resort's lifts-close plus
           `day_over_after_min` on its local date, in its timezone. START after that is
           refused. If a phone only notices later, the `state` event's `t` is
           the day-over moment; the ping's `t` is when it is sent.
-        - **START:** refused outside every resort's boundary plus buffer ("You're
-          not at a resort Corduroy has a map for"; a rough fix refuses only if
-          it is outside by more than its own accuracy), after the session
-          resort's day over, at or below `battery_stop_pct`, or when that
-          resort's timezone or `lifts_close` cannot be read. There is no trip
-          to set up first. START
-          waits up to `start_fix_timeout_s` for a fix.
+        - **START:** works from anywhere; there is no trip to set up first.
+          Inside a resort's boundary plus buffer it goes to `riding`; outside
+          every one (a rough fix counts as outside only if it is outside by
+          more than its own accuracy), or with no fix after
+          `start_fix_timeout_s`, it goes to `waiting`. Refused only at or
+          below `battery_stop_pct`, after every resort's day over, or inside
+          a resort whose timezone or `lifts_close` cannot be read. Inside a
+          resort whose day is over, it waits for another resort.
         - **Battery:** a rule applies at or below its percent (phones may
           report battery in 5% steps). While the phone is charging, neither
           battery rule applies. When `low_power` turns on or off the tracker sends a `state`
           event with the same state and a live ping.
         - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
-          tells the rider tracking stopped.
+          tells the rider tracking stopped. A waiting tracker counts as quiet
+          when a waiting check is more than `watchdog_s` late.
         - **Photos and videos:** a tracker uploads only items the rider took
           with this phone's camera while tracking. Items saved from other
           apps or synced from other people are skipped. An item whose own
@@ -1538,9 +1608,10 @@ components:
           type: integer
           default: 900
           description: |
-            Server side. A rider whose last ping said `paused` becomes `stale`
-            only after this long (they ping after each paused check, at most
-            every `paused_check_max_s`).
+            Server side. A rider whose last ping said `paused` or `waiting`
+            becomes `stale` only after this long (they ping after each paused
+            or waiting check, at most every `paused_check_max_s` or
+            `waiting_check_s`).
         move_radius_m: { type: number, default: 30, description: "See Movement above." }
         move_speed_mps: { type: number, default: 1.5, description: "See Movement above." }
         good_fix_accuracy_m: { type: number, default: 20, description: "A GPS check or low-battery sample ends early at a fix this good." }
@@ -1549,6 +1620,7 @@ components:
         paused_check_max_s: { type: integer, default: 300 }
         gps_window_s: { type: integer, default: 30, description: "Longest one paused check or low-battery sample keeps GPS on." }
         start_fix_timeout_s: { type: integer, default: 20 }
+        waiting_check_s: { type: integer, default: 300, description: "While Waiting, one location check this often (see Waiting above)." }
         watchdog_s: { type: integer, default: 600 }
         battery_low_pct: { type: integer, default: 20 }
         battery_low_fix_interval_ms: { type: integer, default: 30000 }
@@ -1601,7 +1673,7 @@ components:
           description: |
             Latest fix inside boundary plus buffer. Required while `riding`.
             Otherwise send it only if it is younger than `stale_after_s` and
-            inside; never send a fix from outside.
+            inside; never send a fix from outside, and none while `waiting`.
       if:
         properties: { state: { const: riding } }
         required: [state]
@@ -1622,6 +1694,8 @@ components:
       description: |
         `type` `jump`: `airtime_ms` required, `t` is takeoff. `type` `state`:
         `state` required, `reason` when stopped, `low_power` optional.
+        Waiting goes by live ping; a `state` event with `waiting` is kept only
+        when the rider already has a ride day that day.
       required: [id, t, type]
       properties:
         id: { $ref: "#/components/schemas/Id" }
@@ -1817,7 +1891,7 @@ components:
     DayStats:
       type: object
       description: Day totals for one rider. `vertical_m`, `distance_m` and `top_speed_mps` count runs only (not lifts or idle time); `biggest_air_ms` counts jumps during runs.
-      required: [rider_id, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms]
+      required: [rider_id, vertical_m, distance_m, top_speed_mps, run_count, named_runs, biggest_air_ms, on_snow_ms]
       properties:
         rider_id: { $ref: "#/components/schemas/Id" }
         vertical_m: { type: number }
@@ -1829,6 +1903,25 @@ components:
           description: Distinct run names in the order first skied.
           items: { type: string }
         biggest_air_ms: { type: [integer, "null"] }
+        on_snow_ms:
+          type: integer
+          description: |
+            "On snow" time (0.8.0): runs and lifts, plus the waits between
+            them shorter than 15 minutes (lift lines, regrouping). Longer stops,
+            such as lunch, are left out.
+
+    LiveActivity:
+      type: object
+      description: |
+        What a riding rider is on right now (0.8.0), worked out by the server
+        from the live fixes and the resort map: "Riding Riva Ridge", "On
+        Chair 11". `lift` needs two recent fixes moving up the same lift line.
+      required: [type, osm_id, name]
+      properties:
+        type: { type: string, enum: [run, lift] }
+        osm_id: { type: [string, "null"], description: "The run or lift in the resort package." }
+        name: { type: [string, "null"], description: "Null for an unnamed run or lift." }
+        difficulty: { type: [string, "null"], description: "Runs only: OSM piste:difficulty." }
 
     LastSeen:
       type: object
@@ -1853,12 +1946,39 @@ components:
           type: boolean
           description: |
             No ping for `stale_after_s` (`paused_stale_after_s` when the last
-            ping said `paused`). A stale rider is not riding now,
+            ping said `paused` or `waiting`). A stale rider is not riding now,
             whatever `state` says. OwnTracks riders get `state` from the server:
             `riding` while moving, `paused` after `pause_after_still_s` still.
         fix:
           $ref: "#/components/schemas/Point"
           description: Last position inside the boundary. Absent if none today.
+        resort_id:
+          $ref: "#/components/schemas/Id"
+          description: The rider's session resort (0.8.0). Absent while waiting or when unknown.
+        speed_mps:
+          type: number
+          minimum: 0
+          description: |
+            Current speed for the strip and bubbles (0.8.0). Only while
+            `riding` and not stale: the last fix's `spd`, else worked out from
+            the fix before it. Absent otherwise.
+        activity:
+          $ref: "#/components/schemas/LiveActivity"
+          description: Only while `riding` and not stale, and only when the server can tell (0.8.0).
+        recording_since:
+          $ref: "#/components/schemas/TimeMs"
+          description: |
+            When this recording began, for "Recording since 8:42 AM" (0.8.0):
+            the first ping after a stop or after hours of silence. Only while
+            `waiting`, `riding` or `paused`.
+        day_over_at:
+          $ref: "#/components/schemas/TimeMs"
+          description: |
+            When the phone will stop on its own, for "Stops on its own at 5:30
+            PM" (0.8.0): the session resort's lifts-close plus
+            `day_over_after_min` on today's local date; while `waiting`, the
+            latest such time of every resort. Only while `waiting`, `riding` or
+            `paused`.
 
     Day:
       type: object
@@ -1902,9 +2022,10 @@ components:
       description: |
         One SSE `data` payload. `type` says which other fields are present:
 
-        - `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (the
-          group's current trip with the latest data; absent when nobody rode
-          today). Sent once on connect.
+        - `snapshot`: `server_time`, `riders`, `last_seen` (every rider who
+          pinged today, waiting riders included), and `trip` (the group's
+          current trip with the latest data; absent when nobody rode today).
+          Sent once on connect.
         - `ping`: `ping`. A rider's new live ping, or a change in `stale`.
         - `event`: `event`. A jump or state change.
         - `media`: `media`. Sent when a preview completes, again when the
@@ -1942,8 +2063,22 @@ components:
 
     FitImportResult:
       type: object
-      required: [import_id, points, dropped, start, end, duplicate]
+      required: [import_id, points, dropped, start, end, duplicate, days]
       properties:
+        days:
+          type: array
+          description: |
+            The ride days this file's points went to (0.8.0), oldest first,
+            with the rider's totals for each day after the import ("Monday,
+            Dec 7 · 16 runs · 21,900 ft").
+          items:
+            type: object
+            required: [trip_id, date, run_count, vertical_m]
+            properties:
+              trip_id: { $ref: "#/components/schemas/Id" }
+              date: { type: string, format: date }
+              run_count: { type: integer }
+              vertical_m: { type: number }
         import_id: { $ref: "#/components/schemas/Id" }
         points: { type: integer, description: "Points stored." }
         dropped: { type: integer, description: "Points outside every trip or the boundary." }
@@ -2003,6 +2138,14 @@ components:
               name: { type: string, maxLength: 120 }
               status: { type: string, enum: [open, closed, hold, scheduled, unknown] }
               area: { type: string, maxLength: 120 }
+              opens:
+                type: string
+                pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+                description: Today's opening time from the page, resort-local HH:MM ("Opens 10:30"). Omit when the page has none (0.8.0).
+              closes:
+                type: string
+                pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+                description: Today's closing time from the page, resort-local HH:MM (0.8.0).
         runs:
           type: array
           maxItems: 2000
@@ -2013,7 +2156,10 @@ components:
               name: { type: string, maxLength: 120 }
               open: { type: boolean }
               groomed: { type: boolean }
-              difficulty: { type: string, enum: [green, blue, black, double_black, park, unknown] }
+              difficulty:
+                type: string
+                enum: [green, blue, black, double_black, extreme, park, unknown]
+                description: "`extreme` (0.8.0): Vail Resorts `Difficulty` 7, chutes and other extreme terrain."
               area: { type: string, maxLength: 120 }
 
     ResortStatus:
@@ -2039,6 +2185,8 @@ components:
               name: { type: string }
               status: { type: string, enum: [open, closed, hold, scheduled, unknown] }
               area: { type: string }
+              opens: { type: string, description: "Resort-local HH:MM, as shared (0.8.0)." }
+              closes: { type: string, description: "Resort-local HH:MM, as shared (0.8.0)." }
               osm_ids: { type: array, items: { type: string } }
         runs:
           type: array
