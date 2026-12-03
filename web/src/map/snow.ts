@@ -94,6 +94,45 @@ export function addContours(map: MLMap, demUrl: string, encoding: 'mapbox' | 'te
   }, 'runs-label');
 }
 
+// ---------------------------------------------------------------- trees
+
+const TREE_LAYERS = ['trees-tint', 'trees', 'trees-edge'];
+
+/** Woods for the Snow look, as on a printed trail map: a faint grey-green
+ *  tint, a fine stipple and a light edge, under the contours and runs. */
+export function addTrees(map: MLMap, trees: GeoJSON.FeatureCollection) {
+  treeImage(map);
+  removeTrees(map);
+  const before = map.getLayer('contours') ? 'contours' : 'boundary-glow';
+  map.addSource('trees', { type: 'geojson', data: trees });
+  const hidden = { visibility: 'none' as const };
+  map.addLayer({ id: 'trees-tint', type: 'fill', source: 'trees', layout: hidden, paint: { 'fill-color': '#b9cbb9', 'fill-opacity': 0.16 } }, before);
+  map.addLayer({ id: 'trees', type: 'fill', source: 'trees', layout: hidden, paint: { 'fill-pattern': 'tree-stipple', 'fill-opacity': 0.75 } }, before);
+  map.addLayer({
+    id: 'trees-edge', type: 'line', source: 'trees', layout: hidden,
+    paint: { 'line-color': '#6f8a74', 'line-opacity': 0.28, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 0.4, 16, 0.9] },
+  }, before);
+}
+
+/** The stipple, added once when the map first loads (see createMap). */
+export function treeImage(map: MLMap) {
+  if (!map.hasImage('tree-stipple')) {
+    // A fine, irregular stipple: a few soft grey-green dots in a 24 px tile.
+    const n = 24, c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d')!;
+    const dots: [number, number, number][] = [[3, 4, 1.1], [14, 2, 0.9], [20, 9, 1.1], [8, 12, 1], [17, 17, 0.9], [4, 20, 1.1], [11, 21, 0.8], [22, 22, 0.8], [1, 13, 0.8]];
+    g.fillStyle = 'rgba(92, 122, 98, 0.55)';
+    for (const [x, y, r] of dots) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); }
+    map.addImage('tree-stipple', g.getImageData(0, 0, n, n), { pixelRatio: 2 });
+  }
+}
+
+export function removeTrees(map: MLMap) {
+  for (const id of TREE_LAYERS) if (map.getLayer(id)) map.removeLayer(id);
+  if (map.getSource('trees')) map.removeSource('trees');
+}
+
 export function resetContours() {
   for (const [id, p] of pending) { p.reject(new Error('reset')); pending.delete(id); }
 }
@@ -109,6 +148,7 @@ export function applyLook(map: MLMap, pkg: ResortPackage | null) {
   vis('imagery', !snow);
   vis('contours', snow);
   vis('contours-label', snow);
+  for (const id of TREE_LAYERS) vis(id, snow);
   // Snow: everything white, the shape drawn by light and shadow.
   map.setPaintProperty('bg', 'background-color', snow ? '#f2f5f8' : hasImagery ? '#d9dcd6' : '#e8eaed');
   map.setPaintProperty('boundary-fill', 'fill-color', snow ? '#fbfcfd' : '#f8f9fa');
@@ -123,8 +163,10 @@ export function applyLook(map: MLMap, pkg: ResortPackage | null) {
   // Runs read a touch stronger on white.
   // Closed runs (run status) stay faint in both looks.
   const runOpacity = ['case', ['==', ['get', 'closed'], true], 0.3, snow ? 0.9 : 0.75] as never;
-  map.setPaintProperty('runs', 'line-opacity', runOpacity);
-  map.setPaintProperty('runs-freeride', 'line-opacity', runOpacity);
+  // Only when it changes: a data-driven paint change re-parses the runs.
+  for (const id of ['runs', 'runs-freeride']) {
+    if (JSON.stringify(map.getPaintProperty(id, 'line-opacity')) !== JSON.stringify(runOpacity)) map.setPaintProperty(id, 'line-opacity', runOpacity);
+  }
   state.lookShown = look;
   changed();
 }

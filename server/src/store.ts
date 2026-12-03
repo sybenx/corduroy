@@ -13,7 +13,7 @@ export const DEFAULT_PALETTE = [
   '#42d4f4', '#f032e6', '#bfef45', '#fabed4', '#469990', '#9a6324',
 ];
 
-export interface GroupRow { id: string; name: string; code_salt: string; code_hash: string; palette: string; tunables: string; created_at: number }
+export interface GroupRow { id: string; name: string; code_salt: string; code_hash: string; palette: string; tunables: string; created_at: number; code?: string | null }
 export interface RiderRow { id: string; group_id: string; name: string; color: string; avatar_path: string | null; media_public: number; organizer: number; created_at: number; updated_at: number }
 export interface DeviceRow { id: string; rider_id: string; platform: string; device_name: string | null; token_hash: string; created_at: number }
 export interface ResortRow { id: string; name: string; timezone: string; lifts_close: string; buffer_m: number; boundary: string; package_version: string; hidden: number; status_url: string | null; created_at: number; updated_at: number }
@@ -32,10 +32,10 @@ export class Store {
     const { salt, hash } = hashCode(code);
     const row: GroupRow = {
       id: randomUUID(), name, code_salt: salt, code_hash: hash,
-      palette: JSON.stringify(palette), tunables: '{}', created_at: Date.now(),
+      palette: JSON.stringify(palette), tunables: '{}', created_at: Date.now(), code: code.trim(),
     };
     this.db.prepare(
-      'INSERT INTO groups (id, name, code_salt, code_hash, palette, tunables, created_at) VALUES (@id, @name, @code_salt, @code_hash, @palette, @tunables, @created_at)',
+      'INSERT INTO groups (id, name, code_salt, code_hash, palette, tunables, created_at, code) VALUES (@id, @name, @code_salt, @code_hash, @palette, @tunables, @created_at, @code)',
     ).run(row);
     if (!getMeta(this.db, 'default_group_id')) setMeta(this.db, 'default_group_id', row.id);
     return row;
@@ -43,7 +43,19 @@ export class Store {
 
   setGroupCode(groupId: string, code: string): void {
     const { salt, hash } = hashCode(code);
-    this.db.prepare('UPDATE groups SET code_salt = ?, code_hash = ? WHERE id = ?').run(salt, hash, groupId);
+    this.db.prepare('UPDATE groups SET code_salt = ?, code_hash = ?, code = ? WHERE id = ?').run(salt, hash, code.trim(), groupId);
+  }
+
+  /**
+   * Remembers the code as typed when the group has none on record (codes set
+   * before contract 0.8.0 were kept only as a hash). Only call after it matched.
+   */
+  learnGroupCode(g: GroupRow, code: string): void {
+    if (g.code) return;
+    const c = code.trim();
+    if (!c) return;
+    this.db.prepare('UPDATE groups SET code = ? WHERE id = ? AND code IS NULL').run(c, g.id);
+    g.code = c;
   }
 
   setTunables(groupId: string, tunables: Record<string, number>): void {

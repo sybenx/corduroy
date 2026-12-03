@@ -57,6 +57,10 @@ Pages:
   open in Snow. Contours come from the saved terrain, so they draw with no
   signal. `node dev/look-snow.mjs <server> "Vail"` takes read-only
   screenshots of a real resort in Snow (only GETs pass through).
+  When the package has a `trees` file, Snow draws the woods like a printed
+  trail map: a faint grey-green tint, a fine stipple and a light edge, above
+  the shading and under the contours and runs. Satellite leaves them out.
+  "Save map for no signal" keeps the file and counts it in the size.
 - **Runs and lifts**: when someone has shared the resort's run and lift
   status (`GET /api/resorts/{id}/status`, reloaded on the `resort_status`
   stream event), closed runs and lifts draw faded and thinner (closed lifts
@@ -189,6 +193,8 @@ for Maya. Options:
 | `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
 | `MOCK_TRIPS=none` | No trips yet (the "Nothing yet" screen). |
 | `MOCK_RESORTS=1` | Only Juniper Ridge (default: three resorts, two with only a boundary). |
+| `MOCK_LOCAL_RESORT=~/corduroy-data/packages/vail` | Serve one real package from disk instead (read-only, no trips). `MOCK_LOCAL_TREES=<file>` adds a trees file to it. |
+| `MOCK_TREES=none` | Juniper Ridge's package without its trees file. |
 | `MOCK_STATUS=none` | Nobody has shared run status yet (default: a made-up status from two hours ago, with names the map does not know). |
 | `MOCK_STEP_MS=200` | Denser tracks (default one fix every 3 s), for performance checks. |
 
@@ -207,7 +213,7 @@ npm run shots -- replay chat                # only some groups
 
 Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
 `retry`, `stream`, `sw`, `offline`, `you`, `trips`, `look`, `organizer`,
-`snow`, `3d`, `status`, `boundary`. Starts the mock, drives headless Chromium
+`snow`, `3d`, `trees`, `status`, `boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
 width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
 others: the token handover, the day top-up after `day_updated`, LIVE and the

@@ -1014,6 +1014,28 @@ export interface components {
          *       Stop with `boundary` when the timer reaches `outside_stop_s`, also
          *       while Paused. Points and the live ping `fix` are only ever positions
          *       inside boundary plus buffer.
+         *     - **Drive-by (0.8.1):** a session that began from Waiting and meets
+         *       the outside rule before its first lift ride goes back to `waiting`
+         *       instead of stopping, so driving past one resort on the way to
+         *       another does not end the day. The tracker counts a first lift ride
+         *       once a good fix is at least `drive_by_climb_m` above the session's
+         *       lowest good fix (barometer altitude where the phone has one, else
+         *       GPS). Only good fixes inside the session resort's boundary plus
+         *       buffer count, both for the lowest fix and for the climb (0.8.3):
+         *       roads often climb right after a resort, before the outside rule
+         *       fires. Going back to waiting, the tracker sends a `state` event
+         *       (`waiting`) carrying the left resort's `resort_id`, and a live ping
+         *       that, like every waiting ping, has none (0.8.3). The session resort
+         *       is chosen again on arrival.
+         *       A session started inside a resort, or one with a lift ride, stops
+         *       with `boundary` as before. The server does not file a drive-by
+         *       (0.8.2): when a rider goes from `riding` or `paused` back to
+         *       `waiting`, the points and events since they arrived are kept but
+         *       belong to no ride day, and so do any that arrive later for that
+         *       stretch (still counted as `accepted`). A ride day left with nothing
+         *       else (no other points, events, photos or videos) goes away, so a
+         *       drive-by creates or extends no trip and adds nothing to day stats;
+         *       chat sent during it stays, filed under no trip.
          *     - **Movement:** a good fix farther than max(`move_radius_m`, reference
          *       accuracy + fix accuracy) from the reference fix, or a reported speed
          *       of at least `move_speed_mps` with speed accuracy no worse than half
@@ -1048,9 +1070,10 @@ export interface components {
          *       and no `resort_id`; the tracker pings on entering Waiting and after
          *       each check. Waiting ends with `stopped`: `user` (Cancel),
          *       `low_battery`, or `day_over` once every resort's day over has
-         *       passed. Trackers send Waiting only as live pings; a `state` event
-         *       with `waiting` is stored only if the rider already has a ride day
-         *       that day.
+         *       passed. Waiting goes by live ping; the only `state` event with
+         *       `waiting` is a drive-by's (see Drive-by). A stop from Waiting
+         *       (Cancel, `day_over`, `low_battery`) sends only the `stopped` live
+         *       ping, no `state` event (0.8.3).
          *     - **Day over:** the session resort's lifts-close plus
          *       `day_over_after_min` on its local date, in its timezone. START after that is
          *       refused. If a phone only notices later, the `state` event's `t` is
@@ -1060,13 +1083,23 @@ export interface components {
          *       every one (a rough fix counts as outside only if it is outside by
          *       more than its own accuracy), or with no fix after
          *       `start_fix_timeout_s`, it goes to `waiting`. Refused only at or
-         *       below `battery_stop_pct`, after every resort's day over, or inside
-         *       a resort whose timezone or `lifts_close` cannot be read. Inside a
-         *       resort whose day is over, it waits for another resort.
+         *       below `battery_stop_pct` (unless the rider chooses Start anyway,
+         *       see Battery), after every resort's day over, or inside a resort
+         *       whose timezone or `lifts_close` cannot be read. Inside a resort
+         *       whose day is over, it waits for another resort.
          *     - **Battery:** a rule applies at or below its percent (phones may
          *       report battery in 5% steps). While the phone is charging, neither
          *       battery rule applies. When `low_power` turns on or off the tracker sends a `state`
          *       event with the same state and a live ping.
+         *     - **Start anyway (0.8.1):** after a `low_battery` stop, or when START
+         *       is refused for battery, the rider may choose Start anyway. The
+         *       stop rule (`battery_stop_pct`) then no longer applies until the
+         *       rider's local day ends (the session resort's date, or the phone's
+         *       own date while Waiting): later STARTs that day do not ask again.
+         *       The saver (`battery_low_pct`, `low_power`) still applies. Nothing
+         *       new goes on the wire: the phone sends the usual `state` event and
+         *       live ping for the new state; the map sees the low `batt` and
+         *       `low_power` as always.
          *     - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
          *       tells the rider tracking stopped. A waiting tracker counts as quiet
          *       when a waiting check is more than `watchdog_s` late.
@@ -1170,6 +1203,11 @@ export interface components {
              * @default 300
              */
             waiting_check_s: number;
+            /**
+             * @description Climb above the session's lowest point that counts as a first lift ride (see Drive-by above).
+             * @default 100
+             */
+            drive_by_climb_m: number;
             /** @default 600 */
             watchdog_s: number;
             /** @default 20 */
@@ -1256,8 +1294,9 @@ export interface components {
         /**
          * @description `type` `jump`: `airtime_ms` required, `t` is takeoff. `type` `state`:
          *     `state` required, `reason` when stopped, `low_power` optional.
-         *     Waiting goes by live ping; a `state` event with `waiting` is kept only
-         *     when the rider already has a ride day that day.
+         *     Waiting goes by live ping; the only `state` event with `waiting` is a
+         *     drive-by's, which carries the left resort's `resort_id` (see
+         *     Tunables, Drive-by). A stop from Waiting sends no `state` event.
          */
         EventIn: {
             id: components["schemas"]["Id"];

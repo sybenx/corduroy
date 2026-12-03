@@ -5,7 +5,7 @@ import type { ResortPackage } from '../api';
 import { absUrl } from '../api';
 import { changed, state } from '../store';
 import { baseStyle } from './style';
-import { addContours, applyLook, remember3d, resetContours } from './snow';
+import { addContours, addTrees, applyLook, remember3d, removeTrees, resetContours, treeImage } from './snow';
 import { clearBase, setBase } from './status';
 import { loadAccess } from './trails';
 
@@ -34,7 +34,10 @@ export function createMap(container: HTMLElement): MLMap {
     fadeDuration: 150,
   });
   const m = map;
-  styleReady = new Promise((r) => (m.loaded() ? r() : m.once('load', () => r())));
+  // The woods stipple goes in before any data: adding an image later reloads
+  // every tile that might use images, and a reload landing while new runs are
+  // still parsing leaves MapLibre unable to query them.
+  styleReady = new Promise((r) => (m.loaded() ? r() : m.once('load', () => { treeImage(m); r(); })));
   map.touchZoomRotate.enableRotation();
   map.on('movestart', (e) => { if ((e as { originalEvent?: Event }).originalEvent) userMoved = true; });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
@@ -103,6 +106,7 @@ export function clearResort() {
   for (const id of ['contours-label', 'contours', 'hillshade', 'imagery']) if (map.getLayer(id)) map.removeLayer(id);
   for (const id of ['contours', 'terrain', 'imagery']) if (map.getSource(id)) map.removeSource(id);
   resetContours();
+  removeTrees(map);
   clearBase();
   hasTerrain = false;
   terrainAvailable = false;
@@ -140,10 +144,12 @@ export function set3d(on: boolean) {
 
 export async function showResort(pkg: ResortPackage) {
   await whenLoaded();
-  const [boundary, runs, lifts] = await Promise.all([
+  const [boundary, runs, lifts, trees] = await Promise.all([
     fetchGeo(pkg.files.boundary.url),
     fetchGeo(pkg.files.runs.url),
     fetchGeo(pkg.files.lifts.url),
+    // Optional, and only decoration: a failed load leaves the woods out.
+    pkg.files.trees ? fetchGeo(pkg.files.trees.url).catch(() => null) : Promise.resolve(null),
   ]);
   // Switching resorts: drop the old one's terrain and imagery first.
   if (resortBounds) clearResort();
@@ -206,6 +212,8 @@ export async function showResort(pkg: ResortPackage) {
     map.on('sourcedata', onData);
   }
 
+  // Woods (optional file): drawn in the Snow look only.
+  if (trees?.features.length) addTrees(map, trees);
   applyLook(map, pkg);
   resortBounds = boundsOf(boundary) ?? new maplibregl.LngLatBounds(pkg.bbox.slice(0, 2) as [number, number], pkg.bbox.slice(2, 4) as [number, number]);
   // The overview frames the runs and lifts (what people look at), not the

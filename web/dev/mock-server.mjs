@@ -7,6 +7,8 @@
 //   PORT=9000 node dev/mock-server.mjs
 //   MOCK_SCENARIO=boundary-only         # package with no runs or lifts
 //   MOCK_SCENARIO=3d                    # adds made-up terrain and imagery
+//   MOCK_LOCAL_RESORT=<package dir>     # serve one real package from disk instead (read-only, no trips)
+//   MOCK_LOCAL_TREES=<trees.geojson>    # with it: add this file as the package's trees
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
 //   MOCK_STEP_MS=1000                   # track density (default one fix every 3 s)
 //   MOCK_TRIPS=none                     # no trips yet (the "Nothing yet" screen)
@@ -111,10 +113,18 @@ const tiles = SCENARIO === '3d'
   ? buildMockTiles({ bounds: [-113.1318, 47.1849, -113.0742, 47.2165], center: [-113.103, 47.2007], peaks: [[...PEAK_W, 520], [...PEAK_E, 480], [-113.1003, 47.2122, 300]] })
   : null;
 
+// Woods between the runs (contract 0.7.1, optional): none in boundary-only.
+const treesGeo = fc(SCENARIO === 'boundary-only' ? [] : [
+  [[-113.1050, 47.1960], [-113.1005, 47.1945], [-113.0990, 47.2010], [-113.1010, 47.2075], [-113.1045, 47.2060], [-113.1060, 47.2000], [-113.1050, 47.1960]],
+  [[-113.1275, 47.1900], [-113.1215, 47.1905], [-113.1200, 47.1990], [-113.1225, 47.2060], [-113.1270, 47.2040], [-113.1285, 47.1960], [-113.1275, 47.1900]],
+  [[-113.0960, 47.1905], [-113.0905, 47.1900], [-113.0890, 47.1950], [-113.0935, 47.1975], [-113.0965, 47.1950], [-113.0960, 47.1905]],
+].map((ring, i) => ({ type: 'Feature', properties: { osm_id: `way/30000${i}`, class: i === 1 ? 'forest' : 'wood' }, geometry: { type: 'Polygon', coordinates: [ring] } })));
+
 const pkgFiles = {
   boundary: JSON.stringify(boundaryGeo),
   runs: JSON.stringify(runsGeo),
   lifts: JSON.stringify(liftsGeo),
+  ...(SCENARIO === 'boundary-only' || process.env.MOCK_TREES === 'none' ? {} : { trees: JSON.stringify(treesGeo) }),
 };
 
 // ---------------------------------------------------------------- riders
@@ -568,10 +578,43 @@ function proxy(req, res) {
   req.pipe(up);
 }
 
+// One real resort package from a local folder (read-only), no trips: for
+// looking at real data, e.g. MOCK_LOCAL_RESORT=~/corduroy-data/packages/vail.
+const LOCAL = process.env.MOCK_LOCAL_RESORT ? { dir: process.env.MOCK_LOCAL_RESORT, trees: process.env.MOCK_LOCAL_TREES } : null;
+const localCache = new Map();
+const localFile = (path) => { if (!localCache.has(path)) localCache.set(path, readFileSync(path)); return localCache.get(path); };
+function localRoute(req, res, p) {
+  const man = JSON.parse(localFile(join(LOCAL.dir, 'manifest.json')));
+  const id = man.resort.id;
+  const path = (name) => (name === 'trees.geojson' && LOCAL.trees ? LOCAL.trees : join(LOCAL.dir, name));
+  if (p === '/api/resorts') { json(res, 200, { resorts: [man.resort] }); return true; }
+  if (p === '/api/trips') { json(res, 200, { trips: [] }); return true; }
+  if (p === `/api/resorts/${id}/package`) {
+    const files = {};
+    for (const [k, f] of Object.entries(man.files)) files[k] = { ...f, url: `/packages/${id}/${f.url}` };
+    if (LOCAL.trees && !files.trees) {
+      const b = localFile(LOCAL.trees);
+      files.trees = { url: `/packages/${id}/trees.geojson`, bytes: b.length, sha256: createHash('sha256').update(b).digest('hex') };
+    }
+    json(res, 200, { ...man, files }); return true;
+  }
+  if (p === `/api/resorts/${id}/status`) { err(res, 404, 'not_found', 'none'); return true; }
+  const m = p.match(/^\/packages\/([^/]+)\/([a-z-]+\.(geojson|pmtiles))$/);
+  if (m && m[1] === id) {
+    let buf;
+    try { buf = localFile(path(m[2])); } catch { err(res, 404, 'not_found', 'no such file'); return true; }
+    if (m[3] === 'pmtiles') sendRange(req, res, buf);
+    else { res.writeHead(200, { 'content-type': 'application/geo+json' }); res.end(buf); }
+    return true;
+  }
+  return false;
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
   if (PROXY && (p.startsWith('/api/') || p.startsWith('/packages/'))) return proxy(req, res);
+  if (LOCAL && localRoute(req, res, p)) return;
   if (p === '/dev/control' && req.method === 'POST') {
     const b = (await readBody(req)) || {};
     if (b.freeze) for (const c of clients) frozen.add(c);
@@ -766,8 +809,8 @@ const server = createServer(async (req, res) => {
     }
     let m = p.match(/^\/packages\/([^/]+)\/(terrain|imagery)\.pmtiles$/);
     if (m && tiles && m[1] === RESORT_ID) return sendRange(req, res, tiles[m[2]]);
-    m = p.match(/^\/packages\/([^/]+)\/(boundary|runs|lifts)\.geojson$/);
-    if (m && m[1] === RESORT_ID) {
+    m = p.match(/^\/packages\/([^/]+)\/(boundary|runs|lifts|trees)\.geojson$/);
+    if (m && m[1] === RESORT_ID && pkgFiles[m[2]]) {
       res.writeHead(200, { 'content-type': 'application/geo+json', 'cache-control': 'public, max-age=60' });
       return res.end(pkgFiles[m[2]]);
     }

@@ -41,7 +41,7 @@ describe('processing results', () => {
     expect(day.tracks[0].t).toEqual([pts[0].t, pts[2].t, pts[4].t]);
     expect(day.tracks[0].alt).toEqual([pts[0].alt + 10, pts[2].alt + 10, pts[4].alt + 10]);
     expect(day.segments).toEqual([{ rider_id: a.rider.id, type: 'run', start: pts[0].t, end: pts[5].t, osm_id: 'w1', name: 'Easy Street', difficulty: 'easy', vertical_m: 40, distance_m: 300, top_speed_mps: 12 }]);
-    expect(day.stats).toEqual([{ rider_id: a.rider.id, vertical_m: 40, distance_m: 300, top_speed_mps: 12, run_count: 1, named_runs: ['Easy Street'], biggest_air_ms: 700 }]);
+    expect(day.stats).toEqual([{ rider_id: a.rider.id, vertical_m: 40, distance_m: 300, top_speed_mps: 12, run_count: 1, named_runs: ['Easy Street'], biggest_air_ms: 700, on_snow_ms: pts[5].t - pts[0].t }]);
     expect(day.processed_until).toBe(pts[5].t);
 
     // A top-up from before processing carries the re-valued fixes, segments and stats.

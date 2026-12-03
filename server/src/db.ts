@@ -276,6 +276,28 @@ const MIGRATIONS: string[] = [
     body TEXT NOT NULL
   );
   `,
+  // 9: contract 0.8.0. The group code as set, for riders to copy; the
+  // session resort, current speed and activity, and when the recording
+  // began and will end, on each rider's last ping.
+  `
+  ALTER TABLE groups ADD COLUMN code TEXT;
+  ALTER TABLE last_seen ADD COLUMN resort_id TEXT;
+  ALTER TABLE last_seen ADD COLUMN speed_mps REAL;
+  ALTER TABLE last_seen ADD COLUMN activity TEXT;
+  ALTER TABLE last_seen ADD COLUMN recording_since INTEGER;
+  ALTER TABLE last_seen ADD COLUMN day_over_at INTEGER;
+  -- When a session that began waiting reached its resort; and the
+  -- drive-bys found that way (contract 0.8.2), whose data is filed under no
+  -- ride day (trip_id '').
+  ALTER TABLE last_seen ADD COLUMN arrived_at INTEGER;
+  CREATE TABLE drive_bys (
+    rider_id TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    "end" INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX drive_bys_rider ON drive_bys(rider_id, start);
+  `,
 ];
 
 /** Opens the database and brings it up to date (`upTo`: stop at that version, for tests). */

@@ -69,14 +69,14 @@ export function removeRider(db: DB, dataDir: string, riderId: string): Removed {
     removed.media = (db.prepare('SELECT id FROM media WHERE rider_id = ? AND deleted = 0').all(riderId) as Array<{ id: string }>).map((m) => m.id);
     const allMedia = (db.prepare('SELECT id FROM media WHERE rider_id = ?').all(riderId) as Array<{ id: string }>).map((m) => m.id);
     db.prepare('DELETE FROM push_held WHERE rider_id = ? OR message_id IN (SELECT id FROM messages WHERE rider_id = ?)').run(riderId, riderId);
-    for (const table of ['points', 'events', 'segments', 'day_stats', 'media', 'messages', 'last_seen', 'batches', 'fit_imports']) {
+    for (const table of ['points', 'events', 'segments', 'day_stats', 'media', 'messages', 'last_seen', 'batches', 'fit_imports', 'drive_bys']) {
       removed.counts[table] = db.prepare(`DELETE FROM ${table} WHERE rider_id = ?`).run(riderId).changes;
     }
     const avatar = db.prepare('SELECT avatar_path FROM riders WHERE id = ?').get(riderId) as { avatar_path: string | null } | undefined;
     removed.counts.devices = db.prepare('DELETE FROM devices WHERE rider_id = ?').run(riderId).changes;
     removed.counts.riders = db.prepare('DELETE FROM riders WHERE id = ?').run(riderId).changes;
     const byTrip = new Map<string, string[]>();
-    for (const t of touched) byTrip.set(t.trip_id, [...(byTrip.get(t.trip_id) ?? []), t.day]);
+    for (const t of touched) if (t.trip_id) byTrip.set(t.trip_id, [...(byTrip.get(t.trip_id) ?? []), t.day]);
     for (const [tripId, days] of byTrip) {
       if (recomputeTrip(db, tripId, days)) removed.trips.push(tripId);
       for (const day of days) removed.days.push({ tripId, day });
