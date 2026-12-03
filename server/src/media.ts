@@ -176,8 +176,13 @@ export class MediaService {
     // a resort picks that resort. Media never starts a ride day.
     const exifOk = typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180;
     const exifResort = exifOk ? this.filing.resortAt(body.lon!, body.lat!) : null;
-    const options = this.filing.tripsOn(groupId, body.taken_at, exifResort?.row.id);
-    const pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day)) ?? (exifResort ? options[0] : undefined);
+    let options = this.filing.tripsOn(groupId, body.taken_at, exifResort?.row.id);
+    let pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day)) ?? (exifResort ? options[0] : undefined);
+    if (!pick && exifResort) {
+      // EXIF says a resort nobody rode that day: trust the rider's own day instead.
+      options = this.filing.tripsOn(groupId, body.taken_at);
+      pick = options.find((o) => this.filing.riderActive(riderId, o.trip.id, o.day));
+    }
     if (!pick) throw new MediaError(422, 'outside_trip', 'This was taken outside every ride day.');
     const at = { tripId: pick.trip.id, day: pick.day };
     let lat: number | null = null, lon: number | null = null;
