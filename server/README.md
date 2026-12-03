@@ -1,4 +1,4 @@
-# Corduroy server
+# Hesh server
 
 One Node process with one SQLite file. It takes the riders' pings, tracks,
 events, photos, videos and chat, works tracks into runs and lifts, sends chat

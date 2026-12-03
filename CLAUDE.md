@@ -1,4 +1,6 @@
-# Corduroy: notes for agents
+# Hesh: notes for agents
+
+The app was first called Corduroy (renamed Hesh 2026-12-02). Everything people see says Hesh. On purpose unchanged: the Android/iPhone app id `cc.aaro.corduroy` (changing it would force reinstalls), code identifiers, the `window.Corduroy`/`window.CorduroyApp` JS APIs, `corduroy.*` storage keys, `/corduroy.apk`, data file names, and this folder's name.
 
 Spec: https://claude.ai/artifact/Aj7jiHqYgzbStArxygj3xy ("Family ski tracker: build spec"). Read it before building a piece.
 

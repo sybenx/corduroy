@@ -1,4 +1,4 @@
-# Corduroy icons
+# Hesh icons
 
 Picked from the icon canvas: **Q** (twin blue tracks) for large icons, **R** (single thick track) for small ones.
 

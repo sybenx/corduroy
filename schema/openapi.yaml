@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Corduroy API
+  title: Hesh API
   version: 0.7.0
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |

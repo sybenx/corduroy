@@ -1,4 +1,4 @@
-# Corduroy
+# Hesh Ski Tracker
 
 A ski tracker for a group at a resort. Everyone taps START in the morning; one
 web map shows where everybody is right now and replays any day, with photos,

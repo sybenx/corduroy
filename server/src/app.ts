@@ -554,7 +554,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
   return { app, ctx };
 }
 
-const PLACEHOLDER = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Corduroy</title>
+const PLACEHOLDER = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hesh Ski Tracker</title>
 <style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#222;background:#fff}</style></head>
-<body><h1>Corduroy</h1><p>The server is running. The map will show up here once it is installed.</p>
+<body><h1>Hesh</h1><p>The server is running. The map will show up here once it is installed.</p>
 <p><a href="/corduroy.apk">Get the Android app</a></p></body></html>`;

@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 const dataDirOf = () => loadConfig().dataDir;
 
-const HELP = `Corduroy admin
+const HELP = `Hesh admin
 
   group create --name NAME --code CODE [--palette "#e6194b,#3cb44b,..."]
   group list
