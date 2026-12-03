@@ -41,6 +41,7 @@ import cc.aaro.corduroy.core.TrackerFault
 import cc.aaro.corduroy.core.TrackerMachine
 import cc.aaro.corduroy.core.TrackerPorts
 import cc.aaro.corduroy.core.TrackerState
+import cc.aaro.corduroy.core.UploadRules
 import cc.aaro.corduroy.data.Api
 import cc.aaro.corduroy.data.EventRow
 import cc.aaro.corduroy.data.PointRow
@@ -123,6 +124,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     private var lastFixAt = 0L
     private var noFixLogged = false
     private var recordedSinceKick = 0
+    private var lastFlushAt = System.currentTimeMillis()
     private var shownTitle = ""
     private var shownText = ""
     private var lastHeartbeat = 0L
@@ -285,6 +287,8 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         if (!machine.session.state.active) return
         refreshFault()
         WatchdogWorker.schedule(this)
+        // Clear any batch an older version queued for wifi only: track now goes on any network.
+        Uploads.kickPoints(this, replace = true)
         media.start(machine.session.startedAt)
         heartbeat(force = true)
     }
@@ -403,6 +407,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 machine.tick()
                 watchGps()
                 heartbeat()
+                flushIfDue()
                 val now = System.currentTimeMillis()
                 if (now - lastFaultCheck >= 60_000) {
                     lastFaultCheck = now
@@ -586,11 +591,17 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         val dao = TrackDb.get(this).dao()
         io.launch { runCatching { dao.insertPoint(PointRow.of(fix)) }.onFailure { DebugLog.log("DB write failed: $it") } }
         recordedSinceKick++
+        flushIfDue()
+    }
+
+    /** Track goes up as it is recorded: every batch_max_points or 5 minutes, whichever comes first. */
+    private fun flushIfDue() {
+        val now = System.currentTimeMillis()
         val max = machine.config?.tunables?.batchMaxPoints ?: 3600
-        if (recordedSinceKick >= minOf(600, max)) {
-            recordedSinceKick = 0
-            Uploads.kickPoints(this)
-        }
+        if (!UploadRules.flushDue(recordedSinceKick, now - lastFlushAt, max)) return
+        recordedSinceKick = 0
+        lastFlushAt = now
+        Uploads.kickPoints(this)
     }
 
     override fun live(ping: LivePing) {

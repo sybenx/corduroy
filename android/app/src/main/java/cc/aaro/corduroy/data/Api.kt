@@ -17,10 +17,19 @@ class HttpResult(val code: Int, val body: String, val headers: Map<String, Strin
     fun errorCode(): String? = runCatching { json().optString("error") }.getOrNull()
 }
 
-data class Rider(val id: String, val name: String, val color: String)
+data class Rider(
+    val id: String,
+    val name: String,
+    val color: String,
+    val avatarUrl: String? = null,
+    val mediaPublic: Boolean = false,
+)
 data class PaletteColor(val color: String, val takenBy: String?)
 data class JoinScreen(val groupName: String, val riders: List<Rider>, val palette: List<PaletteColor>)
-data class Joined(val token: String, val rider: Rider, val groupName: String)
+data class Joined(val token: String, val rider: Rider, val groupName: String, val groupId: String)
+
+/** GET /api/me: who this phone is, and its group (riders included, for taken colors). */
+data class Me(val rider: Rider, val groupId: String, val groupName: String, val others: List<Rider>)
 
 /**
  * The few contract calls the tracker makes, over plain HttpURLConnection.
@@ -98,10 +107,51 @@ class Api(private val base: String, private val token: String? = null) {
 
     fun parseJoined(r: HttpResult): Joined {
         val o = r.json()
-        return Joined(o.getString("token"), rider(o.getJSONObject("rider")), o.getJSONObject("group").optString("name"))
+        val g = o.getJSONObject("group")
+        return Joined(o.getString("token"), rider(o.getJSONObject("rider")), g.optString("name"), g.optString("id"))
     }
 
-    private fun rider(o: JSONObject) = Rider(o.getString("id"), o.getString("name"), o.getString("color"))
+    fun rider(o: JSONObject) = Rider(
+        id = o.getString("id"),
+        name = o.getString("name"),
+        color = o.getString("color"),
+        avatarUrl = if (o.isNull("avatar_url")) null else o.optString("avatar_url").ifBlank { null },
+        mediaPublic = o.optBoolean("media_public"),
+    )
+
+    // ---------------------------------------------------------------- profile
+
+    fun me(): HttpResult = json("GET", "/api/me")
+
+    fun parseMe(r: HttpResult): Me {
+        val o = r.json()
+        val me = rider(o.getJSONObject("rider"))
+        val g = o.getJSONObject("group")
+        val riders = g.optJSONArray("riders") ?: org.json.JSONArray()
+        val others = (0 until riders.length()).map { rider(riders.getJSONObject(it)) }.filter { it.id != me.id }
+        return Me(me, g.optString("id"), g.optString("name"), others)
+    }
+
+    /** PATCH /api/me with any of name, color, media_public. */
+    fun updateMe(changes: JSONObject): HttpResult = json("PATCH", "/api/me", changes)
+
+    fun putAvatar(bytes: ByteArray, mime: String): HttpResult =
+        request("PUT", "/api/me/avatar", bytes, contentType = mime, timeoutMs = 60_000)
+
+    fun deleteAvatar(): HttpResult = request("DELETE", "/api/me/avatar")
+
+    /** Bytes of a server URL as given (relative to the server, or absolute). Null on any failure. */
+    fun bytes(url: String): ByteArray? = runCatching {
+        val full = if (url.startsWith("http://") || url.startsWith("https://")) url else base.trimEnd('/') + "/" + url.trimStart('/')
+        val c = URL(full).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15_000
+            c.readTimeout = 15_000
+            if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
+        } finally {
+            c.disconnect()
+        }
+    }.getOrNull()
 
     // ---------------------------------------------------------------- tracking
 

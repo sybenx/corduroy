@@ -1,6 +1,6 @@
 # Contract notes from the Android app
 
-The Android tracker follows contract 0.5.1 (resort picked at START; jumps use `jump_freefall_g`,
+The Android tracker follows contract 0.5.2 (resort picked at START; track uploads as it goes on any network; jumps use `jump_freefall_g`,
 `jump_contact_g` and `jump_max_airtime_ms`). The three tunables and the
 `fault` field requested here earlier are in the contract now. What is left:
 a few Android-side constants, and the places where Android reads the rules
@@ -17,6 +17,7 @@ All live in `app/src/main/java/cc/aaro/corduroy/core/Model.kt` (`Rules`).
 | `OUTSIDE_CONFIRM_MS` | 60 s, at most half of `outside_stop_s` | The outside timer stops tracking only after a second good outside fix at least this long after the first (review fix: one outlier then silence). |
 | `PRESSURE_MOTION_HPA` | 0.4 hPa | A barometer change this big between paused checks counts as a motion signal (lifts and gondolas climb). |
 | `FIXLESS_MIN_CHECKS` | 10 | Without a barometer, a pause that came from missing fixes keeps checks at the minimum gap at most this many times, then backs off. |
+| `UploadRules.TRACK_FLUSH_MS` | 5 min | While tracking, points go up at least this often (or every `batch_max_points`, whichever comes first) over any network (0.5.2). |
 | `MOTION_CHECK_MIN_MS`, `MOTION_CHECK_MIN_FIXES` | 10 s, 3 fixes | A check started by a motion signal settles on a near fix only after this, so a car pulling out of its spot shows its move. |
 
 ## Where Android is stricter than the text

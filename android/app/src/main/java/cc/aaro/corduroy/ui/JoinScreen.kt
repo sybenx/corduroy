@@ -128,6 +128,9 @@ fun JoinScreen(onJoined: () -> Unit) {
                 prefs.riderName = result.rider.name
                 prefs.riderColor = result.rider.color
                 prefs.groupName = result.groupName
+                prefs.groupId = result.groupId
+                prefs.avatarUrl = result.rider.avatarUrl
+                data?.let { d -> prefs.palette = d.palette.map { it.color } }
                 DebugLog.log("Joined as ${result.rider.id.take(8)} on ${prefs.server}")
                 onJoined()
             } else {

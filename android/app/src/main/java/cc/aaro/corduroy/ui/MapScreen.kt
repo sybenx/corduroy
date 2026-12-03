@@ -1,6 +1,15 @@
 package cc.aaro.corduroy.ui
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
+import android.provider.MediaStore
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
@@ -50,6 +59,17 @@ fun MapScreen(path: String = "/", onClose: () -> Unit) {
     val token = remember { prefs.token }
     var web by remember { mutableStateOf<WebView?>(null) }
 
+    // The web map's file inputs (profile picture, "Add watch file") open Android's picker.
+    val pendingFiles = remember { arrayOfNulls<ValueCallback<Array<Uri>>>(1) }
+    val captured = remember { arrayOfNulls<Uri>(1) }
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val callback = pendingFiles[0] ?: return@rememberLauncherForActivityResult
+        pendingFiles[0] = null
+        var uris = WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data)
+        if (uris == null && res.resultCode == Activity.RESULT_OK) uris = captured[0]?.let { arrayOf(it) }
+        callback.onReceiveValue(uris)
+    }
+
     BackHandler {
         val w = web
         if (w != null && w.canGoBack()) w.goBack() else onClose()
@@ -79,6 +99,26 @@ fun MapScreen(path: String = "/", onClose: () -> Unit) {
                         }
                     }
                     setDownloadListener { url, _, disposition, mime, _ -> download(ctx, url, disposition, mime) }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowFileChooser(
+                            view: WebView,
+                            callback: ValueCallback<Array<Uri>>,
+                            params: FileChooserParams,
+                        ): Boolean {
+                            pendingFiles[0]?.onReceiveValue(null)
+                            pendingFiles[0] = callback
+                            captured[0] = null
+                            val intent = fileChooserIntent(ctx, params) { captured[0] = it }
+                            return try {
+                                fileLauncher.launch(intent)
+                                true
+                            } catch (e: Exception) {
+                                pendingFiles[0] = null
+                                callback.onReceiveValue(null)
+                                false
+                            }
+                        }
+                    }
                     val start = base + "/" + path.trimStart('/')
                     // The page's own fragment wins; setToken after load covers that case.
                     loadUrl(if (token != null && '#' !in start) "$start#token=${Uri.encode(token)}" else start)
@@ -91,6 +131,25 @@ fun MapScreen(path: String = "/", onClose: () -> Unit) {
     DisposableEffect(Unit) {
         onDispose { web?.destroy() }
     }
+}
+
+/**
+ * What a web file input opens: the system picker for its accept types, plus
+ * the camera when it asks for a picture (the photo lands in [onCapture]'s URI).
+ */
+private fun fileChooserIntent(context: Context, params: WebChromeClient.FileChooserParams, onCapture: (Uri) -> Unit): Intent {
+    val pick = params.createIntent().addCategory(Intent.CATEGORY_OPENABLE)
+    if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    val wantsPicture = params.acceptTypes.any { it.startsWith("image") }
+    if (!wantsPicture) return pick
+    val file = File(File(context.cacheDir, "share").apply { mkdirs() }, "picture-${System.currentTimeMillis()}.jpg")
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    onCapture(uri)
+    val camera = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    camera.clipData = ClipData.newRawUri("", uri)
+    return Intent.createChooser(pick, "Choose a picture").putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camera))
 }
 
 /** Photos, videos and whole-day zips from the map's Save buttons, URL as given. */

@@ -60,10 +60,12 @@ constants are in `core/Model.kt` (`Rules`) and listed in `CONTRACT-REQUESTS.md`.
 - A wake-up alarm at the next deadline (never later than `watchdog_s`) plus a
   15-minute WorkManager watchdog restart a killed tracker, or tell the rider
   and the map (`fault`) when Android won't allow it.
-- Points wait in Room and go up as gzip NDJSON batches (wifi, or any network
-  with the cell toggle); a batch is deleted only after a 200.
-- Photos and videos taken while tracking: previews on any network, originals
-  by the same wifi/cell rule, in resumable chunks.
+- Points wait in Room and go up as gzip NDJSON batches over any network,
+  every `batch_max_points` or 5 minutes and at STOP; a batch is deleted only
+  after a 200.
+- Photos and videos taken while tracking: previews on any network, full-size
+  originals on wifi (or cell with "Upload photos and videos over cell"), in
+  resumable chunks.
 
 ## Testing on the emulator
 
