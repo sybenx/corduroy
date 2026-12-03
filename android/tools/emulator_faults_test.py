@@ -261,10 +261,13 @@ def drill_photo():
     wait_for("the pushed picture is skipped", lambda: log_has("not taken with this phone's camera", n), 60)
     step("  a picture saved by another app is skipped")
     # Taken with the phone's own camera app (the emulator's camera saves it as its owner).
+    # Its own permissions are granted for the shot and taken back afterwards.
+    for perm in ("CAMERA", "RECORD_AUDIO"):
+        adb("shell", "pm", "grant", "com.android.camera2", f"android.permission.{perm}", check=False)
     adb("shell", "am", "start", "-a", "android.media.action.STILL_IMAGE_CAMERA")
     time.sleep(5)
     shot = False
-    for _ in range(6):
+    for _ in range(12):
         nodes = ui_nodes()
         by_text = {n.get("text"): n for n in nodes if n.get("text")}
         shutter = next((n for n in nodes if n.get("content-desc") == "Shutter"), None)
@@ -277,9 +280,11 @@ def drill_photo():
             shot = True
             break
         time.sleep(2)
-    assert shot, "could not find the camera's shutter"
     time.sleep(4)
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    for perm in ("CAMERA", "RECORD_AUDIO"):
+        adb("shell", "pm", "revoke", "com.android.camera2", f"android.permission.{perm}", check=False)
+    assert shot, "could not find the camera's shutter"
 
     def media():
         m = server_state().get("media", [])

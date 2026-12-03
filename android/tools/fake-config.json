@@ -70,5 +70,40 @@
     "gps_window_s": 15,
     "start_fix_timeout_s": 20,
     "watchdog_s": 120
-  }
+  },
+  "extra_resorts": [
+    {
+      "name": "Other Ridge",
+      "timezone": "America/Los_Angeles",
+      "lifts_close": "23:00",
+      "buffer_m": 200,
+      "boundary": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -115.215,
+              45.54
+            ],
+            [
+              -115.185,
+              45.54
+            ],
+            [
+              -115.185,
+              45.56
+            ],
+            [
+              -115.215,
+              45.56
+            ],
+            [
+              -115.215,
+              45.54
+            ]
+          ]
+        ]
+      }
+    }
+  ]
 }
