@@ -1,3 +1,6 @@
+/* No viewport units (vh, dvh, svh) anywhere: inside the Android app's WebView
+   they can resolve to 0, which collapsed every sheet to a thin strip.
+   --app-h is the real height in px, set from script (main.tsx). */
 :root {
   color-scheme: light;
   --text: #1b1f26;
@@ -137,7 +140,7 @@ h2, p { margin: 0; }
 .av.is-stopped::after { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect x='2' y='2' width='6' height='6' rx='1' fill='%23525a68'/%3E%3C/svg%3E"); }
 
 /* ------------------------------------------------------------ rider sheet */
-.sheet { padding: 14px 16px 14px; animation: rise 0.22s cubic-bezier(0.2, 0.9, 0.3, 1); display: flex; flex-direction: column; max-height: min(52vh, 520px); }
+.sheet { padding: 14px 16px 14px; animation: rise 0.22s cubic-bezier(0.2, 0.9, 0.3, 1); display: flex; flex-direction: column; max-height: min(calc(var(--app-h, 700px) * 0.52), 520px); }
 .sheet-body { overflow-y: auto; min-height: 0; margin: 0 -16px; padding: 0 16px; overscroll-behavior: contain; }
 @keyframes rise { from { transform: translateY(12px); opacity: 0; } }
 .sheet-head { display: flex; align-items: center; gap: 12px; }
@@ -218,7 +221,7 @@ h2, p { margin: 0; }
   :root { --gap: 16px; }
   .topbar { max-width: 400px; }
   .bottom { right: auto; width: 400px; }
-  .strip { flex-wrap: wrap; max-height: 40vh; overflow-y: auto; }
+  .strip { flex-wrap: wrap; max-height: calc(var(--app-h, 700px) * 0.4); overflow-y: auto; }
   .chip { width: calc(50% - 3px); }
 }
 
@@ -299,7 +302,7 @@ h2, p { margin: 0; }
 .popover {
   position: absolute; top: calc(var(--ui-top, 64px) + 8px); left: calc(var(--safe-l) + var(--gap));
   width: min(320px, calc(100% - 2 * var(--gap))); padding: 8px; animation: rise 0.18s;
-  max-height: 60vh; overflow-y: auto;
+  max-height: calc(var(--app-h, 700px) * 0.6); overflow-y: auto;
 }
 .popover-title { font-size: 12px; font-weight: 650; color: var(--muted); padding: 6px 10px 4px; text-transform: uppercase; letter-spacing: 0.05em; }
 .day-row { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 11px 10px; border-radius: 10px; font-size: 15px; text-align: left; }
@@ -336,7 +339,7 @@ h2, p { margin: 0; }
 .chat {
   position: absolute; z-index: 5;
   left: calc(var(--safe-l) + 8px); right: calc(var(--safe-r) + 8px); bottom: calc(var(--safe-b) + 8px);
-  height: min(66vh, 620px);
+  height: min(calc(var(--app-h, 700px) * 0.66), 620px);
   display: flex; flex-direction: column; overflow: hidden;
   animation: rise 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
   background: rgba(255, 255, 255, 0.95);
@@ -383,7 +386,7 @@ h2, p { margin: 0; }
 /* join dialog */
 .dialog {
   position: fixed; z-index: 10; left: 8px; right: 8px; bottom: calc(8px + var(--safe-b));
-  max-height: 88vh; overflow-y: auto; background: rgba(255, 255, 255, 0.97);
+  max-height: calc(var(--app-h, 700px) * 0.88); overflow-y: auto; background: rgba(255, 255, 255, 0.97);
   animation: rise 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 .dialog-body { padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 14px; }
@@ -406,7 +409,7 @@ h2, p { margin: 0; }
 .seg-toggle { display: grid; grid-template-columns: 1fr 1fr; background: var(--press); border-radius: 11px; padding: 3px; }
 .seg-toggle button { padding: 8px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .seg-toggle button.on { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
-.pick-list { display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.pick-list { display: flex; flex-direction: column; gap: 4px; max-height: calc(var(--app-h, 700px) * 0.4); overflow-y: auto; }
 .pick { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; font-size: 16px; font-weight: 550; text-align: left; }
 .pick.on { background: var(--press); box-shadow: inset 0 0 0 2px #1b1f26; }
 .push-offer .btn { width: 100%; }
@@ -476,8 +479,8 @@ h2, p { margin: 0; }
 html.page, html.page body { overflow: auto; background: #f4f5f7; }
 html.page #map { display: none; }
 html.page #ui { position: static; pointer-events: auto; }
-.welcome { min-height: 100vh; display: flex; flex-direction: column; align-items: center; }
-.welcome-art { width: 100%; height: 34vh; min-height: 200px; max-height: 320px; background: #e8eaed; overflow: hidden; }
+.welcome { min-height: var(--app-h, 700px); display: flex; flex-direction: column; align-items: center; }
+.welcome-art { width: 100%; height: calc(var(--app-h, 700px) * 0.34); min-height: 200px; max-height: 320px; background: #e8eaed; overflow: hidden; }
 .welcome-art svg { width: 100%; height: 100%; display: block; }
 .welcome-body {
   width: min(440px, 100%); padding: 0 20px calc(32px + var(--safe-b)); margin-top: -36px;
@@ -560,5 +563,5 @@ html.page #ui { position: static; pointer-events: auto; }
   .chat { left: auto; right: calc(var(--safe-r) + 76px); top: var(--gap); bottom: var(--gap); width: 380px; height: auto; }
   .dialog { left: 50%; right: auto; bottom: auto; top: 50%; transform: translate(-50%, -50%); width: 420px; animation: fade 0.18s; }
   .popover { left: var(--gap); }
-  .sheet { max-height: min(56vh, 600px); }
+  .sheet { max-height: min(calc(var(--app-h, 700px) * 0.56), 600px); }
 }

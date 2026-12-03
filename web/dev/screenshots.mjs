@@ -85,6 +85,16 @@ async function dragTo(page, frac) {
   await page.mouse.up();
 }
 
+// Viewport units (vh, dvh, svh) can be 0 inside the Android app's WebView and
+// collapsed every sheet there; the built CSS must not use them.
+{
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const dir = join(here, '..', 'dist', 'assets');
+  const css = readdirSync(dir).filter((f) => f.endsWith('.css')).map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
+  const units = css.match(/[0-9.]+[ds]?v[hw]\b/g) ?? [];
+  ok(units.length === 0, `no viewport units in the built CSS (${units.length})`);
+}
+
 try {
   browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   await startMock('full');
