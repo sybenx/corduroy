@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Corduroy API",
-    "version": "0.6.2",
+    "version": "0.7.0",
     "summary": "The one contract the server, Android app, iPhone tracker and web map all speak.",
     "description": "JSON over HTTPS. This file is the source of truth: change it first, then the code.\n\nConventions (hold these in every codebase):\n\n- **Times** are integer UTC milliseconds (`t`, `start`, `end`, `taken_at`).\n  They are shown in the resort's timezone.\n- **Dates** (`YYYY-MM-DD`) are local dates in the resort's timezone. A day is\n  a trip plus a local date; it is not stored as its own row.\n- **Units** are SI: meters, meters per second, hPa. Field names say the unit\n  where it is not obvious (`vertical_m`, `top_speed_mps`).\n- **Ids** are UUID strings. Clients generate the ids of devices (at join),\n  batches, events, messages and media, so a retried request never\n  duplicates data. Sending the same id twice returns the original result\n  with `200`.\n- **Points are keyed by rider, source and `t`.** The same fix sent as a live\n  ping and again in a batch, or twice by OwnTracks, is stored once.\n- **Trips build themselves; nobody enters dates.** A trip is one group's\n  ride days at one resort. The server files each point under the resort\n  whose boundary plus buffer contains it, on that resort's local date. A\n  ride day joins the group's latest trip at that resort when that trip's\n  last day is at most `trip_gap_days` earlier; otherwise it starts a new\n  trip. A trip's `start_date` and `end_date` are its first and last ride\n  day. Events and media are filed under the trip the rider is on that\n  day (phones send the session's `resort_id` so this works even before\n  any point arrives). Points outside every resort are accepted and\n  counted as `dropped`; media taken on no ride day is refused at\n  registration (`outside_trip`). Messages are always kept; outside a ride\n  day they have no `trip_id` and are read with `GET /api/messages`.\n- **One bad item never blocks the rest.** Batch endpoints store what they\n  can, count the rest as `rejected`, and answer `200`. `422` is only for a\n  body that cannot be read at all. Clients omit values they do not have or\n  that are invalid (no altitude, a negative speed) instead of sending\n  placeholders.\n- **Auth:** writes need `Authorization: Bearer <rider token>` from\n  `/api/join`. Reads are open; a valid token on a read also returns media\n  from riders whose media is not public.\n- **Media files are fetched through the URLs the server returns**\n  (`preview_url`, `original_url`, `media_zip_url`). For private media those\n  URLs carry their own signature, so `<img>`, `<video>` and download links\n  work with no header. Clients never build media URLs themselves.\n- **Errors** use the `Error` body with a stable `error` code.\n- **Tunables** (timeouts, rates, battery thresholds) come from\n  `/api/tracker/config`, never from constants compiled into the apps, so the\n  test day can retune every phone without a reinstall.\n- **Plain shapes.** Schemas avoid `oneOf` and `allOf` so generated Kotlin,\n  Swift and TypeScript models come out usable. Where a field depends on\n  another (`type`, `kind`, `state`), the rule is in its description.\n"
   },
@@ -1318,7 +1318,7 @@
           "read"
         ],
         "operationId": "updateResort",
-        "summary": "Hide or show a resort. Organizers only.",
+        "summary": "Hide or show a resort, or set its status page. Organizers only.",
         "description": "A hidden resort (a private test area) is left out of the map and of\n`/api/resorts` for everyone but organizers, and trackers cannot START\nthere. Its trips stay but are hidden too.\n",
         "security": [
           {
@@ -1331,12 +1331,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "hidden"
-                ],
+                "minProperties": 1,
                 "properties": {
                   "hidden": {
                     "type": "boolean"
+                  },
+                  "status_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uri",
+                    "description": "The resort's own run and lift status page (https). Null clears it."
                   }
                 }
               }
@@ -1362,6 +1368,86 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/resorts/{id}/status": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "read"
+        ],
+        "operationId": "getResortStatus",
+        "summary": "Which runs and lifts are open and which runs are groomed, as last shared.",
+        "description": "Shared by riders: when someone opens the resort's own status page in\nthe app (`status_url`), the app reads the lists on that page and sends\nthem here. `404` when nobody has shared one yet.\n",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResortStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "read"
+        ],
+        "operationId": "shareResortStatus",
+        "summary": "Share the run and lift lists read from the resort's status page.",
+        "description": "The server keeps the newest by `source_time` (an older report is\naccepted and ignored), matches names to the resort map's runs and\nlifts, and sends a `resort_status` stream event.\n",
+        "security": [
+          {
+            "riderToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResortStatusIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored (or older than the one already kept).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResortStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Invalid"
           }
         }
       }
@@ -2207,6 +2293,14 @@
           "hidden": {
             "type": "boolean",
             "description": "Only shown to organizers; true for a hidden resort."
+          },
+          "status_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "The resort's own run and lift status page, if set."
           },
           "package_version": {
             "type": "string"
@@ -3434,7 +3528,7 @@
       },
       "StreamEvent": {
         "type": "object",
-        "description": "One SSE `data` payload. `type` says which other fields are present:\n\n- `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (the\n  group's current trip with the latest data; absent when nobody rode\n  today). Sent once on connect.\n- `ping`: `ping`. A rider's new live ping, or a change in `stale`.\n- `event`: `event`. A jump or state change.\n- `media`: `media`. Sent when a preview completes, again when the\n  original completes, and when visibility changes to visible.\n- `media_removed`: `media_id`. Deleted, or no longer visible to this\n  connection.\n- `message`: `message`.\n- `rider`: `rider`. A rider joined or changed name, color or avatar.\n- `day_updated`: `trip_id`, `date`, `rider_id`. Late data (a detailed\n  batch, an original, a FIT import, reprocessed segments) changed that\n  day; fetch it again with your `cursor`.\n",
+        "description": "One SSE `data` payload. `type` says which other fields are present:\n\n- `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (the\n  group's current trip with the latest data; absent when nobody rode\n  today). Sent once on connect.\n- `ping`: `ping`. A rider's new live ping, or a change in `stale`.\n- `event`: `event`. A jump or state change.\n- `media`: `media`. Sent when a preview completes, again when the\n  original completes, and when visibility changes to visible.\n- `media_removed`: `media_id`. Deleted, or no longer visible to this\n  connection.\n- `message`: `message`.\n- `rider`: `rider`. A rider joined or changed name, color or avatar.\n- `resort_status`: `resort_id`. Someone shared new run and lift\n  status; fetch `/api/resorts/{id}/status`.\n- `day_updated`: `trip_id`, `date`, `rider_id`. Late data (a detailed\n  batch, an original, a FIT import, reprocessed segments) changed that\n  day; fetch it again with your `cursor`.\n",
         "required": [
           "type"
         ],
@@ -3449,7 +3543,8 @@
               "media_removed",
               "message",
               "rider",
-              "day_updated"
+              "day_updated",
+              "resort_status"
             ]
           },
           "server_time": {
@@ -3496,6 +3591,9 @@
             "format": "date"
           },
           "rider_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "resort_id": {
             "$ref": "#/components/schemas/Id"
           }
         }
@@ -3597,6 +3695,193 @@
           }
         }
       },
+      "ResortStatusIn": {
+        "type": "object",
+        "description": "Normalized from the status page. Vail Resorts pages carry it as\n`FR.TerrainStatusFeed` (lift Status 0 closed, 1 open, 2 on hold,\n3 scheduled, 4 unknown; trails `IsOpen`, `IsGroomed`).\n",
+        "required": [
+          "source_time",
+          "lifts",
+          "runs"
+        ],
+        "properties": {
+          "source_time": {
+            "$ref": "#/components/schemas/TimeMs",
+            "description": "The page's own as-of time."
+          },
+          "source_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "lifts": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "status"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "closed",
+                    "hold",
+                    "scheduled",
+                    "unknown"
+                  ]
+                },
+                "area": {
+                  "type": "string",
+                  "maxLength": 120
+                }
+              }
+            }
+          },
+          "runs": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "open"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 120
+                },
+                "open": {
+                  "type": "boolean"
+                },
+                "groomed": {
+                  "type": "boolean"
+                },
+                "difficulty": {
+                  "type": "string",
+                  "enum": [
+                    "green",
+                    "blue",
+                    "black",
+                    "double_black",
+                    "park",
+                    "unknown"
+                  ]
+                },
+                "area": {
+                  "type": "string",
+                  "maxLength": 120
+                }
+              }
+            }
+          }
+        }
+      },
+      "ResortStatus": {
+        "type": "object",
+        "description": "The newest shared status, with each entry matched to the resort map:\n`osm_ids` are the runs.geojson / lifts.geojson features with that name\n(segment suffixes such as \" - Upper\" and lift numbers such as \"#38\"\nare ignored when matching). An entry with no `osm_ids` is shown in\nlists but not on the map.\n",
+        "required": [
+          "resort_id",
+          "source_time",
+          "received_at",
+          "lifts",
+          "runs"
+        ],
+        "properties": {
+          "resort_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "source_time": {
+            "$ref": "#/components/schemas/TimeMs"
+          },
+          "received_at": {
+            "$ref": "#/components/schemas/TimeMs"
+          },
+          "shared_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Rider id."
+          },
+          "lifts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "status",
+                "osm_ids"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "closed",
+                    "hold",
+                    "scheduled",
+                    "unknown"
+                  ]
+                },
+                "area": {
+                  "type": "string"
+                },
+                "osm_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "open",
+                "osm_ids"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "open": {
+                  "type": "boolean"
+                },
+                "groomed": {
+                  "type": "boolean"
+                },
+                "difficulty": {
+                  "type": "string"
+                },
+                "area": {
+                  "type": "string"
+                },
+                "osm_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "AndroidRelease": {
         "type": "object",
         "required": [
@@ -3616,7 +3901,7 @@
           "url": {
             "type": "string",
             "format": "uri-reference",
-            "description": "Usually /corduroy.apk."
+            "description": "A per-version link such as /corduroy.apk?v=5, so caches never hand out an older build."
           },
           "bytes": {
             "type": "integer",

@@ -91,6 +91,13 @@ describe('admin CLI', { timeout: 30_000 }, () => {
     expect(cli('trip', 'create', '--group', 'Family', '--resort', 'Imported Peak', '--start', '2026-12-08', '--end', '2026-12-09')).toMatch(/Imported Peak/);
   });
 
+  it('sets and clears a resort status page', () => {
+    const id = /^(\S+)\s+Example Peak/m.exec(cli('resort', 'list'))![1];
+    expect(cli('resort', 'set-status-url', '--id', id, '--url', 'https://example.com/lifts')).toMatch(/status page: https:\/\/example.com\/lifts/);
+    expect(() => cli('resort', 'set-status-url', '--id', id, '--url', 'http://example.com/lifts')).toThrow(/https/);
+    expect(cli('resort', 'set-status-url', '--id', id, '--url', 'none')).toMatch(/\(none\)/);
+  });
+
   it('writes a backup and removes a resort with its trips', () => {
     expect(cli('backup', 'now')).toMatch(/backup written to .*backups\/\d{4}-\d{2}-\d{2}/);
     const resorts = cli('resort', 'list');
