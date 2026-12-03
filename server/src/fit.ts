@@ -7,8 +7,11 @@ import type { Point } from './contract.js';
 import type { Hub } from './hub.js';
 import { SRC, type Ingest } from './ingest.js';
 import type { RiderRow } from './store.js';
+import type { Processor } from './processor.js';
 
-export type FitImportResult = { import_id: string; points: number; dropped: number; start: number; end: number; duplicate: boolean };
+export interface FitDay { trip_id: string; date: string; run_count: number; vertical_m: number }
+export type FitImportResult = { import_id: string; points: number; dropped: number; start: number; end: number; duplicate: boolean; days: FitDay[] };
+type StoredResult = Omit<FitImportResult, 'days'>;
 
 const SEMI = 180 / 2 ** 31;
 
@@ -43,7 +46,7 @@ export function readFit(bytes: Buffer): Point[] {
  * A file is remembered only once it stored something, so a file sent before
  * its trip existed can be sent again later.
  */
-export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, bytes: Buffer): FitImportResult {
+export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, bytes: Buffer, processor?: Processor): FitImportResult {
   const sha = createHash('sha256').update(bytes).digest('hex');
   const points = readFit(bytes);
   if (!points.length) throw new FitError('The file has no positions.');
@@ -52,11 +55,13 @@ export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, byt
   const r = ingest.storePoints(rider, SRC.garmin, points);
   const prior = db.prepare('SELECT result FROM fit_imports WHERE rider_id = ? AND sha256 = ?').get(rider.id, sha) as { result: string } | undefined;
   if (r.accepted === 0 && r.duplicates > 0) {
-    if (prior) return { ...(JSON.parse(prior.result) as FitImportResult), duplicate: true };
-    return { import_id: randomUUID(), points: 0, dropped: r.dropped + r.rejected, start, end, duplicate: true };
+    const base: StoredResult = prior
+      ? { ...(JSON.parse(prior.result) as StoredResult), duplicate: true }
+      : { import_id: randomUUID(), points: 0, dropped: r.dropped + r.rejected, start, end, duplicate: true };
+    return { ...base, days: fitDays(db, rider, start, end, processor) };
   }
   // Fixes with a broken time or accuracy count as dropped here (FIT results have no `rejected`).
-  const result: FitImportResult = { import_id: randomUUID(), points: r.accepted, dropped: r.dropped + r.rejected, start, end, duplicate: false };
+  const result: StoredResult = { import_id: randomUUID(), points: r.accepted, dropped: r.dropped + r.rejected, start, end, duplicate: false };
   if (r.accepted > 0) {
     db.prepare(
       `INSERT INTO fit_imports (id, rider_id, sha256, result, created_at) VALUES (?, ?, ?, ?, ?)
@@ -64,5 +69,26 @@ export function importFit(db: DB, ingest: Ingest, hub: Hub, rider: RiderRow, byt
     ).run(result.import_id, rider.id, sha, JSON.stringify(result), Date.now());
   }
   for (const t of r.touched.values()) hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
-  return result;
+  return { ...result, days: fitDays(db, rider, start, end, processor) };
+}
+
+/**
+ * The ride days the file's points went to, each processed now (so the
+ * answer carries runs and vertical), with the rider's totals for the day.
+ */
+function fitDays(db: DB, rider: RiderRow, start: number, end: number, processor?: Processor): FitDay[] {
+  const days = db.prepare(
+    "SELECT DISTINCT trip_id, day FROM points WHERE rider_id = ? AND src = ? AND t >= ? AND t <= ? AND trip_id != '' ORDER BY day, trip_id",
+  ).all(rider.id, SRC.garmin, start, end) as Array<{ trip_id: string; day: string }>;
+  const stats = db.prepare('SELECT run_count, vertical_m, processed_seq FROM day_stats WHERE rider_id = ? AND trip_id = ? AND day = ?');
+  const newest = db.prepare('SELECT MAX(seq) AS s FROM points WHERE rider_id = ? AND trip_id = ? AND day = ?');
+  return days.map((d) => {
+    let st = stats.get(rider.id, d.trip_id, d.day) as { run_count: number; vertical_m: number; processed_seq: number } | undefined;
+    const s = (newest.get(rider.id, d.trip_id, d.day) as { s: number | null }).s ?? 0;
+    if (processor && (!st || st.processed_seq < s)) {
+      processor.runNow({ tripId: d.trip_id, day: d.day, riderId: rider.id, groupId: rider.group_id });
+      st = stats.get(rider.id, d.trip_id, d.day) as typeof st;
+    }
+    return { trip_id: d.trip_id, date: d.day, run_count: st?.run_count ?? 0, vertical_m: st?.vertical_m ?? 0 };
+  });
 }

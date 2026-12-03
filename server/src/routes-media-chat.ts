@@ -298,7 +298,7 @@ export async function registerMediaChatRoutes(app: FastifyInstance, ctx: Ctx, h:
       const body = req.body as Buffer | undefined;
       if (!body?.length) throw new ApiError(422, 'invalid', 'Send the FIT file as the body.');
       try {
-        return importFit(db, ctx.ingest, hub, a.rider, body);
+        return importFit(db, ctx.ingest, hub, a.rider, body, ctx.processor);
       } catch (err) { apiError(err); }
     });
   });
