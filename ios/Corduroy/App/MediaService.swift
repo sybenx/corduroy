@@ -654,7 +654,8 @@ final class MediaService: NSObject, ObservableObject {
             let result: APIClient.ChunkResult
             do {
                 result = try await api.uploadChunk(id: j.id, variant: v, offset: offset, data: data,
-                                                   allowCell: v == .preview || model.cellUpload)
+                                                   allowCell: UploadRules.mayUseCell(v == .preview ? .preview : .original,
+                                                                                     cellToggle: model.cellUpload))
             } catch let e as APIClient.Failure {
                 save(j)
                 if e.status == 401 {
@@ -755,7 +756,9 @@ final class MediaService: NSObject, ObservableObject {
         } catch {
             return false
         }
-        let request = api.mediaChunkRequest(id: j.id, variant: v, offset: offset, allowCell: v == .preview || model.cellUpload)
+        let request = api.mediaChunkRequest(id: j.id, variant: v, offset: offset,
+                                            allowCell: UploadRules.mayUseCell(v == .preview ? .preview : .original,
+                                                                              cellToggle: model.cellUpload))
         enqueue(request, piece, "media:\(j.id):\(v.rawValue):\(offset)")
         j.backgroundPiece = "\(v.rawValue):\(offset)"
         save(j)

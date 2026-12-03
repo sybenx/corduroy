@@ -62,14 +62,15 @@ struct APIClient {
         return r
     }
 
-    /// The request for one gzipped NDJSON batch. Also used to build background upload tasks.
-    func batchRequest(id: String, allowCell: Bool) -> URLRequest {
+    /// The request for one gzipped NDJSON batch. Also used to build background upload tasks. Any
+    /// network will do (contract 0.5.2: the track uploads as it goes; a day is a megabyte or two).
+    func batchRequest(id: String) -> URLRequest {
         var r = request("api/points/batch", method: "POST", timeout: 60)
         r.setValue(id, forHTTPHeaderField: "X-Batch-Id")
         r.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
         r.setValue("application/x-ndjson", forHTTPHeaderField: "Content-Type")
-        r.allowsCellularAccess = allowCell
-        r.allowsExpensiveNetworkAccess = allowCell
+        r.allowsCellularAccess = UploadRules.mayUseCell(.track, cellToggle: false)
+        r.allowsExpensiveNetworkAccess = UploadRules.mayUseCell(.track, cellToggle: false)
         return r
     }
 
@@ -104,8 +105,8 @@ struct APIClient {
         return try await decode(BatchResult.self, send(request("api/events", method: "POST", json: body)))
     }
 
-    func postBatch(id: String, file: URL, allowCell: Bool) async throws -> BatchResult {
-        let r = batchRequest(id: id, allowCell: allowCell)
+    func postBatch(id: String, file: URL) async throws -> BatchResult {
+        let r = batchRequest(id: id)
         let data: Data
         let response: URLResponse
         do {
@@ -115,6 +116,38 @@ struct APIClient {
         }
         try APIClient.check(response, data)
         return try decode(BatchResult.self, data)
+    }
+
+    // MARK: - You
+
+    func me() async throws -> Me {
+        try await decode(Me.self, send(request("api/me", timeout: 15)))
+    }
+
+    func updateMe(_ u: RiderUpdate) async throws -> Rider {
+        let r = request("api/me", method: "PATCH", json: try APIClient.encoder().encode(u), timeout: 15)
+        return try await decode(Rider.self, send(r))
+    }
+
+    func avatarRequest(jpeg: Data) -> URLRequest {
+        var r = request("api/me/avatar", method: "PUT", timeout: 60)
+        r.httpBody = jpeg
+        r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        return r
+    }
+
+    func putAvatar(jpeg: Data) async throws -> Rider {
+        try await decode(Rider.self, send(avatarRequest(jpeg: jpeg)))
+    }
+
+    func deleteAvatar() async throws {
+        _ = try await send(request("api/me/avatar", method: "DELETE", timeout: 15))
+    }
+
+    /// A URL the server returned (`avatar_url` and the like), made absolute against the server.
+    func resolve(_ reference: String?) -> URL? {
+        guard let reference, !reference.isEmpty else { return nil }
+        return URL(string: reference, relativeTo: base.hasDirectoryPath ? base : base.appendingPathComponent(""))?.absoluteURL
     }
 
     // MARK: - Media

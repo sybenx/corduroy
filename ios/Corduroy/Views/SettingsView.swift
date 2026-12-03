@@ -2,11 +2,12 @@ import CoreLocation
 import SwiftUI
 import UIKit
 
-/// Who you are, where the server is, and a log to send when something looks wrong.
+/// Photos and videos, where the server is, and a log to send when something looks wrong.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController
     @ObservedObject var uploader: Uploader
+    @ObservedObject var media: MediaService
     @Environment(\.dismiss) private var dismiss
     @State private var share: ShareItem?
     @State private var confirmLeave = false
@@ -15,14 +16,23 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let id = model.identity {
-                    Section("You") {
-                        HStack(spacing: 10) {
-                            RiderDot(hex: id.riderColor, size: 18)
-                            Text(id.riderName)
-                            Spacer()
-                            Text(id.groupName).foregroundStyle(.secondary)
+                Section {
+                    photosRow
+                    Toggle(isOn: $model.cellUpload) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Upload photos and videos over cell")
+                            Text("Your track always uploads as you go.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
+                    }
+                    .accessibilityIdentifier("cell-toggle")
+                } header: {
+                    Text("Photos and videos")
+                }
+                if let id = model.identity {
+                    Section("Group") {
+                        LabeledContent("Group", value: id.groupName)
                         LabeledContent("Server", value: id.server)
                     }
                 }
@@ -75,6 +85,50 @@ struct SettingsView: View {
                 Text("You can join again with the group code.")
             }
         }
+    }
+
+    @ViewBuilder
+    private var photosRow: some View {
+        switch media.access {
+        case .notDetermined:
+            HStack {
+                Text("Photos and videos you take while tracking can show up on the map.")
+                    .font(.subheadline)
+                Spacer(minLength: 8)
+                Button("Turn on") { Task { await media.requestAccess() } }
+            }
+        case .denied, .restricted:
+            HStack {
+                Text("Off. Allow Photos for Corduroy in Settings to put yours on the map.")
+                    .font(.subheadline)
+                Spacer(minLength: 8)
+                Button("Settings") { tracker.openSettings() }
+            }
+        case .limited:
+            HStack {
+                Text("Corduroy only sees the photos you picked. Choose Full Access in Settings so new ones show up.")
+                    .font(.subheadline)
+                Spacer(minLength: 8)
+                Button("Settings") { tracker.openSettings() }
+            }
+        default:
+            Text(photosText).font(.subheadline)
+        }
+    }
+
+    private var photosText: String {
+        let bulk = AppServices.shared.network.allowsBulk(cell: model.cellUpload)
+        if media.waitingPreviews > 0 {
+            let n = media.waitingPreviews
+            let what = n == 1 ? "1 photo or video" : "\(n) photos and videos"
+            return AppServices.shared.network.isOnline ? "Putting \(what) on the map." : "\(what.prefix(1).uppercased() + what.dropFirst()) waiting for signal."
+        }
+        if media.waitingOriginals > 0 {
+            let n = media.waitingOriginals
+            return bulk ? "On the map. Sending the full size of \(n)." : "On the map. Full size of \(n) waiting for Wi-Fi."
+        }
+        if media.onMap > 0 { return "All on the map." }
+        return "Photos and videos you take while tracking show up on the map."
     }
 
     private var locationText: String {

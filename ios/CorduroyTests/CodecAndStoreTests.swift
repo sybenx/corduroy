@@ -138,12 +138,12 @@ final class CodecTests: XCTestCase {
         let api = APIClient(base: URL(string: "https://ski.aaro.cc")!, token: "tok")
         XCTAssertEqual(api.url("api/group/riders", query: [URLQueryItem(name: "code", value: "a b")]).absoluteString,
                        "https://ski.aaro.cc/api/group/riders?code=a%20b")
-        let r = api.batchRequest(id: "b1", allowCell: false)
+        let r = api.batchRequest(id: "b1")
         XCTAssertEqual(r.url?.absoluteString, "https://ski.aaro.cc/api/points/batch")
         XCTAssertEqual(r.value(forHTTPHeaderField: "Content-Encoding"), "gzip")
         XCTAssertEqual(r.value(forHTTPHeaderField: "X-Batch-Id"), "b1")
         XCTAssertEqual(r.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
-        XCTAssertFalse(r.allowsCellularAccess)
+        XCTAssertTrue(r.allowsCellularAccess, "0.5.2: the track uploads over any network")
         let sub = APIClient(base: URL(string: "https://example.test/corduroy")!, token: nil)
         XCTAssertEqual(sub.url("api/live").absoluteString, "https://example.test/corduroy/api/live")
     }

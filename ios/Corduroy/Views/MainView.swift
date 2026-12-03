@@ -2,134 +2,110 @@ import CoreLocation
 import CoreMotion
 import SwiftUI
 
-/// START or STOP, what the tracker is doing and why, battery, uploads, cell toggle, MAPS.
+/// Two huge buttons, START (STOP while tracking) and MAPS, with a small status above. You and the
+/// gear hold everything else.
 struct MainView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController
     @ObservedObject var uploader: Uploader
     @ObservedObject var notifier: Notifier
     @ObservedObject var media: MediaService
+    @ObservedObject var account: AccountService
     @State private var showSettings = false
+    @State private var showYou = false
     @State private var confirmStop = false
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    statusCard
-                    mainButton
-                    if let msg = tracker.startMessage {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(msg).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let r = tracker.refusal {
-                        notice(r, icon: "info.circle")
-                            .onTapGesture { tracker.clearRefusal() }
-                    }
-                    ForEach(warnings, id: \.text) { w in
-                        warningRow(w)
-                    }
-                    infoCard
-                    mapsButton
-                }
-                .padding()
+        GeometryReader { geo in
+            VStack(spacing: 12) {
+                topBar
+                status
+                notices
+                startButton
+                    .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity)
+                    .layoutPriority(1)
+                mapsButton
+                    .frame(maxWidth: .infinity)
+                    .frame(height: max(110, geo.size.height * 0.27))
             }
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle(title)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("Settings and help")
-                }
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(model: model, tracker: tracker, uploader: uploader)
-            }
-            .confirmationDialog("Stop tracking?", isPresented: $confirmStop, titleVisibility: .visible) {
-                Button("Stop", role: .destructive) { tracker.stopTapped() }
-            } message: {
-                Text("Tracking stays off until you tap START again.")
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+        }
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .sheet(isPresented: $showSettings) {
+            SettingsView(model: model, tracker: tracker, uploader: uploader, media: media)
+        }
+        .sheet(isPresented: $showYou) {
+            YouView(model: model, account: account)
+        }
+        .confirmationDialog("Stop tracking?", isPresented: $confirmStop, titleVisibility: .visible) {
+            Button("Stop", role: .destructive) { tracker.stopTapped() }
+                .accessibilityIdentifier("confirm-stop")
+        } message: {
+            Text("Tracking stays off until you tap START again.")
+        }
+        .onAppear {
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "CorduroyTestShowYou") { showYou = true }
+            #endif
         }
     }
 
-    private var title: String {
-        // While tracking, the resort this session is at; before START there is nothing to pick.
-        tracker.isTracking ? (tracker.snapshot.sessionResort?.resort.name ?? "Corduroy") : "Corduroy"
+    // MARK: - Top
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                showYou = true
+            } label: {
+                HStack(spacing: 8) {
+                    AvatarView(url: account.avatarURL, color: account.color, name: account.name, size: 34)
+                    Text(account.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("you")
+            .accessibilityLabel("You: \(account.name)")
+            Spacer()
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40, height: 40)
+            }
+            .accessibilityIdentifier("settings")
+            .accessibilityLabel("Settings and help")
+        }
     }
 
     // MARK: - Status
 
-    private var statusCard: some View {
+    private var status: some View {
         let s = tracker.snapshot
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: icon(s.state))
-                    .font(.title2)
-                    .foregroundStyle(tint(s.state))
-                Text(Texts.stateTitle(s.state))
-                    .font(.largeTitle.bold())
-                Spacer()
-                if let id = model.identity {
-                    HStack(spacing: 6) {
-                        RiderDot(hex: id.riderColor)
-                        Text(id.riderName).font(.subheadline).foregroundStyle(.secondary)
-                    }
+        return TimelineView(.periodic(from: .now, by: 15)) { context in
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: icon(s.state)).foregroundStyle(tint(s.state))
+                    Text(Texts.stateTitle(s.state)).font(.headline)
                 }
-            }
-            Text(Texts.reason(s, resort: s.sessionResort?.resort, clock: tracker.clock))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if s.lowPower && tracker.isTracking {
-                Label("Saving battery: one point every \((model.config?.tunables.batteryLowFixIntervalMs ?? 30000) / 1000) s",
-                      systemImage: "battery.25")
+                Text(Texts.reason(s, resort: s.sessionResort?.resort, clock: tracker.clock))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detailLine(now: context.date))
                     .font(.footnote)
-                    .foregroundStyle(.orange)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemGroupedBackground)))
-    }
-
-    private var mainButton: some View {
-        Button {
-            if tracker.isTracking { confirmStop = true } else { tracker.startTapped() }
-        } label: {
-            Text(tracker.isTracking ? "STOP" : "START")
-                .font(.title.bold())
-                .frame(maxWidth: .infinity, minHeight: 64)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(tracker.isTracking ? .red : .green)
-        .disabled(tracker.starting)
-        .accessibilityHint(tracker.isTracking ? "Stops tracking for the day" : "Starts tracking your runs")
-    }
-
-    // MARK: - Info
-
-    private var infoCard: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { context in
-            VStack(alignment: .leading, spacing: 12) {
-                infoRow("battery.75", "Battery", batteryText)
-                infoRow("icloud.and.arrow.up", "Last upload", uploadText(now: context.date))
-                if tracker.isTracking {
-                    infoRow("dot.radiowaves.left.and.right", "Live location", liveText(now: context.date))
-                }
-                photosRow
-                Toggle(isOn: $model.cellUpload) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Upload over cell data")
-                        Text("Off: your full track and full-size photos upload on Wi-Fi. Your live spot and photo previews always show.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if s.lowPower && tracker.isTracking {
+                    Text("Saving battery: one point every \((model.config?.tunables.batteryLowFixIntervalMs ?? 30000) / 1000) s")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
                 }
                 if let d = AppServices.shared.installExpires, !InstallInfo.needsWarning(expires: d, now: context.date) {
                     Text(InstallInfo.untilText(d))
@@ -138,98 +114,117 @@ struct MainView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color(.secondarySystemGroupedBackground)))
         }
     }
 
-    @ViewBuilder
-    private var photosRow: some View {
-        let settings = { tracker.openSettings() }
-        switch media.access {
-        case .notDetermined:
-            infoRow("photo.on.rectangle", "Photos", "Photos and videos you take while tracking can show up on the map.",
-                    action: ("Turn on", { Task { await media.requestAccess() } }))
-        case .denied, .restricted:
-            infoRow("photo.on.rectangle", "Photos", "Off. Allow Photos for Corduroy in Settings to put yours on the map.",
-                    action: ("Settings", settings))
-        case .limited:
-            infoRow("photo.on.rectangle", "Photos", "Corduroy only sees the photos you picked. Choose Full Access in Settings so new ones show up.",
-                    action: ("Settings", settings))
-        default:
-            infoRow("photo.on.rectangle", "Photos", photosText)
+    /// "Battery 76% · Uploaded 2 min ago · Live just now", short.
+    private func detailLine(now: Date) -> String {
+        var parts: [String] = []
+        if let b = tracker.battery, let lvl = b.level {
+            parts.append(b.charging ? "Battery \(lvl)%, charging" : "Battery \(lvl)%")
         }
-    }
-
-    private var photosText: String {
-        let bulk = AppServices.shared.network.allowsBulk(cell: model.cellUpload)
-        if media.waitingPreviews > 0 {
-            let n = media.waitingPreviews
-            let what = n == 1 ? "1 photo or video" : "\(n) photos and videos"
-            return AppServices.shared.network.isOnline ? "Putting \(what) on the map." : "\(what.prefix(1).uppercased() + what.dropFirst()) waiting for signal."
+        parts.append(uploadText(now: now))
+        if tracker.isTracking {
+            if uploader.lastPingFailed {
+                parts.append("No signal, saved on the phone")
+            } else if let t = uploader.lastPingAt {
+                parts.append("Live \(Texts.ago(t, now: now))")
+            }
         }
-        if media.waitingOriginals > 0 {
-            let n = media.waitingOriginals
-            return bulk ? "On the map. Sending the full size of \(n)." : "On the map. Full size of \(n) waiting for Wi-Fi."
-        }
-        if media.onMap > 0 { return "All on the map." }
-        return tracker.isTracking ? "Photos and videos you take now show up on the map."
-                                  : "Photos and videos you take while tracking show up on the map."
-    }
-
-    private var batteryText: String {
-        guard let b = tracker.battery, let lvl = b.level else { return "Unknown" }
-        return b.charging ? "\(lvl)%, charging" : "\(lvl)%"
+        return parts.joined(separator: " · ")
     }
 
     private func uploadText(now: Date) -> String {
         let waiting = uploader.pendingPoints
-        var s = Texts.ago(uploader.lastUploadAt, now: now)
-        s = s.prefix(1).uppercased() + s.dropFirst()
+        if uploader.lastUploadAt == nil && waiting == 0 { return "Nothing to upload yet" }
+        var s = "Uploaded \(Texts.ago(uploader.lastUploadAt, now: now))"
         if waiting > 0 {
-            let canSend = AppServices.shared.network.allowsBulk(cell: model.cellUpload)
-            let noun = waiting == 1 ? "point" : "points"
-            s += ". \(waiting.formatted()) \(noun) waiting\(canSend ? "" : " for Wi-Fi")."
-        } else if uploader.lastUploadAt == nil {
-            s = "Nothing to upload yet."
-        } else {
-            s += ". All uploaded."
+            let online = AppServices.shared.network.isOnline
+            s += ", \(waiting.formatted()) waiting\(online ? "" : " for signal")"
         }
         return s
     }
 
-    private func liveText(now: Date) -> String {
-        if uploader.lastPingFailed { return "No signal right now. Your track is saved on the phone." }
-        guard let t = uploader.lastPingAt else { return "Sending…" }
-        let ago = Texts.ago(t, now: now)
-        return "Sent \(ago)"
-    }
+    // MARK: - Notices
 
-    private func infoRow(_ icon: String, _ title: String, _ value: String,
-                         action: (String, () -> Void)? = nil) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon).frame(width: 24).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(value).font(.subheadline).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let action {
-                Spacer(minLength: 4)
-                Button(action.0, action: action.1).font(.subheadline.weight(.semibold))
+    @ViewBuilder
+    private var notices: some View {
+        if let msg = tracker.startMessage {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(msg).font(.subheadline).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
         }
+        if let r = tracker.refusal {
+            notice(r, icon: "info.circle")
+                .onTapGesture { tracker.clearRefusal() }
+        }
+        ForEach(Array(warnings.prefix(3)), id: \.text) { w in
+            warningRow(w)
+        }
+    }
+
+    // MARK: - The two buttons
+
+    private var startButton: some View {
+        let s = tracker.snapshot
+        let resort = s.sessionResort?.resort.name
+        return Button {
+            if tracker.isTracking { confirmStop = true } else { tracker.startTapped() }
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Palette.startFill)
+                VStack(spacing: 14) {
+                    if tracker.isTracking {
+                        HStack(spacing: 10) {
+                            LiveDot(color: s.state == .riding ? .green : .orange, pulsing: s.state == .riding)
+                            Text(s.state == .riding ? "Recording\(resort.map { " at \($0)" } ?? "")"
+                                                    : "Paused\(resort.map { " at \($0)" } ?? "")")
+                                .font(.headline)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                    }
+                    if tracker.starting {
+                        ProgressView().tint(.white).scaleEffect(1.6)
+                    } else {
+                        Text(tracker.isTracking ? "STOP" : "START")
+                            .font(.system(size: 76, weight: .heavy, design: .rounded))
+                            .minimumScaleFactor(0.5)
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(20)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
+        .disabled(tracker.starting)
+        .accessibilityIdentifier("start-stop")
+        .accessibilityLabel(tracker.isTracking ? "Stop" : "Start")
+        .accessibilityHint(tracker.isTracking ? "Asks before it stops tracking for the day" : "Starts tracking your runs")
     }
 
     private var mapsButton: some View {
         Button {
             if let url = model.serverURL { UIApplication.shared.open(url) }
         } label: {
-            Label("MAPS", systemImage: "map")
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 48)
+            ZStack {
+                RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Palette.mapsFill)
+                HStack(spacing: 14) {
+                    Image(systemName: "map.fill").font(.system(size: 40, weight: .bold))
+                    Text("MAPS").font(.system(size: 60, weight: .heavy, design: .rounded)).minimumScaleFactor(0.5)
+                }
+                .foregroundStyle(Palette.mapsText)
+                .padding(16)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("maps")
+        .accessibilityLabel("Maps")
         .accessibilityHint("Opens the group map")
     }
 
@@ -260,15 +255,22 @@ struct MainView: View {
         if !tracker.preciseLocation && tracker.authStatus != .denied {
             w.append(Warning(text: "Precise Location is off, so your runs won't show up.", fix: "Settings", action: settings))
         }
-        if tracker.motionStatus == .denied || tracker.motionStatus == .restricted {
-            w.append(Warning(text: "Motion is off, so tracking takes longer to notice you moving again.",
-                             fix: "Settings", action: settings))
+        if let d = AppServices.shared.installExpires, InstallInfo.needsWarning(expires: d, now: Date()) {
+            w.append(Warning(text: InstallInfo.warningText(d, now: Date()), fix: nil, action: nil))
+        }
+        if AppServices.shared.store == nil {
+            w.append(Warning(text: "Corduroy can't save your track on this phone. Restart the phone, then open Corduroy.",
+                             fix: nil, action: nil))
         }
         if notifier.status == .denied {
             w.append(Warning(text: "Notifications are off, so you won't hear when tracking ends.", fix: "Settings", action: settings))
         }
         if tracker.backgroundRefresh != .available && !tracker.lowPowerMode {
             w.append(Warning(text: "Background App Refresh is off. Turn it on so Corduroy can restart by itself if your phone closes it.",
+                             fix: "Settings", action: settings))
+        }
+        if tracker.motionStatus == .denied || tracker.motionStatus == .restricted {
+            w.append(Warning(text: "Motion is off, so tracking takes longer to notice you moving again.",
                              fix: "Settings", action: settings))
         }
         if tracker.lowPowerMode {
@@ -279,40 +281,33 @@ struct MainView: View {
             w.append(Warning(text: "Your phone's clock is off by \(Int(abs(off) / 60)) min. Set it to automatic in Settings.",
                              fix: "Settings", action: settings))
         }
-        if let d = AppServices.shared.installExpires, InstallInfo.needsWarning(expires: d, now: Date()) {
-            w.append(Warning(text: InstallInfo.warningText(d, now: Date()), fix: nil, action: nil))
-        }
         if let p = model.configProblem {
             w.append(Warning(text: p, fix: nil, action: nil))
-        }
-        if AppServices.shared.store == nil {
-            w.append(Warning(text: "Corduroy can't save your track on this phone. Restart the phone, then open Corduroy.",
-                             fix: nil, action: nil))
         }
         return w
     }
 
     private func warningRow(_ w: Warning) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(w.text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.footnote)
+            Text(w.text).font(.footnote).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let fix = w.fix, let action = w.action {
-                Button(fix, action: action).font(.subheadline.weight(.semibold))
+                Button(fix, action: action).font(.footnote.weight(.semibold))
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.12)))
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
     }
 
     private func notice(_ text: String, icon: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(.blue)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(.secondary)
             Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.blue.opacity(0.10)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
     }
 
     private func icon(_ s: TrackerState) -> String {
@@ -329,7 +324,48 @@ struct MainView: View {
         case .off: return .secondary
         case .riding: return .green
         case .paused: return .orange
-        case .stopped: return .red
+        case .stopped: return .secondary
         }
+    }
+}
+
+/// Neutral colors: a near-black START and a light grey MAPS, in light and dark mode alike.
+enum Palette {
+    static let startFill = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(white: 0.09, alpha: 1) })
+    static let mapsFill = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.86, alpha: 1) : UIColor(white: 0.9, alpha: 1) })
+    static let mapsText = Color(white: 0.08)
+}
+
+/// Shrinks a little while pressed, so a big button still feels like a button.
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// The "it's live" dot on STOP: pulses while riding.
+struct LiveDot: View {
+    let color: Color
+    let pulsing: Bool
+    @State private var ring = false
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 14, height: 14)
+            .overlay(
+                Circle()
+                    .stroke(color.opacity(0.6), lineWidth: 3)
+                    .scaleEffect(ring ? 2.4 : 1)
+                    .opacity(pulsing ? (ring ? 0 : 1) : 0)
+            )
+            .onAppear {
+                guard pulsing else { return }
+                withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) { ring = true }
+            }
+            .accessibilityHidden(true)
     }
 }

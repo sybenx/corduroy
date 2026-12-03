@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """A stand-in for the Corduroy server, for testing the iPhone tracker in the simulator.
 
-Speaks just the calls the tracker makes (schema/openapi.yaml 0.5.1): group/riders, join,
-tracker/config, live, events, points/batch, and the chunked media upload (POST /api/media, HEAD and
-PATCH /api/media/{id}/{variant}). Every request is logged as one JSON line, and anything that breaks
+Speaks just the calls the tracker makes (schema/openapi.yaml 0.5.2): group/riders, join,
+tracker/config, live, events, points/batch, the chunked media upload (POST /api/media, HEAD and
+PATCH /api/media/{id}/{variant}), and the rider's own details (GET/PATCH /api/me, PUT/DELETE
+/api/me/avatar, GET /api/group). Every request is logged as one JSON line, and anything that breaks
 the contract's rules is logged with a "violation" field:
 
 - a riding ping without a fix, a reason on a non-stopped ping, a stopped ping without a reason
@@ -60,6 +61,7 @@ FAULTS = ("location_off", "no_permission", "approximate_location", "background_r
 
 lock = threading.RLock()  # reentrant: handlers log while holding it
 riders = {}       # rider_id -> rider
+avatars = {}      # rider_id -> (bytes, version)
 devices = {}      # device_id -> (rider_id, token)
 tokens = {}       # token -> rider_id
 batches = {}      # batch_id -> result
@@ -197,6 +199,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/api/me":
+            rid = self.rider_for_token()
+            if not rid:
+                return self.error(401, "unauthorized")
+            dev = next((d for d, (r, _) in devices.items() if r == rid), None)
+            write_log({"method": "GET", "path": u.path, "status": 200})
+            return self.reply(200, {"rider": riders[rid], "device_id": dev, "platform": "ios", "group": group()})
+        if u.path == "/api/group":
+            write_log({"method": "GET", "path": u.path, "status": 200})
+            return self.reply(200, group())
+        if u.path.startswith("/api/avatars/"):
+            rid = u.path.rsplit("/", 1)[-1].split(".")[0]
+            if rid not in avatars:
+                return self.error(404, "not_found")
+            data = avatars[rid][0]
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/health":
             return self.reply(200, {"ok": True, "version": "0.2.1"})
         if u.path == "/api/group/riders":
@@ -477,11 +500,94 @@ class Handler(BaseHTTPRequestHandler):
         write_log({"method": "HEAD", "path": self.path, "status": 200, "offset": have})
         return self.reply(200, None, {"Upload-Offset": str(have)})
 
+    # ------------------------------------------------------------------ the rider's own details
+
+    def me_update(self, rid, raw):
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return self.error(422, "invalid")
+        problems = []
+        if not isinstance(body, dict) or not body or set(body) - {"name", "color", "media_public"}:
+            problems.append(f"bad RiderUpdate {body}")
+            write_log({"method": "PATCH", "path": "/api/me", "status": 422, "body": body, "violation": problems})
+            return self.reply(422, {"error": "invalid", "message": "bad update"})
+        name = body.get("name")
+        if name is not None:
+            name = name.strip()
+            if not name or len(name) > 32:
+                write_log({"method": "PATCH", "path": "/api/me", "status": 422, "body": body})
+                return self.reply(422, {"error": "invalid", "message": "Name is empty."})
+        color = body.get("color")
+        if color is not None and color not in PALETTE:
+            write_log({"method": "PATCH", "path": "/api/me", "status": 422, "body": body})
+            return self.reply(422, {"error": "invalid", "message": "Pick one of the group colors."})
+        with lock:
+            others = [r for i, r in riders.items() if i != rid]
+            if name is not None and any(r["name"].lower() == name.lower() for r in others):
+                write_log({"method": "PATCH", "path": "/api/me", "status": 409, "body": body, "error": "name_taken"})
+                return self.reply(409, {"error": "name_taken", "message": "Someone already has that name."})
+            if color is not None and any(r["color"] == color for r in others):
+                write_log({"method": "PATCH", "path": "/api/me", "status": 409, "body": body, "error": "color_taken"})
+                return self.reply(409, {"error": "color_taken", "message": "Someone already has that color."})
+            r = riders[rid]
+            if name is not None:
+                r["name"] = name
+            if color is not None:
+                r["color"] = color
+            if "media_public" in body:
+                r["media_public"] = bool(body["media_public"])
+            out = dict(r)
+        write_log({"method": "PATCH", "path": "/api/me", "status": 200, "body": body, "rider": out})
+        return self.reply(200, out)
+
+    def do_PUT(self):
+        raw = self.body()
+        rid = self.rider_for_token()
+        if not rid:
+            return self.error(401, "unauthorized")
+        u = urlparse(self.path)
+        if u.path != "/api/me/avatar":
+            return self.error(404, "not_found")
+        ctype = self.headers.get("Content-Type", "")
+        problems = []
+        if ctype not in ("image/jpeg", "image/png", "image/webp"):
+            problems.append(f"avatar sent as {ctype}")
+        if not raw.startswith(b"\xff\xd8") and ctype == "image/jpeg":
+            problems.append("avatar body is not a JPEG")
+        if not raw:
+            return self.error(422, "invalid", "Send a JPEG, PNG or WebP image.")
+        with lock:
+            version = avatars.get(rid, (b"", 0))[1] + 1
+            avatars[rid] = (raw, version)
+            riders[rid]["avatar_url"] = f"/api/avatars/{rid}.jpg?v={version}"
+            out = dict(riders[rid])
+        entry = {"method": "PUT", "path": u.path, "status": 200, "bytes": len(raw), "content_type": ctype}
+        if problems:
+            entry["violation"] = problems
+        write_log(entry)
+        return self.reply(200, out)
+
+    def do_DELETE(self):
+        rid = self.rider_for_token()
+        if not rid:
+            return self.error(401, "unauthorized")
+        u = urlparse(self.path)
+        if u.path != "/api/me/avatar":
+            return self.error(404, "not_found")
+        with lock:
+            avatars.pop(rid, None)
+            riders[rid]["avatar_url"] = None
+        write_log({"method": "DELETE", "path": u.path, "status": 204})
+        return self.reply(204)
+
     def do_PATCH(self):
         raw = self.body()
         rid = self.rider_for_token()
         if not rid:
             return self.error(401, "unauthorized")
+        if urlparse(self.path).path == "/api/me":
+            return self.me_update(rid, raw)
         mid, v = self.media_target()
         if not mid:
             return self.error(404, "not_found")
@@ -542,7 +648,12 @@ def main():
     ap.add_argument("--log", default=None)
     ap.add_argument("--max-chunk", type=int, default=None, help="max_chunk_bytes to hand out (default 8 MiB)")
     ap.add_argument("--chunk-delay", type=float, default=0.0, help="seconds to wait on each media chunk")
+    ap.add_argument("--seed-rider", default=None, help='another rider already in the group, "Name|#color"')
     args = ap.parse_args()
+    if args.seed_rider:
+        name, color = args.seed_rider.split("|")
+        sid = str(uuid.uuid4())
+        riders[sid] = {"id": sid, "name": name, "color": color, "avatar_url": None, "media_public": True}
     global CHUNK_DELAY_S
     CHUNK_DELAY_S = args.chunk_delay
     if args.max_chunk:
