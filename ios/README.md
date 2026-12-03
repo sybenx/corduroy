@@ -1,6 +1,6 @@
-# Corduroy for iPhone
+# Hesh for iPhone
 
-The iPhone tracker. Tap START at the bottom of the mountain and put the phone away: it records every
+The iPhone app of Hesh Ski Tracker. Tap START at the bottom of the mountain and put the phone away: it records every
 run and every jump, shows you on the group map, puts the photos and videos you take on the map,
 pauses when you stop, picks up again when you move, and ends by itself when you leave the resort or
 the day is over. MAPS opens the group map. Runs and lifts opens the resort's own status page, and
@@ -8,6 +8,10 @@ what it says shows up on the group map too.
 
 Everything it does follows `schema/openapi.yaml`. All timings and thresholds come from the server
 (`/api/tracker/config`), so the build never needs changing to retune the day.
+
+The app was first called Corduroy. On the phone everything says Hesh; the Xcode project, target
+and scheme, the bundle id `cc.aaro.corduroy`, the code and the app's data folder keep the old name
+on purpose, so an update installs over the old app and keeps everything.
 
 ## Put it on an iPhone (free signing)
 
@@ -30,10 +34,10 @@ You need a Mac with Xcode, the iPhone, a cable, and your Apple ID. No paid devel
      it on, let the phone restart, tap **Turn On**, then press Run again.
    - If the iPhone says "Untrusted Developer": **Settings > General > VPN & Device Management**,
      tap your Apple ID under Developer App, then **Trust**, and press Run again.
-8. Corduroy opens on the iPhone. Unplug it whenever you like.
+8. Hesh opens on the iPhone. Unplug it whenever you like.
 
-**Every week:** a free build stops opening after 7 days. The main screen says when ("This install
-works until Sat, Dec 5, 3:12 PM"), turns that into a warning two days before, and a notification
+**Every week:** a free build stops opening after 7 days. The main screen says when ("Hesh works
+until Sat, Dec 5, 3:12 PM"), turns that into a warning two days before, and a notification
 comes a day before. Plug the phone in and press Run again; the app keeps everything (who you are,
 any points not uploaded yet), nothing to set up again. Plan the install for the day you leave so it
 lasts the whole trip.
@@ -64,7 +68,7 @@ Notes:
    - Photos: **Allow Full Access** (so photos and videos taken while tracking show up on the map)
 4. Done. On the mountain, tap **START**.
 
-Check once in **Settings > Corduroy**: Location is **Always** with **Precise Location** on, and
+Check once in **Settings > Hesh**: Location is **Always** with **Precise Location** on, and
 **Background App Refresh** is on. The app also says so on its main screen if any of these are off.
 
 ## What the rider sees
@@ -102,7 +106,7 @@ button below:
 
 | State | GPS | Moves on when |
 | --- | --- | --- |
-| Off | off | START, inside any resort Corduroy has a map for (boundary plus buffer) |
+| Off | off | START, inside any resort Hesh has a map for (boundary plus buffer) |
 | Riding | best accuracy, about 1 fix a second | no movement for `pause_after_still_s`: Paused |
 | Paused | coarse only, short GPS checks | movement: Riding, no tap needed |
 | Stopped | off | START only |
@@ -134,7 +138,7 @@ tracking. Nothing from outside the resort plus buffer is stored or sent.
   videos wait for Wi-Fi unless the toggle is on.
 - **Battery** at or below `battery_low_pct`: one fix every `battery_low_fix_interval_ms`, with the
   GPS off in between, and `low_power` on pings. While charging, neither battery rule applies.
-- START refuses with a reason: "You're not at a resort Corduroy has a map for. The closest is
+- START refuses with a reason: "You're not at a resort Hesh has a map for. The closest is
   Test Peak, 12 miles away.", lifts closed for today at that resort, battery too low, can't find
   you, or the resort's setup (timezone, lifts-close) can't be read. Nothing else: any day works.
 - A batch the server can't read at all (422) is set aside with its points kept, so the batches
@@ -180,7 +184,7 @@ without a position goes up without one.
   to finish over any network, and the next full-size piece is handed over too, which iOS sends with
   the app closed (on Wi-Fi unless the toggle allows cell) and wakes the app to hand
   over the one after. That is one 8 MiB piece per wake, and iOS spaces the wakes out, so full-size
-  files mostly finish while Corduroy is open on Wi-Fi; the closed-app path is a slow backstop.
+  files mostly finish while Hesh is open on Wi-Fi; the closed-app path is a slow backstop.
 - Needs Photos set to **Full Access**. With "only the photos you pick", new photos stay invisible
   to the app; the main screen says so.
 
@@ -217,7 +221,7 @@ What the rider is told in each odd case:
 
 | Case | What happens |
 | --- | --- |
-| Swiped away in the app switcher | Tracking stops. A notification right away: "Corduroy was closed. Tracking stopped. Open Corduroy to keep recording your day." The map is told within 2 s (`app_closed`). Opening the app picks up without START. iOS documents relaunching a swiped-away app for location events, but iOS 26 is reported not to, so the app doesn't promise it. |
+| Swiped away in the app switcher | Tracking stops. A notification right away: "Hesh was closed. Tracking stopped. Open Hesh to keep recording your day." The map is told within 2 s (`app_closed`). Opening the app picks up without START. iOS documents relaunching a swiped-away app for location events, but iOS 26 is reported not to, so the app doesn't promise it. |
 | iOS suspends the app anyway | The log says `asleep for N min (iOS suspended the app)` when it wakes. Past 10 minutes the safety-net notification has gone off, so it is replaced with "Tracking again". |
 | Location changed to While Using | Tracking keeps going while the app is alive; notification and on-screen note to set Always. |
 | Location turned off | Notification: tracking can't record. Paused until it is back. |
@@ -257,7 +261,7 @@ drawn around home:
 3. Open the gear sheet and tap **Send the tracking log**. Expect `riding -> paused` about two minutes
    into sitting, a `GPS check` line every so often while sitting, and `paused -> riding` within a
    minute of walking again. The map should show the walk.
-4. Swipe Corduroy away in the app switcher: the "Corduroy was closed" notification should appear
+4. Swipe Hesh away in the app switcher: the "Hesh was closed" notification should appear
    at once. Open it again: tracking carries on without START.
 
 ## Troubleshooting

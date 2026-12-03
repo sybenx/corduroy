@@ -50,7 +50,7 @@ enum Texts {
         case .batteryLow(let pct): return "Battery is at \(pct)%. Charge up to start tracking."
         case .noFix: return "Can't find your location yet. Step outside and tap START again."
         case .outside(let nearest, let m):
-            let base = "You're not at a resort Corduroy has a map for."
+            let base = "You're not at a resort Hesh has a map for."
             guard let nearest, let m else { return base }
             return base + " The closest is \(nearest), \(distance(m)) away."
         case .badConfig: return "This resort's setup can't be read, so START can't tell when the day ends. Ask whoever runs the server to check it."

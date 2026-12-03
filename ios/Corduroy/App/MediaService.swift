@@ -730,7 +730,7 @@ final class MediaService: NSObject, ObservableObject {
         if handed > 0 { log.add("media", "handed \(handed) \(handed == 1 ? "upload" : "uploads") to iOS to finish") }
         if store.mediaJobs().contains(where: { MediaPlan.next($0, online: true, bulk: true).map { !$0.isSend } ?? false }) {
             // Copying out or announcing needs the app; that waits for the next time it runs.
-            log.add("media", "some photos wait for Corduroy to open again")
+            log.add("media", "some photos wait for Hesh to open again")
         }
     }
 

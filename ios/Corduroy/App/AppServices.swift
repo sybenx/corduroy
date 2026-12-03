@@ -1,8 +1,9 @@
 import Foundation
 import UIKit
 
-/// Where Corduroy keeps its files: Application Support/Corduroy. Files are readable after the
-/// first unlock, so a relaunch by iOS in the background (phone locked in a pocket) still works.
+/// Where the app keeps its files: Application Support/Corduroy (the app's first name, kept so
+/// nothing moves). Files are readable after the first unlock, so a relaunch by iOS in the
+/// background (phone locked in a pocket) still works.
 struct AppPaths {
     let dir: URL
 

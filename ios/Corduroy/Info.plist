@@ -7,9 +7,9 @@
 		<string>location</string>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Corduroy records your runs and shows your group where you are on the mountain.</string>
+	<string>Hesh records your runs and shows your group where you are on the mountain.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Choose Always so Corduroy keeps recording all day with your phone in your pocket, and picks up again by itself if your phone closes it.</string>
+	<string>Choose Always so Hesh keeps recording all day with your phone in your pocket, and picks up again by itself if your phone closes it.</string>
 	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
 	<dict>
 		<key>Tracking</key>
@@ -20,7 +20,7 @@
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>NSMotionUsageDescription</key>
-	<string>Corduroy pauses when you stop, picks up again when you move, and measures how far you dropped.</string>
+	<string>Hesh pauses when you stop, picks up again when you move, and measures how far you dropped.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

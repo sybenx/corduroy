@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One screen, one button: the system questions Corduroy needs, asked at home instead of in a lift line.
+/// One screen, one button: the system questions Hesh needs, asked at home instead of in a lift line.
 struct SetupView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController

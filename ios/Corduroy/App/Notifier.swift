@@ -59,7 +59,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     func armWatchdog(after seconds: Int) {
         let c = UNMutableNotificationContent()
         c.title = "Tracking stopped"
-        c.body = "Corduroy stopped recording. Open it to keep tracking."
+        c.body = "Hesh stopped recording. Open it to keep tracking."
         c.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(60, seconds)), repeats: false)
         center.add(UNNotificationRequest(identifier: ID.watchdog, content: c, trigger: trigger)) { [log] err in
@@ -76,8 +76,8 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     func appClosedWhileTracking() {
         disarmWatchdog()
         let c = UNMutableNotificationContent()
-        c.title = "Corduroy was closed"
-        c.body = "Tracking stopped. Open Corduroy to keep recording your day."
+        c.title = "Hesh was closed"
+        c.body = "Tracking stopped. Open Hesh to keep recording your day."
         c.sound = .default
         let done = DispatchSemaphore(value: 0)
         center.add(UNNotificationRequest(identifier: ID.closed, content: c, trigger: nil)) { _ in done.signal() }
@@ -95,7 +95,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 guard let self else { return }
                 self.center.removeDeliveredNotifications(withIdentifiers: [ID.closed, ID.watchdog])
                 if hadBadNews {
-                    self.post(ID.resumed, title: "Tracking again", body: "Corduroy is recording your day again.")
+                    self.post(ID.resumed, title: "Tracking again", body: "Hesh is recording your day again.")
                 }
             }
         }
@@ -109,13 +109,13 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         switch p {
         case .whileUsing:
             post(ID.permission, title: "Location is set to While Using",
-                 body: "Tracking keeps going for now. Set Location to Always so Corduroy can restart by itself.")
+                 body: "Tracking keeps going for now. Set Location to Always so Hesh can restart by itself.")
         case .locationOff:
-            post(ID.permission, title: "Location is off for Corduroy",
-                 body: "Tracking can't record. Turn Location back on for Corduroy in Settings.")
+            post(ID.permission, title: "Location is off for Hesh",
+                 body: "Tracking can't record. Turn Location back on for Hesh in Settings.")
         case .approximate:
             post(ID.permission, title: "Precise Location is off",
-                 body: "Your runs won't show up. Turn on Precise Location for Corduroy in Settings.")
+                 body: "Your runs won't show up. Turn on Precise Location for Hesh in Settings.")
         }
     }
 
@@ -127,7 +127,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
             return
         }
         let c = UNMutableNotificationContent()
-        c.title = "Corduroy needs a reinstall"
+        c.title = "Hesh needs a reinstall"
         c.body = InstallInfo.warningText(expires, now: fire)
         c.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: fire.timeIntervalSinceNow, repeats: false)
@@ -151,7 +151,7 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         }
     }
 
-    // Show banners even while Corduroy is on screen.
+    // Show banners even while Hesh is on screen.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .list, .sound])

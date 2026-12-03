@@ -99,14 +99,14 @@ struct SettingsView: View {
             }
         case .denied, .restricted:
             HStack {
-                Text("Off. Allow Photos for Corduroy in Settings to put yours on the map.")
+                Text("Off. Allow Photos for Hesh in Settings to put yours on the map.")
                     .font(.subheadline)
                 Spacer(minLength: 8)
                 Button("Settings") { tracker.openSettings() }
             }
         case .limited:
             HStack {
-                Text("Corduroy only sees the photos you picked. Choose Full Access in Settings so new ones show up.")
+                Text("Hesh only sees the photos you picked. Choose Full Access in Settings so new ones show up.")
                     .font(.subheadline)
                 Spacer(minLength: 8)
                 Button("Settings") { tracker.openSettings() }
@@ -147,7 +147,7 @@ struct SettingsView: View {
     private func makeLogFile() -> URL? {
         let services = AppServices.shared
         let s = tracker.snapshot
-        var header = "Corduroy tracking log\n"
+        var header = "Hesh tracking log\n"
         header += "\(DeviceInfo.summary)\n"
         header += "Exported \(ISO8601DateFormatter().string(from: Date())) (phone zone \(TimeZone.current.identifier))\n"
         header += "Install works until \(services.installExpires.map { ISO8601DateFormatter().string(from: $0) } ?? "no end date (no provisioning profile)")\n"
@@ -165,7 +165,7 @@ struct SettingsView: View {
         }
         header += "----\n"
         let text = header + services.log.fullText()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("corduroy-log.txt")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hesh-log.txt")
         do {
             try Data(text.utf8).write(to: url, options: .atomic)
             return url
