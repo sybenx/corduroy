@@ -9,7 +9,9 @@ import { map, refitIfUntouched, showResort } from './map/map';
 import { applyStatus } from './map/status';
 import { autoSavePackage, checkSaved, setPrimer } from './offline';
 import { keepTrying } from './retry';
+import { openStatusInApp } from './nativeApp';
 import { localDate, tripDays } from './time';
+import { applyCompare } from './ui/compareData';
 
 export { localDate };
 
@@ -238,6 +240,7 @@ function applyDay(d: Day, full: boolean) {
     mergeTrack(tr.rider_id, tr);
   }
   for (const s of d.stats) state.stats.set(s.rider_id, s);
+  applyCompare(d, full);
   // Segments come in full for every rider with new data.
   const segs = new Map<string, typeof d.segments>();
   for (const s of d.segments) (segs.get(s.rider_id) ?? segs.set(s.rider_id, []).get(s.rider_id)!).push(s);
@@ -333,8 +336,7 @@ export async function loadStatus(resortId: string) {
 
 /** The resort's own status page: through the Android app when it can read and share it, else a new tab. */
 export function openStatusPage(resortId: string, url: string | null | undefined) {
-  const app = (window as unknown as { CorduroyApp?: { openStatus?: (id: string) => void } }).CorduroyApp;
-  if (app?.openStatus) { app.openStatus(resortId); return; }
+  if (openStatusInApp(resortId)) return;
   if (url) window.open(url, '_blank', 'noopener');
 }
 
@@ -501,7 +503,7 @@ export async function sendMessage(text: string, retry?: ChatItem) {
 export async function loadMe() {
   if (!getToken()) { update({ me: null }); return; }
   // The server's stale threshold, for replay (180 s when unknown).
-  api.trackerConfig().then((c) => update({ staleAfterMs: c.tunables.stale_after_s * 1000 }), () => {});
+  api.trackerConfig().then((c) => update({ staleAfterMs: c.tunables.stale_after_s * 1000, tunables: c.tunables }), () => {});
   try {
     const me = await api.me();
     update({ me });

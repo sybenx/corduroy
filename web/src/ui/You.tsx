@@ -1,0 +1,335 @@
+// You: a joined rider's own page. Recording status with Stop (in the app),
+// picture, name, color, photo switches, the group code with Copy, adding a
+// Garmin watch day, the server, and "Join as someone else". Opened from your
+// avatar in the top bar or your chip in the rider strip.
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, HttpError, type Rider } from '../api';
+import { setToken } from '../auth';
+import { afterGroupChange } from '../live';
+import { enablePush, isHomeScreenApp, isIphone, pushState, pushSupported } from '../push';
+import { avatarOf, state, toast, update } from '../store';
+import { Avatar, useEscape, useStore } from './common';
+import { fmt } from './format';
+import {
+  appAllowPhotos, appChangeServer, appInfo, appInstallUpdate, appOpenSetup, appSetCellUpload, appShareLog, appSignOut,
+  canChangeServer, inApp, onTrackerState, type AppInfo, type TrackerUiState,
+} from './entryBridge';
+import { copyText, IcBack, IcBell, IcCamera, IcDownload, IcNext, IcPeople, IcPin, IcShare, riderError, Row, shrink, Swatches, Switch } from './entryParts';
+import './entry.css';
+
+// The server's default palette, for a group whose palette did not come with Me.
+const DEFAULT_PALETTE = [
+  '#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231', '#911eb4',
+  '#42d4f4', '#f032e6', '#bfef45', '#fabed4', '#469990', '#9a6324',
+];
+
+function saveRider(r: Rider) {
+  state.riders.set(r.id, r);
+  if (state.me) state.me = { ...state.me, rider: r };
+  update({});
+}
+
+/** The group code, as the server tells this rider (`Me.group_code`, contract 0.8). */
+export function groupCode(): string | null {
+  return state.me?.group_code ?? null;
+}
+
+/**
+ * The recording state to show: the app's own when inside the app, else what
+ * the server last heard from this rider's phone (an iPhone tracker, say),
+ * shown without Stop.
+ */
+function fromLastSeen(id: string): TrackerUiState | null {
+  const ls = state.lastSeen.get(id);
+  if (!ls || ls.stale || ls.state === 'stopped') return null;
+  return {
+    v: 1,
+    state: ls.state === 'riding' ? 'recording' : ls.state,
+    since_ms: ls.state === 'paused' ? ls.state_since ?? null : ls.recording_since ?? null,
+    day_ends_at_ms: ls.day_over_at ?? null,
+    resort_id: ls.resort_id ?? null,
+    stop_reason: null,
+    stopped_at_ms: null,
+    battery_pct: ls.batt ?? null,
+    charging: false,
+    low_power: !!ls.low_power,
+    setup_needed: false,
+  };
+}
+
+/** The app's recording state, null in a plain browser. */
+function useTracker(): TrackerUiState | null {
+  const [t, setT] = useState<TrackerUiState | null>(null);
+  useEffect(() => (inApp() ? onTrackerState(setT) : undefined), []);
+  return t;
+}
+
+function Recording({ t, onStop }: { t: TrackerUiState; onStop?: () => void }) {
+  if (t.state !== 'recording' && t.state !== 'waiting' && t.state !== 'paused') return null;
+  const ends = t.day_ends_at_ms ? `Stops on its own at ${fmt.clock(t.day_ends_at_ms)} or when you leave.` : 'Stops on its own when you leave.';
+  const title = t.state === 'waiting' ? 'Waiting for the mountain'
+    : t.state === 'paused' ? (t.since_ms ? `Paused since ${fmt.clock(t.since_ms)}` : 'Paused')
+    : t.since_ms ? `Recording since ${fmt.clock(t.since_ms)}` : 'Recording';
+  const detail = t.state === 'waiting' ? 'Recording begins when you reach a mountain.' : ends;
+  return (
+    <div class={`en-recording is-${t.state}`} role="status">
+      <i aria-hidden="true" />
+      <span><b>{title}</b><small>{detail}</small></span>
+      {onStop && <button type="button" class="en-chip-btn" onClick={onStop}>Stop</button>}
+    </div>
+  );
+}
+
+/** Chat alerts in a browser (the app has its own notifications). */
+function PushRow() {
+  const [res, setRes] = useState(pushState());
+  if (!pushSupported()) {
+    if (isIphone() && !isHomeScreenApp()) {
+      return <Row icon={<IcBell />} title="Chat alerts" detail="Add this page to your Home Screen (Share, then Add to Home Screen) and open it from there." />;
+    }
+    return null;
+  }
+  if (res === 'on') return <Row icon={<IcBell />} title="Chat alerts are on" detail="They wait until you stop riding." tone="ok" />;
+  return (
+    <Row icon={<IcBell />} title="Get chat alerts" detail="They wait until you stop riding, so nobody buzzes you mid-run."
+      onClick={async () => {
+        const r = await enablePush();
+        setRes(r === 'on' ? 'on' : res);
+        if (r === 'blocked') toast("Alerts are blocked in this browser's settings.");
+        else if (r === 'failed') toast("Alerts aren't available here.");
+      }} end={<IcNext />} />
+  );
+}
+
+export function You({ onStop }: { onStop?: () => void }) {
+  const s = useStore();
+  const open = s.panel === 'you' && !!s.me;
+  const me = s.me?.rider;
+  const tracker = useTracker();
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState('');
+  const [taken, setTaken] = useState<Map<string, string>>(new Map());
+  const [palette, setPalette] = useState<string[]>(DEFAULT_PALETTE);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [picMenu, setPicMenu] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const pic = useRef<HTMLInputElement>(null);
+  const close = () => update({ panel: null });
+  useEscape(close, open && !leaving);
+
+  useEffect(() => {
+    if (!open || !me) return;
+    setName(me.name); setError(null); setEditing(false); setPicMenu(false); setLeaving(false);
+    setInfo(appInfo());
+    const fromGroup = (riders: Rider[], pal?: string[]) => {
+      setTaken(new Map(riders.filter((r) => r.id !== me.id).map((r) => [r.color, r.name])));
+      if (pal?.length) setPalette(pal);
+    };
+    if (s.me?.group.palette?.length) setPalette(s.me.group.palette);
+    api.group().then((g) => fromGroup(g.riders, g.palette), () => fromGroup([...state.riders.values()]));
+    // The app's state can change behind the page (a permission answered, an update): read it again on return.
+    const again = () => document.visibilityState === 'visible' && setInfo(appInfo());
+    document.addEventListener('visibilitychange', again);
+    return () => document.removeEventListener('visibilitychange', again);
+  }, [open, me?.id]);
+
+  if (!open || !me) return null;
+  const colors = palette.includes(me.color) ? palette : [me.color, ...palette];
+  const code = groupCode();
+
+  const change = async (what: string, u: { name?: string; color?: string; media_public?: boolean }) => {
+    setBusy(what); setError(null);
+    try { saveRider(await api.updateMe(u)); if (what === 'name') setEditing(false); }
+    catch (e) { setError(riderError(e)); if (what === 'name') setName(me.name); }
+    finally { setBusy(null); }
+  };
+
+  const pickPicture = async (file: File | undefined) => {
+    setPicMenu(false);
+    if (!file) return;
+    setBusy('picture'); setError(null);
+    const img = await shrink(file);
+    const local = URL.createObjectURL(img);
+    const before = state.localAvatar;
+    update({ localAvatar: { riderId: me.id, url: local } });
+    try {
+      saveRider(await api.putAvatar(img));
+      if (before) URL.revokeObjectURL(before.url);
+    } catch (e) {
+      update({ localAvatar: before });
+      URL.revokeObjectURL(local);
+      setError(riderError(e));
+    } finally { setBusy(null); if (pic.current) pic.current.value = ''; }
+  };
+
+  const removePicture = async () => {
+    setPicMenu(false);
+    setBusy('picture'); setError(null);
+    try {
+      await api.deleteAvatar();
+      if (state.localAvatar) URL.revokeObjectURL(state.localAvatar.url);
+      saveRider({ ...me, avatar_url: null });
+      update({ localAvatar: null });
+    } catch (e) { setError(riderError(e)); }
+    finally { setBusy(null); }
+  };
+
+  /** Do something in the app, then read back what it kept (it may ask for a permission first). */
+  const inTheApp = (f: () => void, guess?: Partial<AppInfo>) => {
+    f();
+    if (guess && info) setInfo({ ...info, ...guess });
+    setTimeout(() => setInfo(appInfo()), 600);
+    setTimeout(() => setInfo(appInfo()), 2500);
+  };
+
+  const joinAsSomeoneElse = () => {
+    if (appSignOut()) return; // the app asks about anything unsent, then shows the join screens
+    setToken(null);
+    update({ me: null, localAvatar: null, panel: 'join' });
+  };
+
+  const leave = async () => {
+    setBusy('leave'); setError(null);
+    try {
+      await api.removeRider(me.id);
+      const id = me.id;
+      if (appSignOut()) return;
+      setToken(null);
+      update({ me: null, panel: null, localAvatar: null });
+      toast('You left the group.');
+      void afterGroupChange({ removedRider: id });
+    } catch (e) {
+      setError(e instanceof HttpError && e.code === 'last_organizer'
+        ? "You're the group's only organizer. Make someone else an organizer first."
+        : riderError(e));
+      setLeaving(false);
+    } finally { setBusy(null); }
+  };
+
+  const app = inApp();
+  const nameChanged = !!name.trim() && name.trim() !== me.name;
+  return (
+    <section class="en-overlay" role="dialog" aria-label="You">
+      <div class="en-scroll">
+        <div class="en-body top you">
+          <div class="en-you-top">
+            <button type="button" class="en-back" onClick={close}><IcBack />Map</button>
+            <button type="button" class="en-pill-btn" onClick={() => update({ panel: 'invite' })}><IcShare size={16} />Share</button>
+          </div>
+
+          <div class="en-you-head">
+            <button type="button" class="en-you-pic" aria-label={avatarOf(me) ? 'Change or remove your picture' : 'Add a picture'}
+              disabled={busy === 'picture'} onClick={() => (avatarOf(me) ? setPicMenu(!picMenu) : pic.current?.click())}>
+              <Avatar r={me} size={64} />
+              <span class="en-badge"><IcCamera size={14} /></span>
+            </button>
+            {/* accept image/*: phones offer the camera and the photo library. */}
+            <input ref={pic} type="file" accept="image/*" hidden onChange={(e) => void pickPicture((e.currentTarget as HTMLInputElement).files?.[0])} />
+            {editing ? (
+              <form class="en-name-edit" onSubmit={(e) => { e.preventDefault(); if (nameChanged) void change('name', { name: name.trim() }); else setEditing(false); }}>
+                <input value={name} maxLength={32} autoComplete="nickname" autoFocus aria-label="Your name"
+                  onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} />
+                <button class="en-chip-btn dark" disabled={busy === 'name'}>{busy === 'name' ? 'Saving' : nameChanged ? 'Save' : 'Done'}</button>
+              </form>
+            ) : (
+              <button type="button" class="en-you-name" onClick={() => setEditing(true)} aria-label={`Your name, ${me.name}. Change it`}>
+                <b>{me.name}</b>
+                <small>{s.me?.group.name}</small>
+              </button>
+            )}
+          </div>
+          {picMenu && (
+            <div class="en-inline-actions">
+              <button type="button" class="en-chip-btn" onClick={() => pic.current?.click()}>Change picture</button>
+              <button type="button" class="en-chip-btn" onClick={removePicture}>Remove picture</button>
+            </div>
+          )}
+
+          {app ? (tracker && <Recording t={tracker} onStop={onStop} />) : (() => {
+            const t = fromLastSeen(me.id);
+            return t && <Recording t={t} />;
+          })()}
+
+          <div class="en-field">
+            <span>Your color</span>
+            <Swatches colors={colors} value={me.color} disabled={busy === 'color'}
+              taken={(c) => (taken.has(c) ? taken.get(c)! : null)} onPick={(c) => void change('color', { color: c })} />
+          </div>
+
+          <div class="en-switches">
+            {info && (
+              <Switch title="Share photos you take while skiing" detail={info.photos_allowed ? 'They pop up on the map where you took them.' : 'Allow Hesh to see new photos and they pop up on the map where you took them.'}
+                checked={!!info.photos_allowed}
+                onChange={(on) => (on ? inTheApp(appAllowPhotos) : (setInfo({ ...info }), toast("Turn photo access off in your phone's settings for Hesh.")))} />
+            )}
+            <Switch title={info ? 'Show them to people who are just watching' : 'Show your photos and videos to people who are just watching'}
+              detail="Your group always sees them." checked={me.media_public} disabled={busy === 'media'}
+              onChange={(on) => void change('media', { media_public: on })} />
+            {info && (
+              <Switch title="Use cell data for photos and videos" detail="Previews always go right away. Full size waits for wifi when this is off."
+                checked={!!info.cell_upload} onChange={(on) => inTheApp(() => appSetCellUpload(on), { cell_upload: on })} />
+            )}
+          </div>
+
+          {error && <p class="en-error" role="alert">{error}</p>}
+
+          <div class="en-rows">
+            {code && (
+              <Row icon={<IcPeople />} title={`Group code: ${code}`} detail="Give it to someone skiing with you so they show up on the map"
+                onClick={() => void copyText(code, 'Group code copied')} end={<span class="en-chip-btn grey">Copy</span>} />
+            )}
+            <Row icon={<IcDownload />} title="Add a Garmin watch day" detail="Your watch's runs join your track"
+              onClick={() => update({ panel: 'garmin' })} end={<span class="en-row-end"><IcNext /></span>} />
+            {!app && <PushRow />}
+            {app && tracker?.setup_needed && (
+              <Row icon={<IcPin />} title="Finish setting up" detail="So recording works with the screen off"
+                onClick={() => appOpenSetup()} end={<span class="en-row-end"><IcNext /></span>} />
+            )}
+            {me.organizer && (
+              <Row icon={<IcPeople />} title="Group settings" detail="Name, code and riders"
+                onClick={() => update({ panel: 'group' })} end={<span class="en-row-end"><IcNext /></span>} />
+            )}
+            <Row icon={<IcPin />} title="Server" detail={info?.server || location.host}
+              onClick={canChangeServer() ? appChangeServer : undefined} end={canChangeServer() ? <span class="en-row-end"><IcNext /></span> : undefined} />
+            <Row title="Join as someone else" tone="link" onClick={joinAsSomeoneElse} />
+            <Row title="Leave the group" tone="danger" onClick={() => { setError(null); setLeaving(true); }} />
+          </div>
+
+          {info && (
+            <div class="en-app-line">
+              {info.update_needs_tap ? (
+                <button type="button" class="en-link" onClick={() => inTheApp(appInstallUpdate)}>
+                  Hesh {info.version_name}{info.update_line ? ` · ${info.update_line}` : ''}
+                </button>
+              ) : (
+                <span>Hesh {info.version_name}{info.update_line ? ` · ${info.update_line}` : ''}</span>
+              )}
+              {!!info.unsent_points && <span>{info.unsent_points.toLocaleString()} points still to send</span>}
+              <button type="button" class="en-link quiet" onClick={() => appShareLog()}>Share log</button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {leaving && (
+        <>
+          <div class="en-scrim" onClick={() => setLeaving(false)} />
+          <section class="en-sheet en-confirm" role="alertdialog" aria-label="Leave the group">
+            <h2>Leave the group?</h2>
+            <p class="strong">Everything you recorded goes away: your tracks, photos, videos and messages.</p>
+            <p>This phone stops sending. You can still watch the map, and join again with the code.</p>
+            <button type="button" class="en-big danger" disabled={busy === 'leave'} onClick={leave}>{busy === 'leave' ? 'Leaving' : 'Leave the group'}</button>
+            <button type="button" class="en-big" disabled={busy === 'leave'} onClick={() => setLeaving(false)}>Stay</button>
+          </section>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function openYou() {
+  if (state.me) update({ panel: 'you' });
+  else toast('Join the group first.');
+}

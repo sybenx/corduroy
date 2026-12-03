@@ -1,0 +1,62 @@
+// Map buttons, top right: the map menu and the compass; Follow me and chat.
+import { useEffect, useState } from 'preact/hooks';
+import { fitPoints, fitResort, hasTerrain, map } from '../map/map';
+import { follow } from '../map/follow';
+import { riderNow } from '../replay';
+import { state, update } from '../store';
+import { unreadCount } from './Chat';
+import { useStore } from './common';
+import { IconChat, IconCompass, IconFollow, IconMountain } from './icons';
+
+/** Everyone in view (or the whole mountain when nobody is out). */
+export function showEveryone() {
+  update({ selected: null, following: false, followIds: [] });
+  const pts: [number, number][] = [];
+  for (const id of state.riders.keys()) {
+    const n = riderNow(id);
+    if (n.pos && n.look !== 'stale') pts.push([n.pos.lon, n.pos.lat]);
+  }
+  if (pts.length) fitPoints(pts);
+  else fitResort();
+}
+
+export function Controls() {
+  const s = useStore();
+  const [view, setView] = useState({ bearing: 0, pitch: 0 });
+  useEffect(() => {
+    const on = () => setView({ bearing: map.getBearing(), pitch: map.getPitch() });
+    map.on('rotate', on);
+    map.on('pitch', on);
+    return () => { map.off('rotate', on); map.off('pitch', on); };
+  }, []);
+  const meId = s.me?.rider.id;
+  const mePos = meId ? riderNow(meId).pos : null;
+  const followingMe = !!meId && s.following && s.followIds.length === 1 && s.followIds[0] === meId;
+  const unread = unreadCount();
+  const chatOpen = s.panel === 'chat';
+  return (
+    <div class="controls">
+      <div class="ctl-group glass">
+        <button class={`ctl${s.panel === 'menu' ? ' on' : ''}`} title="Map" aria-label="Map look, offline and runs" aria-expanded={s.panel === 'menu'}
+          onClick={() => update({ panel: s.panel === 'menu' ? null : 'menu' })}><IconMountain /></button>
+        <button class="ctl" aria-label="Face north"
+          onClick={() => map.easeTo({ bearing: 0, pitch: hasTerrain ? view.pitch : 0, duration: 500, freezeElevation: true })}>
+          <IconCompass bearing={view.bearing} />
+        </button>
+      </div>
+      <div class="ctl-group glass">
+        {mePos ? (
+          <button class={`ctl${followingMe ? ' on' : ''}`} aria-label="Follow me" aria-pressed={followingMe}
+            onClick={() => (followingMe ? update({ following: false, followIds: [] }) : follow([meId!]))}><IconFollow /></button>
+        ) : (
+          <button class="ctl" aria-label="Show everyone" onClick={showEveryone}><IconFollow /></button>
+        )}
+        <button class={`ctl${chatOpen ? ' on' : ''}`} aria-label={unread ? `Chat, ${unread} new` : 'Chat'}
+          onClick={() => update({ panel: chatOpen ? null : 'chat', selected: null })}>
+          <IconChat />
+          {unread > 0 && !chatOpen && <span class="badge">{unread > 9 ? '9+' : unread}</span>}
+        </button>
+      </div>
+    </div>
+  );
+}

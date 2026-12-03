@@ -1,0 +1,123 @@
+// The rider strip: every moving rider's live speed, fastest first, then the
+// rest with a word on what they are doing. Scrolls when they don't fit.
+import { useLayoutEffect, useRef } from 'preact/hooks';
+import type { Rider } from '../api';
+import { isMoving, showingLive } from '../derive';
+import { focusOn } from '../map/map';
+import { riderNow, type Look, type RiderNow } from '../replay';
+import { state, update } from '../store';
+import { Avatar } from './common';
+import { fmt } from './format';
+
+const ORDER: Record<Look, number> = { riding: 0, waiting: 1, paused: 2, stopped: 3, stale: 4, none: 5 };
+
+type Tone = '' | 'warn' | 'alert';
+
+/** What my own phone is doing, from the app's tracker state (inside the Android app). */
+function myWord(): { text: string; tone: Tone } | null {
+  const t = state.tracker;
+  if (!t) return null;
+  if (t.state === 'waiting') return { text: 'Waiting for the mountain', tone: '' };
+  if (t.stop_reason === 'location_off' && t.state !== 'idle') return { text: 'Stopped, location off', tone: 'alert' };
+  if (t.state === 'stopped' && t.stop_reason === 'low_battery') return { text: t.battery_pct != null ? `Stopped, battery ${t.battery_pct}%` : 'Stopped, battery low', tone: 'alert' };
+  if (t.state === 'stopped' && t.stopped_at_ms && (t.stop_reason === 'day_over' || t.stop_reason === 'boundary')) return { text: `Stopped ${fmt.clock(t.stopped_at_ms)}`, tone: '' };
+  if ((t.state === 'recording' || t.state === 'paused') && t.low_power && !t.charging) return { text: 'Saving battery', tone: 'warn' };
+  return null;
+}
+
+/** One short word for a rider who is not moving. */
+function wordFor(now: RiderNow, live: boolean): { text: string; tone: Tone } {
+  const ls = now.ls;
+  if (live && ls) {
+    if (ls.stale) return { text: fmt.ago(ls.t), tone: '' };
+    if (ls.fault === 'location_off') return { text: 'Stopped, location off', tone: 'alert' };
+    if (ls.fault) return { text: "Can't record", tone: 'alert' };
+    if (ls.state === 'waiting') return { text: 'Waiting for the mountain', tone: '' };
+    if (ls.state === 'paused') return { text: 'Paused', tone: '' };
+    if (ls.state === 'stopped') {
+      if (ls.reason === 'low_battery') return { text: ls.batt != null ? `Stopped, battery ${ls.batt}%` : 'Stopped, battery low', tone: 'alert' };
+      return { text: ls.state_since != null ? `Stopped ${fmt.clock(ls.state_since)}` : 'Stopped', tone: '' };
+    }
+    if (ls.low_power) return { text: 'Saving battery', tone: 'warn' };
+    return { text: 'Riding', tone: '' };
+  }
+  switch (now.look) {
+    case 'none': return { text: live ? 'Not out yet' : 'Not out', tone: '' };
+    case 'paused': return { text: 'Paused', tone: '' };
+    case 'stopped': return { text: 'Stopped', tone: '' };
+    case 'stale': return { text: now.t ? `Last seen ${fmt.clock(now.t)}` : 'Not moving', tone: '' };
+    default: return { text: 'Riding', tone: '' };
+  }
+}
+
+export function RiderStrip() {
+  const s = state;
+  const nav = useRef<HTMLElement>(null);
+  const firstId = useRef<string | null>(null);
+  const live = showingLive();
+  const meId = s.me?.rider.id;
+  const mine = meId ? myWord() : null;
+  const rows = [...s.riders.values()].map((r) => {
+    const now = riderNow(r.id);
+    return { r, now, moving: isMoving(now) };
+  });
+  rows.sort((a, b) => {
+    // My own phone first when it has something to say (waiting, saving battery, stopped).
+    if (mine && a.r.id === meId) return -1;
+    if (mine && b.r.id === meId) return 1;
+    if (a.moving !== b.moving) return a.moving ? -1 : 1;
+    if (a.moving && b.moving) return (b.now.spd ?? 0) - (a.now.spd ?? 0);
+    return ORDER[a.now.look] - ORDER[b.now.look] || a.r.name.localeCompare(b.r.name);
+  });
+  const select = (r: Rider) => {
+    // Your own chip opens You.
+    if (r.id === meId) { update({ panel: 'you' }); return; }
+    const p = riderNow(r.id).pos;
+    update({ selected: r.id, panel: null, trail: null });
+    // After their card is up, so the dot lands above it.
+    if (p) requestAnimationFrame(() => requestAnimationFrame(() => focusOn(p.lon, p.lat, 14.5)));
+  };
+  const followed = new Set(s.following ? s.followIds : []);
+  // A new rider at the front (fastest now, or my own news) scrolls into view;
+  // the browser would otherwise keep the old first chip where it was.
+  const first = rows[0]?.r.id ?? null;
+  useLayoutEffect(() => {
+    if (first !== firstId.current) {
+      firstId.current = first;
+      nav.current?.scrollTo({ left: 0 });
+    }
+  });
+  if (!rows.length) return s.phase === 'ready' ? <div class="strip strip-empty">Nobody has joined yet</div> : null;
+  return (
+    <nav class="strip" aria-label="Riders" ref={nav}>
+      {rows.map(({ r, now, moving }) => {
+        const me = r.id === meId;
+        const word = me && mine ? mine : null;
+        const on = s.selected === r.id || (followed.size > 1 && followed.has(r.id));
+        const cls = `chip is-${now.look}${on ? ' is-selected' : ''}`;
+        if (moving && !word) {
+          const sp = fmt.speedParts(now.spd);
+          return (
+            <button key={r.id} class={`${cls} is-speed`} style={{ '--c': r.color } as never} onClick={() => select(r)}>
+              <Avatar r={r} size={36} />
+              <span class="chip-text">
+                <small class="chip-name">{me ? 'You' : r.name}</small>
+                <span class="chip-speed num"><b>{sp.n}</b><small>{sp.unit}</small></span>
+              </span>
+            </button>
+          );
+        }
+        const w = word ?? wordFor(now, live);
+        return (
+          <button key={r.id} class={cls} style={{ '--c': r.color } as never} onClick={() => select(r)}>
+            <Avatar r={r} size={36} look={now.look === 'riding' ? undefined : now.look} />
+            <span class="chip-text">
+              <b>{r.name}</b>
+              <small class={w.tone ? `tone-${w.tone}` : ''}>{w.text}</small>
+            </span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}

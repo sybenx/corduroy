@@ -22,6 +22,10 @@ export const DIFFICULTY_COLOR: Record<string, string> = {
   extreme: '#d93025',
 };
 const UNKNOWN = '#8a929e';
+/** Closed runs: pale grey, whatever their difficulty. */
+const CLOSED_RUN = '#bcc2ca';
+/** Closed lifts: grey and dashed. */
+const CLOSED_LIFT = '#8a929e';
 
 // Packages carry `piste:difficulty` and a plain `difficulty` copy.
 const DIFF = ['coalesce', ['get', 'piste:difficulty'], ['get', 'difficulty'], ''];
@@ -55,6 +59,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
       runs: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       lifts: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       stations: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+      'trail-selected': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       tracks: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.5 },
       'tracks-edge': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       'tracks-tail': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
@@ -89,6 +94,12 @@ export function baseStyle(glyphs: string): StyleSpecification {
         filter: f(['all', IS_LINE, ['!', DOWNHILL]]),
         paint: { 'line-color': '#7d8796', 'line-opacity': 0.7, 'line-dasharray': [1.5, 1.5], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 1.6] },
       },
+      // A run or lift tapped on the map: a soft grey band under it.
+      {
+        id: 'trail-selected', type: 'line', source: 'trail-selected',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#1b1f26', 'line-opacity': 0.16, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 7, 15, 14, 17, 22] },
+      },
       // Runs: white casing, then the colored line.
       {
         id: 'runs-casing', type: 'line', source: 'runs',
@@ -96,16 +107,23 @@ export function baseStyle(glyphs: string): StyleSpecification {
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#ffffff', 'line-opacity': ['case', CLOSED, 0.45, 0.9], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, ['case', CLOSED, 1.8, 2.5], 14, ['case', CLOSED, 3.2, 5], 17, ['case', CLOSED, 6, 10]] },
       },
+      // Closed today (run status): pale grey, whatever the difficulty.
+      {
+        id: 'runs-closed', type: 'line', source: 'runs',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        filter: f(['all', IS_LINE, DOWNHILL, CLOSED]),
+        paint: { 'line-color': CLOSED_RUN, 'line-opacity': 0.95, 'line-width': RUN_WIDTH },
+      },
       {
         id: 'runs', type: 'line', source: 'runs',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        filter: f(['all', IS_LINE, DOWNHILL, ['!', FREERIDE]]),
+        filter: f(['all', IS_LINE, DOWNHILL, ['!', FREERIDE], ['!', CLOSED]]),
         paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-width': RUN_WIDTH },
       },
       {
         id: 'runs-freeride', type: 'line', source: 'runs',
         layout: { 'line-join': 'round' },
-        filter: f(['all', IS_LINE, DOWNHILL, FREERIDE]),
+        filter: f(['all', IS_LINE, DOWNHILL, FREERIDE, ['!', CLOSED]]),
         paint: { 'line-color': diffColor, 'line-opacity': 0.75, 'line-dasharray': [2, 1.2], 'line-width': RUN_WIDTH },
       },
       // Groomed today: fine white ticks across the run, like fresh corduroy.
@@ -129,7 +147,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
       {
         id: 'lifts-closed', type: 'line', source: 'lifts',
         filter: LIFT_CLOSED,
-        paint: { 'line-color': C.lift, 'line-opacity': 0.4, 'line-dasharray': [2, 2], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 1.4] },
+        paint: { 'line-color': CLOSED_LIFT, 'line-opacity': 0.8, 'line-dasharray': [2, 2], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 1.4] },
       },
       {
         id: 'lifts-ticks', type: 'line', source: 'lifts',
@@ -192,7 +210,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
         layout: {
           'symbol-placement': 'line',
           'symbol-spacing': 260,
-          'text-field': ['get', 'name'],
+          'text-field': ['format', ['get', 'name'], {}, ['case', CLOSED, '  · Closed', ''], { 'font-scale': 0.88 }] as unknown as ExpressionSpecification,
           'text-font': ['inter-500'],
           'text-size': ['interpolate', ['linear'], ['zoom'], 13, 11, 16, 13.5],
           'text-letter-spacing': 0.01,
@@ -204,7 +222,7 @@ export function baseStyle(glyphs: string): StyleSpecification {
           'text-color': LABEL_COLOR,
           'text-halo-color': C.halo,
           'text-halo-width': 1.6,
-          'text-opacity': ['case', CLOSED, 0.5, 1],
+          'text-opacity': ['case', CLOSED, 0.6, 1],
         },
       },
       {

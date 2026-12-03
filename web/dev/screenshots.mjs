@@ -74,7 +74,15 @@ async function session(name, ctxOpts, path, fn, { map = true, setup } = {}) {
   }
 }
 
-const tapChip = (page, rider) => page.locator('.chip', { hasText: rider }).first().click();
+// A rider's card takes the strip's place (redesign): close it before the next chip.
+async function tapChip(page, rider) {
+  const close = page.locator('.card.sheet .icon-btn[aria-label="Close"]');
+  if (await close.count()) { await close.click(); await page.waitForTimeout(300); }
+  const chip = page.locator('.chip', { hasText: rider }).first();
+  // In replay, Your day and Save photos can take the strip's place: tap the dot.
+  if (await chip.waitFor({ timeout: 2000 }).then(() => true, () => false)) await chip.click();
+  else await page.locator('.rdot', { has: page.locator('.rdot-label b', { hasText: rider }) }).first().dispatchEvent('click');
+}
 /** Drag the timeline to a fraction of the day. */
 async function dragTo(page, frac) {
   const box = await page.locator('.slider').boundingBox();
@@ -127,7 +135,7 @@ try {
       await shot('replay', 600);
       await page.locator('.live-btn').click();
       await page.waitForTimeout(500);
-      ok(await page.locator('.tl-time b').textContent() === 'Now' && await page.locator('.riding-now').count() === 0, 'LIVE jumps back to now');
+      ok(await page.locator('.live-word').count() === 1 && await page.locator('.riding-now').count() === 0, 'LIVE jumps back to now');
     });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
       await dragTo(page, 0.4);
@@ -140,7 +148,7 @@ try {
     await session('phone', PHONE, '/', async (page, shot) => {
       await page.locator('.topbar-text').click();
       await shot('days', 500);
-      await page.locator('.day-row', { hasText: 'Yesterday' }).click();
+      await page.locator('.en-day', { hasText: 'Yesterday' }).click();
       await page.waitForSelector('.live-btn.is-lit', { timeout: 10_000 });
       await page.waitForTimeout(1500);
       ok((await page.locator('.topbar-sub').textContent()).includes('Yesterday'), 'day picker opens yesterday');
@@ -150,18 +158,19 @@ try {
 
   if (want('chat')) {
     await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
-      await page.locator('.ctl[title="Chat"]').click();
-      await page.waitForSelector('.chat .msg');
-      await page.locator('.composer textarea').fill('Lift line is short right now');
+      await page.locator('.ctl[aria-label^="Chat"]').click();
+      await page.waitForSelector('.chat-float.open .cmsg');
+      await page.locator('.composer-input').fill('Lift line is short right now');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => [...document.querySelectorAll('.msg.mine .msg-meta')].some((e) => /\d/.test(e.textContent)), null, { timeout: 8000 }).then(() => ok(true, 'chat message sent and confirmed'), () => ok(false, 'chat message sent and confirmed'));
+      await page.waitForFunction(() => [...window.corduroyStore.state.messages.values()].some((m) => m.text === 'Lift line is short right now' && !m.pending && !m.failed), null, { timeout: 8000 }).then(() => ok(true, 'chat message sent and confirmed'), () => ok(false, 'chat message sent and confirmed'));
       await shot('chat', 400);
     });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
       await dragTo(page, 0.6);
-      await page.locator('.ctl[title="Chat"]').click();
-      await page.waitForSelector('.chat');
-      ok(await page.locator('.chat-later').count() === 1, 'chat in replay hides later messages');
+      await page.locator('.ctl[aria-label^="Chat"]').click();
+      await page.waitForSelector('.chat-float.open');
+      const shown = await page.locator('.chat-float.open .cmsg:not(:has(.cmsg-photo))').count();
+      ok(shown < await page.evaluate(() => window.corduroyStore.state.messages.size), 'chat in replay hides later messages');
       ok(await page.locator('.composer-join').count() === 1, 'viewers without joining are offered Join to chat');
       await shot('chat-replay', 600);
     });
@@ -197,22 +206,29 @@ try {
   }
 
   if (want('join')) {
+    // Watching needs nothing; joining is tucked into the watcher's menu.
     await session('phone', PHONE, '/', async (page, shot) => {
+      ok(await page.locator('.en-overlay').count() === 0 && await page.locator('button[aria-label="More"]').count() === 1, 'a shared link opens the live map with nothing to join');
       const pinsBefore = await page.locator('.mpin').count();
-      await page.locator('.join-btn').click();
-      await page.locator('.field input').fill('wrong');
-      await page.locator('.dialog .btn.primary').click();
-      await page.waitForSelector('.dialog .error');
+      await page.locator('button[aria-label="More"]').click();
+      await page.locator('.en-menu-foot', { hasText: 'Enter a group code' }).click();
+      const join = page.locator('.en-overlay[aria-label="Join your group"]');
+      await join.locator('.en-code').fill('wrong');
+      await join.locator('.en-big.primary').click();
+      await join.locator('.en-error').waitFor();
       ok(true, 'wrong code says so');
-      await page.locator('.field input').fill('powder');
-      await page.locator('.dialog .btn.primary').click();
-      await page.waitForSelector('.palette');
-      ok(await page.locator('.swatch.taken').count() >= 4, 'taken colors are greyed out');
-      await page.locator('.field input').fill('Sam');
-      await shot('join', 400);
-      await page.locator('.dialog .btn.primary').click();
-      await page.waitForSelector('.dialog-head h2:has-text("You\'re in")', { timeout: 8000 });
+      await join.locator('.en-code').fill('powder');
+      await shot('join-code', 300);
+      await join.locator('.en-big.primary').click();
+      await join.locator('.en-swatches').waitFor();
+      ok(await join.locator('.en-swatch.taken').count() >= 4, 'taken colors are greyed out');
+      ok((await join.locator('.en-preview').textContent()).includes('already in'), 'the name screen says who is already in');
+      await join.locator('.en-field.grow input').fill('Sam');
+      await shot('join-name', 400);
+      await join.locator('.en-big.primary', { hasText: 'Join the group' }).click();
+      ok(await join.waitFor({ state: 'detached', timeout: 8000 }).then(() => true, () => false), 'joining closes the join screens and shows the map');
       ok((await page.evaluate(() => localStorage.getItem('corduroy.token')))?.startsWith('dev-token-'), 'joining stores the token');
+      ok(await page.locator('button.en-me').waitFor({ timeout: 5000 }).then(() => true, () => false), 'the top bar then shows you');
       const more = await page.waitForFunction((n) => document.querySelectorAll('.mpin').length > n, pinsBefore, { timeout: 10_000 }).then(() => true, () => false);
       ok(more, 'joining brings in photos shared with the group, no reload');
       await shot('joined', 400);
@@ -332,10 +348,10 @@ try {
           && m?.querySourceFeatures('runs').length > 0 && m?.querySourceFeatures('tracks').length > 0;
       }, null, { timeout: 20_000, polling: 500 }).then(() => true, () => false);
       ok(ready, 'with no signal the reloaded map has the trip, runs and today\'s tracks');
-      await page.locator('.ctl[title="Chat"]').click();
-      const msgs = await page.waitForSelector('.chat .msg', { timeout: 5000 }).then(() => true, () => false);
+      await page.locator('.ctl[aria-label^="Chat"]').click();
+      const msgs = await page.waitForSelector('.chat-float.open .cmsg', { timeout: 5000 }).then(() => true, () => false);
       ok(msgs, 'with no signal chat shows the last messages');
-      await page.locator('.chat-head .icon-btn').click();
+      await page.keyboard.press('Escape');
       ok(await page.locator('.pill.warn', { hasText: 'Offline' }).count() === 1, 'top bar says Offline');
       await shot('offline', 500);
       await ctx.setOffline(false);
@@ -359,81 +375,149 @@ try {
   }
 
   if (want('you')) {
-    // The "You" sheet: picture, name, color, who sees your photos, watch files.
+    // You: picture, name, color, who sees your photos, the group code, Garmin days.
     const fitFile = (body) => ({ name: 'ride.fit', mimeType: 'application/octet-stream', buffer: Buffer.concat([Buffer.from([14, 16, 0, 0, 0, 0, 0, 0]), Buffer.from('.FIT'), Buffer.from(body)]) });
     const meNow = (page) => page.evaluate(async () => (await (await fetch('/api/me', { headers: { Authorization: 'Bearer ' + localStorage.getItem('corduroy.token') } })).json()).rider);
     await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
-      await page.waitForSelector('button.me', { timeout: 10_000 });
-      await page.locator('button.me').click();
-      await page.waitForSelector('.dialog.you');
+      await page.waitForSelector('button.en-me', { timeout: 10_000 });
+      await page.locator('button.en-me').click();
+      const you = page.locator('.en-overlay[aria-label="You"]');
+      await you.waitFor();
       await shot('you', 500);
+      ok(await you.locator('.en-row', { hasText: 'Group code: POWDER' }).count() === 1, "You shows the group's real code with Copy");
+      ok(await you.locator('.en-chip-btn', { hasText: 'Stop' }).count() === 0, 'in a browser there is no Stop button');
 
       // Picture: shows at once, then saved on the server.
       const png = await page.screenshot({ clip: { x: 40, y: 300, width: 240, height: 240 } });
-      await page.locator('.you-pic input[type=file]').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png });
-      const shownAtOnce = await page.waitForFunction(() => document.querySelector('button.me img')?.getAttribute('src')?.startsWith('blob:'), null, { timeout: 5000 }).then(() => true, () => false);
+      await you.locator('input[type=file][accept="image/*"]').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png });
+      const shownAtOnce = await page.waitForFunction(() => document.querySelector('button.en-me img')?.getAttribute('src')?.startsWith('blob:'), null, { timeout: 5000 }).then(() => true, () => false);
       ok(shownAtOnce, 'a new picture shows at once');
-      await page.waitForFunction(() => !document.querySelector('.you-pic-actions .btn')?.textContent?.includes('Saving'), null, { timeout: 10_000 });
-      ok(!!(await meNow(page)).avatar_url, 'the picture is saved for everyone');
+      let saved = false;
+      for (let i = 0; i < 20 && !saved; i++) { saved = !!(await meNow(page)).avatar_url; if (!saved) await page.waitForTimeout(500); }
+      ok(saved, 'the picture is saved for everyone');
       await shot('you-picture', 300);
 
       // Name: taken, then changed.
-      const nameInput = page.locator('.dialog.you .field input').first();
+      await you.locator('.en-you-name').click();
+      const nameInput = you.locator('.en-name-edit input');
       await nameInput.fill('Theo');
-      await page.locator('.dialog.you .inline .btn').click();
-      ok(await page.waitForSelector('.dialog.you .error:has-text("already has that name")', { timeout: 5000 }).then(() => true, () => false), 'a taken name says so in plain words');
+      await you.locator('.en-name-edit button').click();
+      ok(await you.locator('.en-error:has-text("already has that name")').waitFor({ timeout: 5000 }).then(() => true, () => false), 'a taken name says so in plain words');
       await nameInput.fill('Maya R');
-      await page.locator('.dialog.you .inline .btn').click();
-      await page.waitForFunction(() => [...document.querySelectorAll('.chip b')].some((b) => b.textContent === 'Maya R'), null, { timeout: 5000 });
-      ok((await meNow(page)).name === 'Maya R', 'a new name is saved and shows in the rider list');
+      await you.locator('.en-name-edit button').click();
+      await page.waitForFunction(() => document.querySelector('.en-you-name b')?.textContent === 'Maya R', null, { timeout: 5000 }).catch(() => {});
+      ok((await meNow(page)).name === 'Maya R', 'a new name is saved');
 
       // Color: taken ones greyed out; a free one works.
-      ok(await page.locator('.dialog.you .swatch.taken').count() >= 4, "other riders' colors are greyed out");
-      await page.locator('.dialog.you .swatch[style*="#ffc53d"]').click();
-      await page.waitForFunction(() => !!document.querySelector('.dialog.you .swatch.on[style*="#ffc53d"]'), null, { timeout: 5000 }).catch(() => {});
-      ok((await meNow(page)).color === '#ffc53d', 'a free color can be picked');
+      ok(await you.locator('.en-swatch.taken').count() >= 4, "other riders' colors are greyed out");
+      const free = you.locator('.en-swatch:not(.taken):not(.on)').first();
+      const freeColor = (await free.getAttribute('style')).match(/#[0-9a-f]{6}/i)[0];
+      await free.click();
+      await page.waitForFunction((c) => !!document.querySelector(`.en-swatch.on[style*="${c}"]`), freeColor, { timeout: 5000 }).catch(() => {});
+      ok((await meNow(page)).color === freeColor, 'a free color can be picked');
 
-      // Who sees my photos.
+      // Who sees my photos (the one switch in a browser).
       const before = (await meNow(page)).media_public;
-      await page.locator('.dialog.you .toggle').click();
+      await you.locator('.en-switch').click();
       await page.waitForTimeout(600);
-      ok((await meNow(page)).media_public === !before, '"Show my photos and videos" switch saves');
-      await page.locator('.dialog.you .toggle').click();
+      ok((await meNow(page)).media_public === !before, '"Show your photos and videos to people who are just watching" saves');
+      await you.locator('.en-switch').click();
       await page.waitForTimeout(600);
 
-      // Watch files: added, already added, nothing at a resort, not a watch file.
+      // Garmin days: added, already added, nothing at a mountain, not a watch file.
+      await you.locator('.en-row', { hasText: 'Add a Garmin watch day' }).click();
+      const g = page.locator('.en-sheet[aria-label="Add a Garmin watch day"]');
+      await g.waitFor();
       const dayReload = page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}$/.test(new URL(r.url()).pathname) && !r.url().includes('since='), { timeout: 10_000 }).then(() => true, () => false);
-      const fitInput = page.locator('.watch input[type=file]');
+      const fitInput = g.locator('input[type=file]');
       await fitInput.setInputFiles(fitFile('a day of riding'));
-      ok(await page.waitForSelector('.watch .hint:has-text("Added 6 hours of riding from your watch")', { timeout: 8000 }).then(() => true, () => false), 'a watch file: "Added 6 hours of riding from your watch"');
+      ok(await g.locator('.en-row:has-text("16 runs")').waitFor({ timeout: 8000 }).then(() => true, () => false), 'a watch file: the day it went to, with its runs and vertical');
       ok(await dayReload, 'the day reloads after a watch file is added');
-      await shot('you-watch', 300);
+      await shot('garmin', 300);
+      ok((await g.textContent()).includes("your phone's own numbers stay"), 'the Garmin screen says the phone numbers stay');
+      await g.locator('button.en-row', { hasText: '16 runs' }).first().click();
+      const cmp = page.locator('.en-overlay[aria-label="Phone vs watch"]');
+      ok(await cmp.locator('.en-vs').waitFor({ timeout: 8000 }).then(() => true, () => false), 'an added day opens phone vs watch');
+      await cmp.locator('.en-icon-btn[aria-label="Close"]').click();
+      await g.waitFor();
       await fitInput.setInputFiles(fitFile('a day of riding'));
-      ok(await page.waitForSelector('.watch .hint:has-text("already added")', { timeout: 8000 }).then(() => true, () => false), 'the same file again: "That file was already added"');
+      ok(await g.locator('.en-row:has-text("Already added")').waitFor({ timeout: 8000 }).then(() => true, () => false), 'the same file again: "Already added"');
       await fitInput.setInputFiles(fitFile('NORESORT'));
-      ok(await page.waitForSelector('.watch .hint:has-text("Nothing in that file was at a resort")', { timeout: 8000 }).then(() => true, () => false), 'a file from elsewhere: "Nothing in that file was at a resort"');
+      ok(await g.locator('.en-row:has-text("Nothing in it was at a mountain")').waitFor({ timeout: 8000 }).then(() => true, () => false), 'a file from elsewhere says so');
       await fitInput.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello there, not a watch file') });
-      ok(await page.waitForSelector(".watch .hint:has-text(\"isn't a watch file\")", { timeout: 8000 }).then(() => true, () => false), 'a different file: says it is not a watch file');
+      ok(await g.locator(".en-row:has-text(\"isn't a watch file\")").waitFor({ timeout: 8000 }).then(() => true, () => false), 'a different file: says it is not a watch file');
+      await g.locator('.en-icon-btn[aria-label="Close"]').click();
 
-      // Remove the picture, and put name and color back for the other checks.
-      await page.locator('.you-pic-actions .link').click();
-      await page.waitForFunction(() => !document.querySelector('button.me img'), null, { timeout: 5000 }).catch(() => {});
+      // Back in You: remove the picture, and put name and color back for the other checks.
+      await you.waitFor();
+      await you.locator('.en-you-pic').click();
+      await you.locator('.en-inline-actions button', { hasText: 'Remove picture' }).click();
+      await page.waitForFunction(() => !document.querySelector('button.en-me img'), null, { timeout: 5000 }).catch(() => {});
       ok(!(await meNow(page)).avatar_url, 'the picture can be removed');
       await page.evaluate(async () => {
         await fetch('/api/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('corduroy.token') }, body: JSON.stringify({ name: 'Maya', color: '#e5484d' }) });
       });
 
-      // Your own chip in the rider list opens the sheet too.
-      await page.locator('.dialog.you .dialog-head .icon-btn').click();
+      // Your own chip in the rider list opens You too.
+      await you.locator('.en-back').click();
       await page.waitForTimeout(800);
-      await page.locator('.chip', { hasText: 'Maya' }).first().click();
-      ok(await page.waitForSelector('.dialog.you', { timeout: 5000 }).then(() => true, () => false), 'your own chip in the rider list opens "You"');
+      await page.locator('.chip', { hasText: /You|Maya/ }).first().click();
+      ok(await you.waitFor({ timeout: 5000 }).then(() => true, () => false), 'your own chip in the rider list opens "You"');
     });
     await session('desktop', DESKTOP, '/#token=dev-token', async (page, shot) => {
-      await page.waitForSelector('button.me', { timeout: 10_000 });
-      await page.locator('button.me').click();
-      await page.waitForSelector('.dialog.you');
+      await page.waitForSelector('button.en-me', { timeout: 10_000 });
+      await page.locator('button.en-me').click();
+      await page.waitForSelector('.en-overlay[aria-label="You"]');
       await shot('you', 500);
+    });
+  }
+
+  if (want('entry')) {
+    // The entry screens at phone size: /join as a page, watching, sharing, the day.
+    await session('phone', PHONE, '/join', async (page, shot) => {
+      ok(await page.locator('.en-code').count() === 1 && await page.locator('#map canvas').count() === 0, '/join is the join screen on its own, without the map');
+      await shot('join-page', 500);
+    }, { map: false });
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await shot('watch', 300);
+      await page.locator('button[aria-label="More"]').click();
+      await shot('watch-menu', 300);
+      await page.locator('.en-menu-item', { hasText: 'Share this map' }).click();
+      const inv = page.locator('.en-sheet[aria-label="Share the mountain"]');
+      await inv.waitFor();
+      ok(await inv.locator('.en-qr path').count() === 1 && (await inv.locator('.en-link-box span').textContent()).startsWith('localhost'), 'the watch link shows as text and a QR code');
+      ok(!(await inv.textContent()).includes('group code'), 'watchers are not shown the group code line');
+      await shot('invite-watcher', 300);
+    });
+    await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
+      await page.waitForSelector('button.en-me', { timeout: 10_000 });
+      await page.locator('button[aria-label="Share the mountain"]').click();
+      const inv = page.locator('.en-sheet[aria-label="Share the mountain"]');
+      await inv.waitFor();
+      ok((await inv.textContent()).includes('POWDER'), "a rider's share sheet names the group code");
+      await shot('invite', 300);
+      await inv.locator('.en-icon-btn').click();
+      await page.locator('.topbar-text').click();
+      await page.waitForSelector('.en-popover .en-trip');
+      await shot('day-picker', 300);
+      await page.locator('.en-day-action', { hasText: 'See your day' }).click();
+      const sum = page.locator('.en-overlay[aria-label="Your day"]');
+      await sum.waitFor();
+      ok(await sum.locator('.en-tile').count() === 6 && await sum.locator('.en-group-card li').count() >= 2, 'the day summary has your numbers and the group');
+      ok(await sum.locator('.en-day-map path').count() > 0, 'the day summary draws the tracks');
+      await shot('summary', 500);
+      // Phone vs watch: a small table on Your day, then the runs and lifts side by side.
+      const vs = sum.locator('.en-vs-card');
+      ok(await vs.locator('tbody tr').count() === 5 && (await vs.textContent()).includes('Difference'), 'Your day compares the phone with the watch');
+      await vs.locator('.en-day-action').click();
+      const cmp = page.locator('.en-overlay[aria-label="Phone vs watch"]');
+      await cmp.waitFor();
+      ok(await cmp.locator('.en-vs-list li').count() >= 6, 'runs and lifts are listed side by side');
+      ok(await cmp.locator('.en-vs-list li.one', { hasText: 'Only the watch found this' }).count() === 1
+        && await cmp.locator('.en-vs-list li.one', { hasText: 'Only the phone found this' }).count() === 1, 'what only one side found is marked');
+      await shot('compare', 400);
+      await cmp.locator('.en-icon-btn[aria-label="Close"]').click();
+      ok(await sum.waitFor({ timeout: 3000 }).then(() => true, () => false), 'closing goes back to Your day');
     });
   }
 
@@ -447,19 +531,23 @@ try {
       ok(again, `day_updated fetches the trip list again (${tripCalls} fetches)`);
       await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
       await page.locator('.topbar-text').click();
-      await page.waitForSelector('.popover .trip', { timeout: 5000 });
-      const trips = await page.locator('.popover .trip').count();
-      const juniper = await page.locator('.popover .trip', { hasText: 'Juniper Ridge' }).locator('.day-row').allTextContents();
-      const cedar = await page.locator('.popover .trip', { hasText: 'Cedar Basin' }).locator('.day-row').count();
+      await page.waitForSelector('.en-popover .en-trip', { timeout: 5000 });
+      const trips = await page.locator('.en-popover .en-trip:not(.en-mountains)').count();
+      const juniper = await page.locator('.en-popover .en-trip', { hasText: 'Juniper Ridge' }).locator('.en-day').allTextContents();
+      // An older trip folds to "2 days" until tapped.
+      const folded = (await page.locator('.en-popover .en-trip:not(.en-mountains)', { hasText: 'Cedar Basin' }).locator('.en-day').allTextContents()).join();
+      await page.locator('.en-popover .en-trip:not(.en-mountains)', { hasText: 'Cedar Basin' }).locator('.en-day').first().click();
+      const cedar = await page.locator('.en-popover .en-trip:not(.en-mountains)', { hasText: 'Cedar Basin' }).locator('.en-day').count();
+      ok(folded === '2 days', `an older trip folds to its number of days (${folded})`);
       ok(trips === 2 && juniper.some((t) => t.includes('Today')) && juniper.some((t) => t.includes('Yesterday')) && cedar === 2, `the picker lists both trips with their ride days (${trips} trips)`);
       await shot('trips', 400);
-      await page.locator('.popover .trip', { hasText: 'Cedar Basin' }).locator('.day-row').first().click();
+      await page.locator('.en-popover .en-trip:not(.en-mountains)', { hasText: 'Cedar Basin' }).locator('.en-day').first().click();
       const opened = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 }).then(() => true, () => false);
       ok(opened, 'picking a day of an older trip shows that trip');
       await page.waitForTimeout(1500);
       await shot('trip-past', 300);
       await page.locator('.live-btn').click();
-      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && document.querySelector('.tl-time b')?.textContent === 'Now', null, { timeout: 15_000 }).then(() => true, () => false);
+      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && !!document.querySelector('.live-word'), null, { timeout: 15_000 }).then(() => true, () => false);
       ok(back, 'LIVE goes back to the trip people are on today');
     }, { setup: (ctx) => ctx.on('request', (r) => { if (new URL(r.url()).pathname === '/api/trips') tripCalls++; }) });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
@@ -473,7 +561,7 @@ try {
     await startMock('full', { MOCK_TRIPS: 'none' });
     await session('phone', PHONE, '/', async (page, shot, ctx) => {
       const empty = await page.waitForSelector('.empty-text', { timeout: 15_000 }).then(() => true, () => false);
-      ok(empty && (await page.locator('.empty-text').textContent()).includes('Tap START on your phone at the resort'), 'with no trips: "Nothing yet. Tap START..."');
+      ok(empty && (await page.locator('.empty-text').textContent()).includes('When someone starts skiing'), 'with no trips: "Nothing yet. When someone starts skiing..."');
       ok(await page.locator('.rchip').count() === 3, 'several resorts: a picker to look around');
       await page.locator('.rchip', { hasText: 'Silver Fork' }).click();
       const shown = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Silver Fork'
@@ -514,9 +602,9 @@ try {
     await session('phone', PHONE, '/', async (page, shot) => {
       await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
       await page.locator('.topbar-text').click();
-      await page.waitForSelector('.popover .resorts .day-row', { timeout: 8000 });
+      await page.waitForSelector('.en-popover .en-mountains .en-day', { timeout: 8000 });
       await shot('look-picker', 300);
-      await page.locator('.popover .resorts .day-row', { hasText: 'Silver Fork' }).click();
+      await page.locator('.en-popover .en-mountains .en-day', { hasText: 'Silver Fork' }).click();
       const switched = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Silver Fork'
         && document.querySelector('.topbar-sub')?.textContent?.includes('Looking around')
         && window.corduroyMap?.querySourceFeatures('boundary').length > 0
@@ -526,15 +614,15 @@ try {
       ok(await page.waitForSelector('.empty .save-offline', { timeout: 10_000 }).then(() => true, () => false), 'the resort can be saved for no signal from there');
       await shot('look', 600);
       await page.locator('.empty .btn', { hasText: 'Go live' }).click();
-      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && document.querySelector('.tl-time b')?.textContent === 'Now'
+      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && !!document.querySelector('.live-word')
         && window.corduroyMap?.querySourceFeatures('runs').length > 0, null, { timeout: 15_000 }).then(() => true, () => false);
       ok(back, 'Go live returns to the trip people are on');
     });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
       await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
       await page.locator('.topbar-text').click();
-      await page.waitForSelector('.popover .resorts .day-row', { timeout: 8000 });
-      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.waitForSelector('.en-popover .en-mountains .en-day', { timeout: 8000 });
+      await page.locator('.en-popover .en-mountains .en-day', { hasText: 'Cedar Basin' }).click();
       await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 });
       await shot('look', 1200);
     });
@@ -546,9 +634,9 @@ try {
     const joinAs = async (name, color, code = 'POWDER') => (await (await call('POST', '/api/join', null, { code, platform: 'web', device_id: crypto.randomUUID(), name, color })).json());
     await joinAs('Sam', '#12a594');
     await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
-      await page.waitForSelector('button.me', { timeout: 10_000 });
-      await page.locator('button.me').click();
-      await page.locator('.dialog.you .btn', { hasText: 'Group settings' }).click();
+      await page.waitForSelector('button.en-me', { timeout: 10_000 });
+      await page.locator('button.en-me').click();
+      await page.locator('.en-overlay .en-row', { hasText: 'Group settings' }).click();
       await page.waitForSelector('.group-sheet');
       await shot('group', 500);
       const field = (label) => page.locator('.group-sheet .field', { hasText: label });
@@ -596,21 +684,21 @@ try {
     // Not an organizer: no group settings. Leaving the group.
     const ben = await joinAs('Ben', '#d6409f', 'FRESH1');
     await session('phone', PHONE, '/#token=' + ben.token, async (page, shot) => {
-      await page.waitForSelector('button.me', { timeout: 10_000 });
-      await page.locator('button.me').click();
-      await page.waitForSelector('.dialog.you');
-      ok(await page.locator('.dialog.you .btn', { hasText: 'Group settings' }).count() === 0, 'riders who are not organizers see no group settings');
-      await page.locator('.leave-link').click();
+      await page.waitForSelector('button.en-me', { timeout: 10_000 });
+      await page.locator('button.en-me').click();
+      await page.waitForSelector('.en-overlay[aria-label="You"]');
+      ok(await page.locator('.en-overlay .en-row', { hasText: 'Group settings' }).count() === 0, 'riders who are not organizers see no group settings');
+      await page.locator('.en-row', { hasText: 'Leave the group' }).click();
       await shot('leave', 300);
-      await page.locator('.btn.danger', { hasText: 'Leave the group' }).click();
-      const left = await page.waitForSelector('.join-btn', { timeout: 8000 }).then(() => true, () => false);
+      await page.locator('.en-big.danger', { hasText: 'Leave the group' }).click();
+      const left = await page.waitForSelector('button[aria-label="More"]', { timeout: 8000 }).then(() => true, () => false);
       ok(left && !(await page.evaluate(() => localStorage.getItem('corduroy.token'))), 'leaving the group: this device is back to watching');
     });
 
-    // The welcome page from the Join sheet.
+    // The welcome page from the watcher's menu.
     await session('phone', PHONE, '/', async (page) => {
-      await page.locator('.join-btn').click();
-      ok((await page.locator('.get-app').getAttribute('href')) === '/welcome', 'the Join sheet links to the app page');
+      await page.locator('button[aria-label="More"]').click();
+      ok((await page.locator('.en-menu a', { hasText: 'Get the app' }).getAttribute('href')) === '/welcome', "the watcher's menu links to the app page");
     });
 
     // Mobile data: offer the map with its size instead of saving it on its own.
@@ -683,7 +771,7 @@ try {
       page.on('response', (r) => { if (r.status() === 404 && /trees/.test(r.url())) misses.push(r.url()); });
       await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 15_000 });
       await page.locator('.topbar-text').click();
-      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.locator('.en-popover .en-mountains .en-day', { hasText: 'Cedar Basin' }).click();
       await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin' && !window.corduroyMap.getSource('trees'), null, { timeout: 15_000 }).catch(() => {});
       await page.waitForTimeout(1500);
       const none = await page.evaluate(() => !window.corduroyMap.getSource('trees') && !window.corduroyMap.getLayer('trees'));
@@ -714,8 +802,11 @@ try {
         m.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { padding: { top: 230, bottom: 300, left: 20, right: 100 }, duration: 0 });
       });
     await session('phone', PHONE, '/', async (page, shot) => {
-      ok(await page.waitForSelector('.status-chip', { timeout: 15_000 }).then(() => true, () => false)
-        && (await page.locator('.status-chip').textContent()).startsWith('Run status from'), 'a chip under the header: "Run status from ..."');
+      await page.waitForFunction(() => !!window.corduroyStore.state.resortStatus, null, { timeout: 15_000 }).catch(() => {});
+      await page.locator('.ctl[title="Map"]').click();
+      const row = await page.locator('.map-menu .menu-open').textContent().catch(() => '');
+      ok(/\d+ of \d+ runs open/.test(row ?? ''), 'the map menu says how many runs are open');
+      await page.locator('.scrim.clear').click({ position: { x: 8, y: 300 } });
       // The chip can show before the map has drawn; wait for the marks.
       await page.waitForFunction(() => window.corduroyMap.getSource('runs').serialize().data?.features?.some((f) => f.properties.closed === true), null, { timeout: 30_000 }).catch(() => {});
       const wj = await feat(page, 'runs', 'Whiskey Jack');
@@ -725,13 +816,16 @@ try {
       ok(wj?.closed === true && kestrel?.groomed === true && gondola?.lstatus === 'hold' && bear?.lstatus === 'closed', 'closed runs and lifts, groomed runs and a lift on hold are marked on the map');
       await frameMarks(page);
       await shot('status-map', 2500);
-      await page.locator('.status-chip').click();
-      await page.waitForSelector('.status-sheet');
-      const text = await page.locator('.status-sheet').textContent();
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.map-menu .menu-open').click();
+      await page.waitForSelector('.runs-lifts');
+      const liftsText = await page.locator('.runs-lifts').textContent();
+      await page.locator('.runs-lifts [role="tab"]', { hasText: 'Runs' }).click();
+      const text = liftsText + await page.locator('.runs-lifts').textContent();
       ok(text.includes('Summit Platter') && text.includes('Hidden Chute') && text.includes('Front Side') && text.includes('East Ridge') && text.includes('Groomed'),
         'the list shows lifts and runs by area, groomed ones, and names not on the map');
       await shot('status-list', 400);
-      await page.locator('.status-sheet .dialog-head .icon-btn').click();
+      await page.locator('.runs-lifts .dialog-head .icon-btn').click();
       // Someone shares a newer status: the map and chip follow.
       const stUrl = BASE + '/api/resorts/6f1c1b1e-1a2b-4c3d-8e9f-0000000000a1/status';
       const prev = await (await fetch(stUrl)).json();
@@ -750,42 +844,47 @@ try {
       ok(updated, 'a newly shared status updates the map on its own');
     });
     // "Runs and lifts": the Android app's bridge when it is there, else a new tab.
-    await session('phone', PHONE, '/', async (page) => {
+    // (Inside the app with no token, Join covers the map, so this one has a token.)
+    await session('phone', PHONE, '/#token=dev-token', async (page) => {
       await page.waitForTimeout(1500);
       await page.locator('.ctl[title="Map"]').click();
-      await page.locator('.map-menu .menu-row', { hasText: 'Runs and lifts' }).click();
+      await page.locator('.map-menu .menu-open').click();
+      await page.locator('.runs-lifts .btn', { hasText: "Open the resort's page" }).click();
       ok(await page.evaluate(() => window.__opened) === '6f1c1b1e-1a2b-4c3d-8e9f-0000000000a1', 'in the Android app, "Runs and lifts" asks the app to open the page');
     }, { setup: (ctx) => ctx.addInitScript(() => { window.CorduroyApp = { openStatus: (id) => { window.__opened = id; } }; }) });
     await session('desktop', DESKTOP, '/', async (page, shot, ctx) => {
       await page.waitForTimeout(1500);
       await page.locator('.ctl[title="Map"]').click();
       const popup = ctx.waitForEvent('page', { timeout: 8000 }).catch(() => null);
-      await page.locator('.map-menu .menu-row', { hasText: 'Runs and lifts' }).click();
+      await page.locator('.map-menu .menu-open').click();
+      await page.locator('.runs-lifts .btn', { hasText: "Open the resort's page" }).click();
       const p = await popup;
       ok(!!p && p.url().includes('/dev/status-page'), 'elsewhere, "Runs and lifts" opens the resort page in a new tab');
       await p?.close();
       // A resort with no status page: no button, no chip.
-      await page.keyboard.press('Escape');
+      await page.locator('.runs-lifts .dialog-head .icon-btn').click();
       await page.locator('.topbar-text').click();
-      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.locator('.en-popover .en-mountains .en-day', { hasText: 'Cedar Basin' }).click();
       await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 });
       await page.waitForTimeout(1200);
       await page.locator('.ctl[title="Map"]').click();
-      ok(await page.locator('.map-menu .menu-row', { hasText: 'Runs and lifts' }).count() === 0 && await page.locator('.status-chip').count() === 0, 'no status page: no button and no chip');
+      ok(await page.locator('.map-menu .menu-open').count() === 0, 'no status page: no runs and lifts row');
       await page.locator('.scrim.clear').click({ position: { x: 8, y: 300 } });
       await page.locator('.empty .btn', { hasText: 'Go live' }).click();
-      await page.waitForSelector('.status-chip', { timeout: 15_000 });
-      await page.locator('.status-chip').click();
-      await page.waitForSelector('.status-sheet');
+      await page.waitForFunction(() => !!window.corduroyStore.state.resortStatus, null, { timeout: 15_000 });
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.map-menu .menu-open').click();
+      await page.waitForSelector('.runs-lifts');
       await shot('status-list', 500);
     });
     // The same marks on the satellite look (the made-up area with photos).
     stopMock();
     await startMock('3d');
     await session('phone', PHONE, '/', async (page, shot) => {
-      await page.waitForSelector('.status-chip', { timeout: 30_000 });
+      await page.waitForFunction(() => !!window.corduroyStore.state.resortStatus, null, { timeout: 30_000 });
       await page.locator('.ctl[title="Map"]').click();
-      const sw = page.locator('.map-menu input[role="switch"]');
+      // The menu also has Hide closed runs; this is the 3D one.
+      const sw = page.locator('.map-menu .menu-switch', { hasText: '3D terrain' }).locator('input[role="switch"]');
       if (await sw.count() && await sw.isChecked()) await sw.click();
       await page.locator('.look-sat').click();
       await page.locator('.scrim.clear').click({ position: { x: 8, y: 300 } });
@@ -816,7 +915,7 @@ try {
       await page.keyboard.press('Escape');
       await shot('snow-3d', 2500);
       await page.locator('.ctl[title="Map"]').click();
-      await page.locator('.map-menu .toggle').click();
+      await page.locator('.map-menu .toggle', { hasText: '3D terrain' }).click();
       await page.waitForFunction(() => window.corduroyMap.getPitch() < 1 && !window.corduroyMap.getTerrain(), null, { timeout: 10_000 }).catch(() => {});
       st = await mapState(page);
       ok(st.pitch < 1 && !st.terrain, '3D off: a flat map');
@@ -854,6 +953,7 @@ try {
     await startMock('full');
     await session('phone', PHONE, '/', async (page) => {
       await page.locator('.ctl[title="Map"]').click();
+      await page.waitForSelector('.look-snow.on', { timeout: 10_000 }).catch(() => {});
       ok(await page.locator('.look-sat[disabled]').count() === 1 && await page.locator('.look-snow.on').count() === 1, 'no photos in the package: Snow, Satellite unavailable');
     });
   }

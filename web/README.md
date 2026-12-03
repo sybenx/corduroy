@@ -29,9 +29,12 @@ Pages:
 
 - `/` the live map.
 - `/welcome` the landing page: open the live map, get the Android app
-  (`/corduroy.apk`, saved as `Hesh.apk`) with five short install steps, "Talk to Aaron for
-  iPhone". Linked from the Join sheet ("Get the app"). Served by the same SPA
-  fallback; it does not load the map code.
+  (`/corduroy.apk`, saved as `Hesh.apk`; the install steps show after the
+  tap), "On iPhone? Talk to Aaron.". Linked from the watcher's menu ("Get the
+  app"). Served by the same SPA fallback; it does not load the map code.
+- `/join` joining as a page of its own (group code, then name, color and
+  picture), without the map. After joining it opens the map; inside the
+  Android app it calls `CorduroyApp.joined(token, riderId)` instead.
 
 ## What the map does
 
@@ -95,22 +98,43 @@ Pages:
   server answers Range requests, which iPhone needs). Save uses the server's
   URL plus `download=1`; the whole day uses `media_zip_url`. Media URLs are
   never built here.
-- **You** (joined riders): tap your avatar in the top bar or your chip in the
-  rider list. Change your picture (the phone offers camera and photos; it is
-  shrunk before sending and shows at once; it can be removed), name, color
-  (other riders' colors greyed out) and "Show my photos and videos to people
-  without the code". "Add watch file" uploads a Garmin .fit file and says what
-  happened ("Added 6 hours of riding from your watch", "That file was already
-  added", "Nothing in that file was at a resort"), then reloads the day.
-  "Leave the group" removes you and everything you recorded, after a clear
-  confirm.
+- **Watching** needs nothing: a shared link opens the live map with no join
+  prompt. The top bar ends with Share and, for a watcher, a More menu: Share
+  this map, Get the app, and "Skiing with them? Enter a group code".
+- **Share the mountain** (Share in the top bar or You): one watch link for
+  everyone, as text with Copy, a QR code and the phone's share sheet. Riders
+  also see the group code line.
+- **You** (joined riders): a page from your avatar in the top bar or your
+  chip in the rider list. Recording status (with Stop inside the Android app;
+  in a browser the status the server last heard, no Stop), picture (shown at
+  once, can be removed), name (tap to change), color (other riders' colors
+  greyed out), "Show your photos and videos to people who are just watching",
+  the group code with Copy (`Me.group_code`), "Add a Garmin watch day",
+  chat alerts (browsers), the server, "Join as someone else" and "Leave the
+  group" (asks first). Inside the app also the photo and cell data switches,
+  the app's version and update line, and Share log.
+- **Add a Garmin watch day** (from You): pick one or more .fit files; each
+  goes up with a progress line and is listed with the day it went to ("Monday,
+  Dec 7 · 16 runs · 21,900 ft"), then the day reloads. Each added day opens
+  Phone vs watch.
+- **Phone vs watch** (contract 0.8.4 `Day.compare`): when both your phone and
+  a watch recorded the day, Your day gets a small table (runs, vertical, top
+  speed, distance, time on snow, and the difference), and a page lists the
+  day's runs and lifts with the phone's and the watch's time side by side,
+  matched by overlap, marking what only one of them found. The map itself
+  keeps the merged day.
+- **Day summary** (from the day picker, "See your day"): runs, vertical, top
+  speed, biggest air, named runs, time on snow, your track, and the group
+  ranked by vertical, with Share and the day's photos and videos.
 - **Group settings** (organizers only, from You): rename the group, change
   the code ("People who already joined keep working"), make riders
   organizers, remove riders or trips (each asks first), and hide or show
   areas ("Hidden areas are only visible to organizers").
-- **Join**: a small Join button in the top bar. Group code, then a name and a
-  color (taken colors greyed out), or "I've joined before" to pick yourself.
-  `device_id` is made once and kept, so retries never make a second rider.
+- **Join**: from the watcher's menu or Chat's "Join to chat", and on its own
+  inside the Android app whenever it has no token. Group code, then a name,
+  color (taken ones crossed out) and an optional picture, or "Joined before on
+  another phone? Pick your name". `device_id` is made once and kept (the
+  app's own inside the app), so retries never make a second rider.
 - **Offline**: see below.
 - **Home screen**: `manifest.webmanifest` ("Hesh Ski Tracker", short name
   "Hesh"), icons, and Apple touch icon, so iPhones can add it to the Home
@@ -211,7 +235,7 @@ npm run build && npm run shots              # everything
 npm run shots -- replay chat                # only some groups
 ```
 
-Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
+Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `entry`, `welcome`,
 `retry`, `stream`, `sw`, `offline`, `you`, `trips`, `look`, `organizer`,
 `snow`, `3d`, `trees`, `status`, `boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
@@ -224,6 +248,13 @@ in private photos), first-load failures retrying, a silent stream reopening,
 the saved copy winning over a 502 or a hanging network, a reload with no
 signal after "Map saved", and reconnecting. It
 closes the browser and the mock on exit, also on failure.
+
+`node dev/map-shots.mjs [out-dir] [watch start cards live together trail replay]`
+checks the map side of the Hesh redesign the same way, at phone size, with a
+fake `window.CorduroyApp`: Start skiing, Waiting and Cancel, the battery,
+location and stopped cards, Done for the day, a rider's card, floating chat,
+the map menu, runs and lifts, merged riders and following them, tapping a run
+or lift, and replay play/pause. Pictures go to `docs/screenshots/redesign/`.
 
 `node dev/probe.mjs <scenario> <width> <height> [rider | js:<code>]` opens one
 headless page, runs one step and prints the camera state; handy for map bugs.
@@ -268,6 +299,11 @@ What the page relies on from the app:
 - Optional `window.CorduroyApp.openStatus(resortId)`: "Runs and lifts" calls
   it to open the resort's status page in the app (which can read and share
   it). Without it the page opens `status_url` in a new tab.
+- `window.CorduroyApp` recording calls and `window.Corduroy.onTrackerState(json)`:
+  every name, argument and the state's fields are listed at the top of
+  `src/nativeApp.ts`. Start skiing always calls `start()`; the app opens Setup
+  itself when it needs to. Without `CorduroyApp` (a plain browser) there is no
+  Start card and the map is for watching.
 
 ## Resort packages
 

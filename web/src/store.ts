@@ -1,6 +1,10 @@
 // App state: one plain object, change listeners batched per animation frame.
 import type { DayStats, Event, LastSeen, Media, Me, Message, ResortPackage, ResortSummary, Rider, Segment, Track, Trip } from './api';
 import type { StreamStatus } from './stream';
+import type { TrackerUiState } from './nativeApp';
+import type { components } from './generated/api';
+
+export type Tunables = components['schemas']['Tunables'];
 
 export interface RiderTrack {
   t: number[];
@@ -11,7 +15,26 @@ export interface RiderTrack {
 }
 
 export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
-export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group' | 'status';
+/**
+ * What is open over the map. Map side: 'chat' (typing in the floating chat),
+ * 'menu' (map menu), 'status' (runs and lifts), 'trail' (a tapped run or
+ * lift), 'stop' (Done for the day?). Entry side (ui/EntryScreens.tsx):
+ * 'join', 'you', 'group', 'days', 'invite', 'watch-menu', 'garmin', 'summary', 'compare'.
+ */
+export type Panel = null | 'chat' | 'menu' | 'status' | 'trail' | 'stop'
+  | 'join' | 'you' | 'group' | 'days'
+  // entry screens (ui/EntryScreens.tsx)
+  | 'invite' | 'watch-menu' | 'garmin' | 'summary' | 'compare';
+
+/** A run or lift tapped on the map (TrailCard). */
+export interface TrailPick {
+  kind: 'run' | 'lift';
+  osmId: string | null;
+  name: string;
+  difficulty: string | null;
+  /** first and last coordinate, for "Get there on" and the highlight */
+  coords: [number, number][];
+}
 
 export interface ChatItem extends Message {
   /** sent from here and not confirmed yet */
@@ -76,6 +99,20 @@ export interface State {
   panel: Panel;
   viewer: string | null;
   toast: string | null;
+  /** inside the Android app: the tracker's state, from window.Corduroy.onTrackerState */
+  tracker: TrackerUiState | null;
+  /** the server's tunables (battery levels, fix rates), when known */
+  tunables: Tunables | null;
+  /** riders the camera follows (one rider, or a group tapped on the map) */
+  followIds: string[];
+  /** a run or lift tapped on the map */
+  trail: TrailPick | null;
+  /** closed runs hidden on the map (remembered on this device) */
+  hideClosed: boolean;
+  /** replay is playing */
+  playing: boolean;
+  /** recording cards already acknowledged ("Got it", "OK"), by key */
+  dismissed: Set<string>;
   /** bumps when tracks change other than by new points at the end (redraw all) */
   tracksRev: number;
   /** bumps when live points were appended (redraw only the recent tail) */
@@ -129,6 +166,13 @@ export const state: State = {
   panel: null,
   viewer: null,
   toast: null,
+  tracker: null,
+  tunables: null,
+  followIds: [],
+  trail: null,
+  hideClosed: (() => { try { return localStorage.getItem('corduroy.hideClosed') === '1'; } catch { return false; } })(),
+  playing: false,
+  dismissed: new Set(),
   tracksRev: 0,
   tailRev: 0,
 };
