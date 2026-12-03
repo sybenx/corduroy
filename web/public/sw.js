@@ -206,7 +206,7 @@ self.addEventListener('fetch', (event) => {
     })());
     return;
   }
-  if (p === '/api/trips' || p === '/api/group' || p === '/api/me' || p === '/api/messages' || (/^\/api\/trips\/[^/]+\/days\/[^/]+$/.test(p) && !url.searchParams.has('since'))) {
+  if (p === '/api/trips' || p === '/api/resorts' || p === '/api/group' || p === '/api/me' || p === '/api/messages' || (/^\/api\/trips\/[^/]+\/days\/[^/]+$/.test(p) && !url.searchParams.has('since'))) {
     event.respondWith(networkFirst(event, req, DATA));
   }
 });

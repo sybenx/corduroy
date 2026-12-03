@@ -46,6 +46,19 @@ export function dayName(date: string, today: string | null, style: 'short' | 'lo
     : { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
+const md = (d: string, o: Intl.DateTimeFormatOptions) => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { ...o, timeZone: 'UTC' });
+
+/** "Dec 7 to 12", "Dec 28 to Jan 3", "Dec 7"; the year only when it isn't this one. */
+export function rangeLabel(start: string, end: string, today?: string | null): string {
+  const year = (today ?? new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const otherYear = start.slice(0, 4) !== year || end.slice(0, 4) !== year;
+  const crossYear = start.slice(0, 4) !== end.slice(0, 4);
+  if (start === end) return md(start, { month: 'short', day: 'numeric', ...(otherYear ? { year: 'numeric' } : {}) });
+  const a = md(start, { month: 'short', day: 'numeric', ...(crossYear ? { year: 'numeric' } : {}) });
+  const b = start.slice(0, 7) === end.slice(0, 7) ? md(end, { day: 'numeric' }) : md(end, { month: 'short', day: 'numeric' });
+  return `${a} to ${b}${otherYear ? `, ${end.slice(0, 4)}` : ''}`;
+}
+
 export function minutes(ms: number): string {
   const m = Math.max(1, Math.round(ms / 60000));
   if (m < 60) return `${m} min`;

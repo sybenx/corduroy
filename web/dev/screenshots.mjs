@@ -20,9 +20,9 @@ mkdirSync(OUT, { recursive: true });
 let mock = null;
 let browser = null;
 
-async function startMock(scenario) {
+async function startMock(scenario, extra = {}) {
   mock = spawn(process.execPath, [join(here, 'mock-server.mjs')], {
-    env: { ...process.env, PORT: String(PORT), MOCK_SCENARIO: scenario, MOCK_PING_MS: '1500', MOCK_DAY_UPDATED_MS: '4000', MOCK_LIVE_MEDIA_MS: '600000' },
+    env: { ...process.env, PORT: String(PORT), MOCK_SCENARIO: scenario, MOCK_PING_MS: '1500', MOCK_DAY_UPDATED_MS: '4000', MOCK_LIVE_MEDIA_MS: '600000', ...extra },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve, reject) => {
@@ -341,6 +341,78 @@ try {
       await startMock('full');
       await page.waitForSelector('.pill.live', { timeout: 45_000 }).then(() => ok(true, 'back to Live after the server returns'), () => ok(false, 'back to Live after the server returns'));
     });
+  }
+
+  if (want('trips')) {
+    // Trips build themselves (contract 0.5): the picker lists trips and their ride days.
+    let tripCalls = 0;
+    await session('phone', PHONE, '/', async (page, shot) => {
+      const t0 = Date.now();
+      while (tripCalls < 2 && Date.now() - t0 < 15_000) await page.waitForTimeout(250);
+      const again = tripCalls >= 2;
+      ok(again, `day_updated fetches the trip list again (${tripCalls} fetches)`);
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
+      await page.locator('.topbar-text').click();
+      await page.waitForSelector('.popover .trip', { timeout: 5000 });
+      const trips = await page.locator('.popover .trip').count();
+      const juniper = await page.locator('.popover .trip', { hasText: 'Juniper Ridge' }).locator('.day-row').allTextContents();
+      const cedar = await page.locator('.popover .trip', { hasText: 'Cedar Basin' }).locator('.day-row').count();
+      ok(trips === 2 && juniper.some((t) => t.includes('Today')) && juniper.some((t) => t.includes('Yesterday')) && cedar === 2, `the picker lists both trips with their ride days (${trips} trips)`);
+      await shot('trips', 400);
+      await page.locator('.popover .trip', { hasText: 'Cedar Basin' }).locator('.day-row').first().click();
+      const opened = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(opened, 'picking a day of an older trip shows that trip');
+      await page.waitForTimeout(1500);
+      await shot('trip-past', 300);
+      await page.locator('.live-btn').click();
+      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && document.querySelector('.tl-time b')?.textContent === 'Now', null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(back, 'LIVE goes back to the trip people are on today');
+    }, { setup: (ctx) => ctx.on('request', (r) => { if (new URL(r.url()).pathname === '/api/trips') tripCalls++; }) });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
+      await page.locator('.topbar-text').click();
+      await shot('trips', 400);
+    });
+
+    // No trips yet: a calm word, resorts to look around, save one for no signal.
+    stopMock();
+    await startMock('full', { MOCK_TRIPS: 'none' });
+    await session('phone', PHONE, '/', async (page, shot, ctx) => {
+      const empty = await page.waitForSelector('.empty-text', { timeout: 15_000 }).then(() => true, () => false);
+      ok(empty && (await page.locator('.empty-text').textContent()).includes('Tap START on your phone at the resort'), 'with no trips: "Nothing yet. Tap START..."');
+      ok(await page.locator('.rchip').count() === 3, 'several resorts: a picker to look around');
+      await page.locator('.rchip', { hasText: 'Silver Fork' }).click();
+      const shown = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Silver Fork'
+        && window.corduroyMap?.querySourceFeatures('boundary').length > 0, null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(shown, 'picking a resort shows its map');
+      await shot('empty', 600);
+      await page.locator('.save-offline').click();
+      const saved = await page.waitForSelector('.save-offline.done', { timeout: 40_000 }).then(() => true, () => false);
+      ok(saved, '"Save map for offline" keeps the resort');
+      await shot('empty-saved', 300);
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: 'load' }).catch(() => {});
+      const offline = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Silver Fork'
+        && !!document.querySelector('.empty-text') && window.corduroyMap?.querySourceFeatures('boundary').length > 0, null, { timeout: 20_000 }).then(() => true, () => false);
+      ok(offline, 'with no signal the saved resort still shows');
+      await ctx.setOffline(false);
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await page.waitForSelector('.empty-text', { timeout: 15_000 });
+      await page.waitForTimeout(1200);
+      await shot('empty', 300);
+    }, { map: false });
+    stopMock();
+    await startMock('full', { MOCK_TRIPS: 'none', MOCK_RESORTS: '1' });
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.waitForSelector('.empty-text', { timeout: 15_000 });
+      const one = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge'
+        && window.corduroyMap?.querySourceFeatures('runs').length > 0, null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(one && await page.locator('.rchip').count() === 0, 'one resort: its map, no picker');
+      await shot('empty-one', 600);
+    }, { map: false });
+    stopMock();
+    await startMock('full');
   }
 
   if (want('3d')) {

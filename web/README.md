@@ -29,6 +29,19 @@ Pages:
 
 ## What the map does
 
+- **Trips build themselves** (contract 0.5): nobody enters dates. The header
+  shows the group's current trip if anyone rode today, else the most recent
+  trip. The picker under the resort name lists every trip, newest first
+  ("Juniper Ridge, Dec 1 to 2"), with its ride days (rest days left out).
+  Picking a day of an older trip shows that trip; LIVE goes back to the trip
+  people are on today. Every `day_updated` also fetches the trip list again,
+  so a new ride day or a whole new trip shows up on its own.
+- **Before any trip**: "Nothing yet. Tap START on your phone at the resort
+  and it shows up here." over the resort's map: the only resort, or a small
+  picker (from `/api/resorts`) to look around when there are several. Each
+  resort has "Save map for offline", since there is no trip yet to save it
+  automatically.
+
 - **Live is the right-hand end of the timeline.** The bottom card holds the
   time, the day's slider (chat and photo marks on it) and LIVE. The slider only
   moves when dragged. LIVE lights up when the view is in the past and jumps
@@ -70,7 +83,8 @@ localhost):
 
 - **App shell** (page, scripts, styles, label font, icons): cached on install,
   plus whatever the first visit loaded before the worker took over.
-- **Resort package**: after the map loads the package, the page fetches every
+- **Resort package**: after the map loads the shown trip's package (or on
+  "Save map for offline" before any trip), the page fetches every
   file whole (boundary, runs, lifts, terrain and imagery PMTiles) into
   `corduroy-pkg-<resort>-<version>` and asks for persistent storage. The
   worker answers the PMTiles reader's Range requests by slicing the cached
@@ -127,6 +141,8 @@ for Maya. Options:
 | `MOCK_SCENARIO=3d` | Adds made-up terrain and imagery PMTiles, built in memory at start (a few seconds). |
 | `MOCK_PROXY=http://xumbrel:7490` | Serve `dist/` but pass `/api` and `/packages` to a real server. |
 | `MOCK_PING_MS=45000` | Real ping rate (default 2 s so things move). |
+| `MOCK_TRIPS=none` | No trips yet (the "Nothing yet" screen). |
+| `MOCK_RESORTS=1` | Only Juniper Ridge (default: three resorts, two with only a boundary). |
 | `MOCK_STEP_MS=200` | Denser tracks (default one fix every 3 s), for performance checks. |
 
 `POST /dev/control` with JSON `{ "freeze": true }` (open streams go silent
@@ -143,7 +159,7 @@ npm run shots -- replay chat                # only some groups
 ```
 
 Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
-`retry`, `stream`, `sw`, `offline`, `3d`, `boundary`. Starts the mock, drives headless Chromium
+`retry`, `stream`, `sw`, `offline`, `trips`, `3d`, `boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
 width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
 others: the token handover, the day top-up after `day_updated`, LIVE and the

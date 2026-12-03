@@ -128,9 +128,11 @@ export interface paths {
         /**
          * Everything a tracker needs to run the day, in one call.
          * @description Trackers fetch this when START is tapped and whenever they come online,
-         *     and cache the last copy so START works with no signal. It carries the
-         *     active trip, the resort boundary and every tunable. Nothing in it is
-         *     specific to one resort.
+         *     and cache the last copy so START works with no signal. It carries every
+         *     resort this server has a map for (with boundary, timezone and
+         *     lifts-close) and every tunable. At START the tracker picks the resort
+         *     whose boundary plus buffer contains it; that resort governs the
+         *     session (outside rule, day over) and its id goes on pings and events.
          */
         get: operations["getTrackerConfig"];
         put?: never;
@@ -369,6 +371,23 @@ export interface paths {
         };
         /** Trips for the group, newest first, with resort and dates. */
         get: operations["listTrips"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/resorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resorts this server has maps for. Tracking works inside any of them. */
+        get: operations["listResorts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -672,18 +691,23 @@ export interface components {
             id: components["schemas"]["Id"];
             group_id: components["schemas"]["Id"];
             resort: components["schemas"]["ResortSummary"];
-            /** Format: date */
+            /**
+             * Format: date
+             * @description First ride day.
+             */
             start_date: string;
             /**
              * Format: date
-             * @description Inclusive.
+             * @description Latest ride day, inclusive; grows as the trip goes on.
              */
             end_date: string;
+            /** @description The days someone in the group rode, ascending (rest days in between are left out). */
+            days: string[];
             /**
-             * @description Relative to today in the resort's timezone.
+             * @description `current` when someone in the group rode there today (resort-local).
              * @enum {string}
              */
-            status: "upcoming" | "current" | "past";
+            status: "current" | "past";
         };
         /** @description GeoJSON Polygon or MultiPolygon geometry, WGS84, [lon, lat] order. */
         GeoJsonPolygon: {
@@ -761,11 +785,15 @@ export interface components {
         TrackerConfig: {
             rider_id: components["schemas"]["Id"];
             server_time: components["schemas"]["TimeMs"];
-            /** @description The current trip, else the next upcoming one. Absent when there is none (START then does nothing and says so). */
+            /** @description Every resort this server has a map for. START works inside any of them. */
+            resorts: components["schemas"]["TrackerResort"][];
+            /** @description The trip the rider is on today, if they already rode today. Informational. */
             trip?: components["schemas"]["Trip"];
-            /** @description The trip resort's boundary, so the tracker needs no second fetch. Absent when `trip` is. */
-            boundary?: components["schemas"]["GeoJsonPolygon"];
             tunables: components["schemas"]["Tunables"];
+        };
+        TrackerResort: {
+            resort: components["schemas"]["ResortSummary"];
+            boundary: components["schemas"]["GeoJsonPolygon"];
         };
         /**
          * @description Starting values, retuned after the test day. Trackers must not
@@ -798,14 +826,21 @@ export interface components {
          *       worse than `good_fix_accuracy_m`) and resumes Riding if it sees
          *       movement against the pause spot. After each check the tracker sends
          *       a live ping (state `paused`), so the map knows the phone is alive.
-         *     - **Day over:** lifts-close plus `day_over_after_min` on the
-         *       resort-local date, in the resort's timezone. START after that is
+         *     - **Session resort:** at START the tracker picks the resort (from
+         *       `resorts`) whose boundary plus buffer contains the rider; if several
+         *       do, the nearest boundary. That resort governs the whole session:
+         *       the outside rule, day over, and the `resort_id` sent on live pings
+         *       and `state`/`jump` events.
+         *     - **Day over:** the session resort's lifts-close plus
+         *       `day_over_after_min` on its local date, in its timezone. START after that is
          *       refused. If a phone only notices later, the `state` event's `t` is
          *       the day-over moment; the ping's `t` is when it is sent.
-         *     - **START:** refused outside boundary plus buffer (a rough fix refuses
-         *       only if it is outside by more than its own accuracy), with no
-         *       current trip, after day over, at or below `battery_stop_pct`, or
-         *       when the config's timezone or `lifts_close` cannot be read. START
+         *     - **START:** refused outside every resort's boundary plus buffer ("You're
+         *       not at a resort Corduroy has a map for"; a rough fix refuses only if
+         *       it is outside by more than its own accuracy), after the session
+         *       resort's day over, at or below `battery_stop_pct`, or when that
+         *       resort's timezone or `lifts_close` cannot be read. There is no trip
+         *       to set up first. START
          *       waits up to `start_fix_timeout_s` for a fix.
          *     - **Battery:** a rule applies at or below its percent (phones may
          *       report battery in 5% steps). While the phone is charging, neither
@@ -859,6 +894,11 @@ export interface components {
              * @default 180
              */
             stale_after_s: number;
+            /**
+             * @description Server side. Ride days at the same resort at most this many days apart belong to one trip.
+             * @default 3
+             */
+            trip_gap_days: number;
             /**
              * @description Server side. A rider whose last ping said `paused` becomes `stale`
              *     only after this long (they ping after each paused check, at most
@@ -961,6 +1001,8 @@ export interface components {
             /** @description True while the battery guardrail has dropped the fix rate. */
             low_power?: boolean;
             fault?: components["schemas"]["TrackerFault"];
+            /** @description The session resort. Lets the server file the ride day before any point arrives. */
+            resort_id?: components["schemas"]["Id"];
             /**
              * @description Latest fix inside boundary plus buffer. Required while `riding`.
              *     Otherwise send it only if it is younger than `stale_after_s` and
@@ -992,6 +1034,8 @@ export interface components {
             reason?: components["schemas"]["StopReason"];
             low_power?: boolean;
             fault?: components["schemas"]["TrackerFault"];
+            /** @description The session resort. */
+            resort_id?: components["schemas"]["Id"];
         };
         /**
          * @description Optional: the phone cannot record right now even though the rider did
@@ -1214,8 +1258,9 @@ export interface components {
         /**
          * @description One SSE `data` payload. `type` says which other fields are present:
          *
-         *     - `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (absent
-         *       when there is no current trip). Sent once on connect.
+         *     - `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (the
+         *       group's current trip with the latest data; absent when nobody rode
+         *       today). Sent once on connect.
          *     - `ping`: `ping`. A rider's new live ping, or a change in `stale`.
          *     - `event`: `event`. A jump or state change.
          *     - `media`: `media`. Sent when a preview completes, again when the
@@ -2053,6 +2098,28 @@ export interface operations {
                 content: {
                     "application/json": {
                         trips: components["schemas"]["Trip"][];
+                    };
+                };
+            };
+        };
+    };
+    listResorts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        resorts: components["schemas"]["ResortSummary"][];
                     };
                 };
             };
