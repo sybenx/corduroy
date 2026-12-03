@@ -78,7 +78,10 @@ async function session(name, ctxOpts, path, fn, { map = true, setup } = {}) {
 async function tapChip(page, rider) {
   const close = page.locator('.card.sheet .icon-btn[aria-label="Close"]');
   if (await close.count()) { await close.click(); await page.waitForTimeout(300); }
-  await page.locator('.chip', { hasText: rider }).first().click();
+  const chip = page.locator('.chip', { hasText: rider }).first();
+  // In replay, Your day and Save photos can take the strip's place: tap the dot.
+  if (await chip.waitFor({ timeout: 2000 }).then(() => true, () => false)) await chip.click();
+  else await page.locator('.rdot', { has: page.locator('.rdot-label b', { hasText: rider }) }).first().dispatchEvent('click');
 }
 /** Drag the timeline to a fraction of the day. */
 async function dragTo(page, frac) {
@@ -768,7 +771,7 @@ try {
       page.on('response', (r) => { if (r.status() === 404 && /trees/.test(r.url())) misses.push(r.url()); });
       await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 15_000 });
       await page.locator('.topbar-text').click();
-      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.locator('.en-popover .en-mountains .en-day', { hasText: 'Cedar Basin' }).click();
       await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin' && !window.corduroyMap.getSource('trees'), null, { timeout: 15_000 }).catch(() => {});
       await page.waitForTimeout(1500);
       const none = await page.evaluate(() => !window.corduroyMap.getSource('trees') && !window.corduroyMap.getLayer('trees'));
@@ -841,7 +844,8 @@ try {
       ok(updated, 'a newly shared status updates the map on its own');
     });
     // "Runs and lifts": the Android app's bridge when it is there, else a new tab.
-    await session('phone', PHONE, '/', async (page) => {
+    // (Inside the app with no token, Join covers the map, so this one has a token.)
+    await session('phone', PHONE, '/#token=dev-token', async (page) => {
       await page.waitForTimeout(1500);
       await page.locator('.ctl[title="Map"]').click();
       await page.locator('.map-menu .menu-open').click();
