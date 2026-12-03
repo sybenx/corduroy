@@ -52,7 +52,7 @@ import { lowerBound, pathDistance, topSpeed } from './stats.js';
 
 export type Src = 'phone' | 'garmin' | 'owntracks';
 export interface ProcPoint { t: number; lat: number; lon: number; alt?: number; p?: number; spd?: number; acc?: number; src: Src }
-export interface ProcEvent { t: number; type: 'jump' | 'state'; airtime_ms?: number; state?: 'riding' | 'paused' | 'stopped' }
+export interface ProcEvent { t: number; type: 'jump' | 'state'; airtime_ms?: number; state?: 'riding' | 'paused' | 'stopped' | 'waiting' }
 export interface ResortFeatures { runs: GeoJSON.FeatureCollection; lifts: GeoJSON.FeatureCollection }
 export interface ProcSegment { type: 'run' | 'lift' | 'idle'; start: number; end: number; osm_id: string | null; name: string | null; difficulty: string | null; vertical_m: number; distance_m: number; top_speed_mps: number }
 export interface ProcStats { vertical_m: number; distance_m: number; top_speed_mps: number; run_count: number; named_runs: string[]; biggest_air_ms: number | null }
@@ -170,7 +170,7 @@ function fixAltitudes(g: Grid, fixes: Fix[]): Float64Array {
 /** Stretches the phone said it was paused or stopped: silences there are rest, not riding. */
 function pausedIntervals(events: ProcEvent[]): Array<[number, number]> {
   const st = (Array.isArray(events) ? events : [])
-    .filter((e) => e && e.type === 'state' && Number.isFinite(e.t) && (e.state === 'riding' || e.state === 'paused' || e.state === 'stopped'))
+    .filter((e) => e && e.type === 'state' && Number.isFinite(e.t) && (e.state === 'riding' || e.state === 'paused' || e.state === 'stopped' || e.state === 'waiting'))
     .sort((a, b) => a.t - b.t);
   const out: Array<[number, number]> = [];
   for (let i = 0; i < st.length; i++) {

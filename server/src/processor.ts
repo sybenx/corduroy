@@ -49,7 +49,7 @@ export class Processor {
   catchUp(): number {
     const rows = this.db.prepare(
       `SELECT p.rider_id AS riderId, p.trip_id AS tripId, p.day AS day, r.group_id AS groupId
-       FROM (SELECT rider_id, trip_id, day, MAX(seq) AS s FROM points GROUP BY rider_id, trip_id, day) p
+       FROM (SELECT rider_id, trip_id, day, MAX(seq) AS s FROM points WHERE trip_id != '' GROUP BY rider_id, trip_id, day) p
        JOIN riders r ON r.id = p.rider_id
        LEFT JOIN day_stats d ON d.rider_id = p.rider_id AND d.trip_id = p.trip_id AND d.day = p.day
        WHERE d.processed_seq IS NULL OR d.processed_seq < p.s`,
@@ -134,6 +134,17 @@ export class Processor {
       this.log.error({ err, key }, 'track processing failed');
       return false;
     }
+  }
+
+  /** Processes one rider-day now, dropping its pending run. */
+  runNow(key: DayKey): boolean {
+    const id = `${key.riderId}|${key.tripId}|${key.day}`;
+    const prev = this.pending.get(id);
+    if (prev) {
+      clearTimeout(prev.timer);
+      this.pending.delete(id);
+    }
+    return this.run(key);
   }
 
   /** Runs everything pending now (tests, shutdown). */

@@ -1,7 +1,8 @@
 // GET /api/trips/{id}/days/{date}: everything the timeline needs for one day.
 import type { DB } from './db.js';
 import type { Day, DayStats, Event, LastSeen, Segment, Track } from './contract.js';
-import { eventView, lastSeenView, type EventRow, type LastSeenRow } from './ingest.js';
+import { eventView, lastSeenView, type EventRow, type Ingest, type LastSeenRow } from './ingest.js';
+import type { Filing } from './filing.js';
 import type { Store, TripRow } from './store.js';
 import { localDate } from './time.js';
 
@@ -61,10 +62,17 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
   }
   const keep = (id: string) => !statRiders || statRiders.has(id);
 
-  const segments: Segment[] = (db.prepare(
+  const allSegments = db.prepare(
     `SELECT rider_id, type, start, "end", osm_id, name, difficulty, vertical_m, distance_m, top_speed_mps FROM segments
      WHERE trip_id = @trip AND day = @day${rf} ORDER BY rider_id, idx`,
-  ).all(params) as Segment[]).filter((s) => keep(s.rider_id));
+  ).all(params) as Segment[];
+  const segments = allSegments.filter((s) => keep(s.rider_id));
+  const segsOf = new Map<string, Segment[]>();
+  for (const s of allSegments) {
+    const list = segsOf.get(s.rider_id) ?? [];
+    list.push(s);
+    segsOf.set(s.rider_id, list);
+  }
 
   const statRows = db.prepare(`SELECT * FROM day_stats WHERE trip_id = @trip AND day = @day${rf}`).all(params) as Array<{
     rider_id: string; vertical_m: number; distance_m: number; top_speed_mps: number; run_count: number; named_runs: string; biggest_air_ms: number | null; processed_until: number;
@@ -77,6 +85,7 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
     run_count: s.run_count,
     named_runs: JSON.parse(s.named_runs) as string[],
     biggest_air_ms: s.biggest_air_ms,
+    on_snow_ms: onSnowMs(segsOf.get(s.rider_id) ?? []),
   }));
 
   // Segments and stats cover data up to the least-processed rider of the day.
@@ -122,12 +131,45 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
   return day;
 }
 
-/** Today's last pings for the stream snapshot. */
-export function todaysLastSeen(db: DB, store: Store, groupId: string, tz: string, now = Date.now()): LastSeen[] {
+/** A stop between rides this long or longer (lunch) is not "on snow"; shorter ones (lift lines) are. */
+export const ON_SNOW_BREAK_MS = 15 * 60_000;
+
+/**
+ * "On snow" time from one rider's segments, in order: runs and lifts, plus
+ * idle stretches between two of them shorter than ON_SNOW_BREAK_MS.
+ */
+export function onSnowMs(segs: Array<Pick<Segment, 'type' | 'start' | 'end'>>): number {
+  let total = 0;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const len = Math.max(0, s.end - s.start);
+    if (s.type !== 'idle') { total += len; continue; }
+    const between = segs.slice(0, i).some((x) => x.type !== 'idle') && segs.slice(i + 1).some((x) => x.type !== 'idle');
+    if (between && len < ON_SNOW_BREAK_MS) total += len;
+  }
+  return total;
+}
+
+/**
+ * Today's last pings for the stream snapshot: every rider of the group who
+ * pinged today, at any resort or waiting for one. "Today" is in the timezone
+ * of the rider's session resort, else of the resort their dot is in, else
+ * `fallbackTz` (the group's current or latest trip).
+ */
+export function todaysLastSeen(db: DB, store: Store, ingest: Ingest, filing: Filing, groupId: string, fallbackTz: string | null, now = Date.now()): LastSeen[] {
   const group = store.getGroup(groupId)!;
   const tun = store.tunables(group);
-  const today = localDate(now, tz);
-  const isToday = (t: number) => localDate(t, tz) === today;
   const rows = db.prepare(`SELECT l.* FROM last_seen l JOIN riders r ON r.id = l.rider_id WHERE r.group_id = ?`).all(groupId) as LastSeenRow[];
-  return rows.filter((r) => isToday(r.t)).map((r) => lastSeenView(r, tun, now, isToday));
+  const out: LastSeen[] = [];
+  for (const row of rows) {
+    let tz = filing.resortById(row.resort_id)?.row.timezone;
+    if (!tz && row.fix) {
+      const f = JSON.parse(row.fix) as { lat: number; lon: number };
+      tz = filing.resortAt(f.lon, f.lat)?.row.timezone;
+    }
+    tz ??= fallbackTz ?? 'UTC';
+    if (localDate(row.t, tz) !== localDate(now, tz)) continue;
+    out.push(ingest.view(row, tun, now));
+  }
+  return out;
 }

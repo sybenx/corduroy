@@ -705,6 +705,53 @@ try {
     });
   }
 
+  if (want('trees')) {
+    // Woods from the package's optional trees file, in the Snow look only (contract 0.7.1).
+    const order = (page) => page.evaluate(() => {
+      const ids = window.corduroyMap.getStyle().layers.map((l) => l.id);
+      return { trees: ids.indexOf('trees'), hillshade: ids.indexOf('hillshade'), contours: ids.indexOf('contours'), runs: ids.indexOf('runs'), vis: window.corduroyMap.getLayer('trees') ? window.corduroyMap.getLayoutProperty('trees', 'visibility') : null };
+    });
+    stopMock();
+    await startMock('3d');
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.waitForFunction(() => window.corduroyMap.getLayer('trees') && window.corduroyMap.getSource('trees'), null, { timeout: 30_000 });
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.look-snow').click();
+      await page.waitForTimeout(400);
+      let o = await order(page);
+      ok(o.vis === 'visible' && o.hillshade < o.trees && o.trees < o.contours && o.contours < o.runs, `Snow: woods drawn above the shading, under contours and runs (${JSON.stringify(o)})`);
+      await page.locator('.look-sat').click();
+      await page.waitForTimeout(400);
+      o = await order(page);
+      ok(o.vis === 'none', 'Satellite: no woods drawn over the photos');
+      await page.locator('.look-snow').click();
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.toast:has-text("Map saved")', { timeout: 60_000 }).catch(() => {});
+      const cached = await page.evaluate(async () => {
+        for (const k of await caches.keys()) if (k.startsWith('corduroy-pkg-')) {
+          const reqs = await (await caches.open(k)).keys();
+          if (reqs.some((r) => r.url.includes('/trees.geojson'))) return true;
+        }
+        return false;
+      });
+      ok(cached, 'Save map for no signal keeps the woods too');
+    });
+    stopMock();
+    await startMock('full');
+    // A resort with no trees file: no woods, no request for one.
+    await session('phone', PHONE, '/', async (page) => {
+      const misses = [];
+      page.on('response', (r) => { if (r.status() === 404 && /trees/.test(r.url())) misses.push(r.url()); });
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 15_000 });
+      await page.locator('.topbar-text').click();
+      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin' && !window.corduroyMap.getSource('trees'), null, { timeout: 15_000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      const none = await page.evaluate(() => !window.corduroyMap.getSource('trees') && !window.corduroyMap.getLayer('trees'));
+      ok(none && misses.length === 0, `no trees file: no woods and no requests for one (${misses.length})`);
+    });
+  }
+
   if (want('status')) {
     // Run and lift status shared from the resort's page (contract 0.7).
     stopMock();
