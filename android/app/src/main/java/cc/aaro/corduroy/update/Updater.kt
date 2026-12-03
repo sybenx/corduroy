@@ -32,6 +32,7 @@ import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.log.DebugLog
 import cc.aaro.corduroy.tracker.Health
 import cc.aaro.corduroy.tracker.Notifications
+import cc.aaro.corduroy.tracker.TrackerService
 import cc.aaro.corduroy.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
@@ -109,8 +110,8 @@ object Updater {
 
     private val anyNetwork = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    /** On launch: check now, and every 6 hours after. */
-    fun start(context: Context) {
+    /** On launch: check now, and every 6 hours after. [again]: a new server address, ask it now. */
+    fun start(context: Context, again: Boolean = false) {
         val wm = WorkManager.getInstance(context)
         wm.enqueueUniquePeriodicWork(
             WORK_PERIODIC,
@@ -122,7 +123,7 @@ object Updater {
         )
         wm.enqueueUniqueWork(
             WORK_NOW,
-            ExistingWorkPolicy.KEEP,
+            if (again) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<UpdateWorker>()
                 .setConstraints(anyNetwork)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
@@ -232,10 +233,14 @@ object Updater {
         }
     }
 
-    /** Install the downloaded update if nothing is recording. True when it went to the system installer. */
-    fun installIfReady(context: Context): Boolean = synchronized(lock) { installLocked(context) }
+    /**
+     * Install the downloaded update if nothing is recording. Unless the rider
+     * tapped Install ([asked]), it also waits until the app is not on screen,
+     * so it never closes under their finger. True when it went to the installer.
+     */
+    fun installIfReady(context: Context, asked: Boolean = false): Boolean = synchronized(lock) { installLocked(context, asked) }
 
-    private fun installLocked(context: Context): Boolean {
+    private fun installLocked(context: Context, asked: Boolean = false): Boolean {
         val p = store(context)
         val code = p.getLong("readyCode", 0)
         if (code <= BuildConfig.VERSION_CODE) return false
@@ -247,10 +252,22 @@ object Updater {
         }
         val state = Prefs(context).session().state
         val charging = charging(context)
+        if (TrackerService.instance != null && !state.active) {
+            // START is still finding where you are, or the day is closing: look again in a bit.
+            DebugLog.log("Update $name waits: the tracker is starting or finishing")
+            installSoon(context, delayMin = 2, needsCharger = false)
+            return false
+        }
         if (!UpdateRules.mayInstallNow(state, charging)) {
             DebugLog.log("Update $name waits: the tracker is ${state.name.lowercase()}")
             set(context, Status.WAITING_FOR_STOP, name)
             if (!charging) installSoon(context, delayMin = 0, needsCharger = true) // paused on a charger counts too
+            return false
+        }
+        if (!asked && foreground && context.packageManager.canRequestPackageInstalls()) {
+            DebugLog.log("Update $name waits until the app is closed")
+            set(context, Status.WAITING_FOR_CLOSE, name)
+            installSoon(context, delayMin = 5, needsCharger = false)
             return false
         }
         if (!context.packageManager.canRequestPackageInstalls()) {
@@ -390,7 +407,7 @@ object Updater {
         val app = context.applicationContext
         thread(name = "update-install") {
             try {
-                installIfReady(app)
+                installIfReady(app, asked = true)
             } catch (e: Exception) {
                 DebugLog.log("Update install failed: ${Api.problem(e)}")
                 set(app, Status.FAILED)

@@ -37,6 +37,26 @@ Back up both files; never commit them. A debug build (signed with the Mac's
 debug key) and a release build cannot update each other; switching means
 uninstalling first, which deletes anything not yet uploaded.
 
+## Updates
+
+The app updates itself from the server (contract 0.6.2). On launch, after a
+join and about every 6 hours (any network) it asks `GET /api/app/android`;
+a higher `version_code` is downloaded into app storage, its sha256 and size
+are checked, and it goes to the system installer in a PackageInstaller
+session. The first time, the rider gets one "An update is ready. Tap to
+install." row and notification, which open the "Install unknown apps"
+switch and carry on. After that, on Android 12+, updates install silently
+(`UPDATE_PACKAGES_WITHOUT_USER_ACTION`, the app updating itself). It never
+installs while recording: it waits for the stop (plus two minutes for the
+last uploads) or for a charger while paused. The gear screen shows
+"Corduroy 0.3.2 · Up to date" or "Updating…".
+
+To publish, copy the signed release APK as `corduroy.apk` into the server's
+apk folder next to `android.json` (`{"version_code": 5, "version_name":
+"0.3.2"}`); see `server/src/android-release.ts`. Only a
+release-signed APK can update a release install. For a "newer" test build:
+`./gradlew assembleDebug -PcorduroyVersionCode=6 -PcorduroyVersionName=0.3.3`.
+
 ## Chat push (Firebase)
 
 Push is compiled in but only turns on when `app/google-services.json` exists
@@ -76,6 +96,7 @@ Use the shared `keykintest` AVD only, headless, and close it when done:
 python3 android/tools/fake_server.py                          # fake API on :7490
 python3 android/tools/emulator_route_test.py --fresh          # join, ride, pause, leave, stop
 python3 android/tools/emulator_faults_test.py                 # battery, kill, location, network, permission, reboot
+python3 android/tools/emulator_update_test.py NEWER.apk       # the first self-update, from the fake server
 adb -s emulator-5582 emu kill
 ```
 
