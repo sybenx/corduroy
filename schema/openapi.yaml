@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hesh API
-  version: 0.7.0
+  version: 0.7.1
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1360,6 +1360,12 @@ components:
         `lifts`: lifts.geojson, a FeatureCollection of LineString. Properties:
         `osm_id`, `name`, `aerialway`.
 
+        `trees`: trees.geojson, a FeatureCollection of Polygon or
+        MultiPolygon for wooded areas (OSM `natural=wood` and
+        `landuse=forest`), clipped to the boundary plus about 1 km.
+        Properties: `osm_id`, `class` (`wood` or `forest`). Optional; the map
+        draws it in the Snow view.
+
         `osm_id` is `way/<n>` or `relation/<n>`; `Segment.osm_id` uses the
         same string.
 
@@ -1379,6 +1385,7 @@ components:
         boundary: { $ref: "#/components/schemas/PackageFile" }
         runs: { $ref: "#/components/schemas/PackageFile" }
         lifts: { $ref: "#/components/schemas/PackageFile" }
+        trees: { $ref: "#/components/schemas/PackageFile" }
         terrain: { $ref: "#/components/schemas/PackageFile" }
         imagery: { $ref: "#/components/schemas/PackageFile" }
 
