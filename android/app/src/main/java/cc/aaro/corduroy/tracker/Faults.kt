@@ -94,7 +94,7 @@ class FaultWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         if (!s.state.active) return Result.success()
         val dao = TrackDb.get(applicationContext).dao()
         if (runAttemptCount == 0) {
-            val e = StateEvent(UUID.randomUUID().toString(), at, s.state, null, s.lowPower, fault)
+            val e = StateEvent(UUID.randomUUID().toString(), at, s.state, null, s.lowPower, fault, s.resortId)
             runCatching { dao.insertEvent(EventRow(e.id, e.t, Json.event(e).toString())) }
             Uploads.kickEvents(applicationContext)
         }
@@ -109,6 +109,7 @@ class FaultWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             lowPower = s.lowPower,
             fix = s.lastFix?.takeIf { now - s.lastFixAt <= stale },
             fault = fault,
+            resortId = s.resortId,
         )
         return try {
             val r = Api(prefs.server, token).live(Json.live(ping))

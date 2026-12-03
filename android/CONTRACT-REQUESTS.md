@@ -1,6 +1,6 @@
 # Contract notes from the Android app
 
-The Android tracker follows contract 0.3.3 (jumps use `jump_freefall_g`,
+The Android tracker follows contract 0.5.1 (resort picked at START; jumps use `jump_freefall_g`,
 `jump_contact_g` and `jump_max_airtime_ms`). The three tunables and the
 `fault` field requested here earlier are in the contract now. What is left:
 a few Android-side constants, and the places where Android reads the rules

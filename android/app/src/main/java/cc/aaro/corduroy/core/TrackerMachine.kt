@@ -29,6 +29,9 @@ interface TrackerPorts {
 
     fun save(s: Session)
 
+    /** Save the session resort (boundary included); null clears it. Written when it is picked or updated. */
+    fun saveResort(r: ResortInfo?)
+
     /** Wake the machine with [TrackerMachine.tick] at this UTC ms even if the phone sleeps. Null cancels. */
     fun wakeAt(t: Long?)
 
@@ -47,6 +50,9 @@ data class Session(
     val stopReason: StopReason? = null,
     val since: Long = 0,
     val startedAt: Long = 0,
+    /** The session resort, picked at START (contract 0.5); its full record is saved beside the session. */
+    val resortId: String? = null,
+    val resortName: String = "",
     /** Resort-local ski day this session belongs to, YYYY-MM-DD. */
     val skiDate: String = "",
     val dayOverAt: Long = 0,
@@ -112,6 +118,10 @@ class TrackerMachine(
     var config: TrackerConfig? = null
         private set
 
+    /** The session resort: governs the outside rule and day over until the session ends. */
+    var resort: ResortInfo? = null
+        private set
+
     private val t: Tunables get() = config?.tunables ?: Tunables()
 
     /** Latest barometer reading (fed while GPS is on). Not persisted. */
@@ -123,17 +133,27 @@ class TrackerMachine(
 
     private fun recordable(fix: Fix) = fix.acc == null || fix.acc <= t.recordMaxAccuracyM
 
-    /** Meters past boundary plus buffer (0 or less means inside); null when there is no boundary. */
-    fun pastEdgeM(cfg: TrackerConfig, fix: Fix): Double? {
-        val area = cfg.area ?: return null
-        return area.distanceOutsideM(fix.lat, fix.lon) - (cfg.trip?.bufferM ?: 0.0)
+    /** Meters past the session resort's boundary plus buffer; null without one. */
+    private fun pastEdgeM(fix: Fix): Double? = resort?.pastEdgeM(fix.lat, fix.lon)
+
+    /**
+     * The resort a fix is at: one whose boundary plus buffer contains it (a
+     * rough fix counts when it is outside by no more than its own accuracy);
+     * if several do, the one whose boundary is nearest. Null when none does.
+     */
+    fun pickResort(cfg: TrackerConfig, fix: Fix): ResortInfo? {
+        val good = isGood(fix, cfg.tunables)
+        return cfg.resorts
+            .mapNotNull { r -> r.area?.let { r to it.distanceOutsideM(fix.lat, fix.lon) } }
+            .filter { (r, d) -> val past = d - r.bufferM; if (good) past <= 0 else past <= (fix.acc ?: 0.0) }
+            .minByOrNull { (_, d) -> d }
+            ?.first
     }
 
-    fun dayPlan(cfg: TrackerConfig, now: Long): DayPlan? {
-        val trip = cfg.trip ?: return null
-        val zone = DayRules.zone(trip.timezone) ?: return null
-        val close = DayRules.close(trip.liftsClose) ?: return null
-        val after = cfg.tunables.dayOverAfterMin
+    fun dayPlan(r: ResortInfo, now: Long, tun: Tunables = t): DayPlan? {
+        val zone = DayRules.zone(r.timezone) ?: return null
+        val close = DayRules.close(r.liftsClose) ?: return null
+        val after = tun.dayOverAfterMin
         val day = DayRules.skiDay(now, close, zone, after)
         return DayPlan(zone, close, day, DayRules.dayOverAt(day, close, zone, after))
     }
@@ -154,18 +174,8 @@ class TrackerMachine(
 
     /** Checks that need no location. Null when START may go ahead. */
     fun startBlocker(cfg: TrackerConfig?, now: Long = clock.now()): String? {
-        if (cfg == null) return "Can't reach the server yet. Connect once to get today's plan."
-        val trip = cfg.trip ?: return "No trip is planned right now."
-        if (cfg.area == null) return "Can't read the ${trip.resortName} area yet. Ask whoever set up the trip to check it."
-        val plan = dayPlan(cfg, now)
-            ?: return "Can't read when ${trip.resortName} closes. Ask whoever set up the trip to check it."
-        val start = DayRules.parseDate(trip.startDate)
-        val end = DayRules.parseDate(trip.endDate)
-        if (start != null && plan.skiDay.isBefore(start)) {
-            return "Your ${trip.resortName} trip starts ${DayRules.dateText(start)}."
-        }
-        if (end != null && plan.skiDay.isAfter(end)) return "Your ${trip.resortName} trip has ended."
-        if (now >= plan.dayOverAt) return "Lifts are closed for today. START works again tomorrow."
+        if (cfg == null) return "Can't reach the server yet. Connect once to get the resort maps."
+        if (cfg.resorts.none { it.area != null }) return "Corduroy has no resort maps yet."
         val b = battery.read()
         if (b != null && !b.charging && b.percent <= cfg.tunables.batteryStopPct) {
             return "Battery is at ${b.percent}%. Charge it a bit, then tap START."
@@ -179,16 +189,16 @@ class TrackerMachine(
         if (session.state.active) return StartResult.Started
         startBlocker(cfg, now)?.let { return refuse(it) }
         cfg!!
-        val trip = cfg.trip!!
         if (fix == null) return refuse("Couldn't find your location. Try again outside.")
-        val past = pastEdgeM(cfg, fix)!!
-        val good = isGood(fix, cfg.tunables)
-        // A rough fix refuses only when it is outside by more than its own accuracy.
-        if (if (good) past > 0 else past > (fix.acc ?: 0.0)) {
-            return refuse("START works once you're at ${trip.resortName}. You're ${distanceText(past)} away.")
-        }
+        val r = pickResort(cfg, fix) ?: return refuse("You're not at a resort Corduroy has a map for.")
+        val plan = dayPlan(r, now, cfg.tunables)
+            ?: return refuse("Can't read when ${r.name} closes. Ask whoever runs Corduroy to check it.")
+        if (now >= plan.dayOverAt) return refuse("Lifts are closed for today at ${r.name}. START works again tomorrow.")
         config = cfg
-        val plan = dayPlan(cfg, now)!!
+        resort = r
+        ports.saveResort(r)
+        val good = isGood(fix, cfg.tunables)
+        val past = r.pastEdgeM(fix.lat, fix.lon) ?: Double.MAX_VALUE
         val b = battery.read()
         val keepIt = past <= 0 && (fix.acc == null || fix.acc <= cfg.tunables.recordMaxAccuracyM)
         session = Session(
@@ -196,6 +206,8 @@ class TrackerMachine(
             reason = "Started",
             since = now,
             startedAt = now,
+            resortId = r.id,
+            resortName = r.name,
             skiDate = plan.skiDay.toString(),
             dayOverAt = plan.dayOverAt,
             lowPower = b != null && !b.charging && b.percent <= t.batteryLowPct,
@@ -206,7 +218,7 @@ class TrackerMachine(
             lastFixAt = if (keepIt) now else 0,
             lastBattery = b?.percent,
         )
-        ports.log("START at ${trip.resortName}; day over at ${DayRules.clockText(session.dayOverAt, plan.zone)}")
+        ports.log("START at ${r.name}; day over at ${DayRules.clockText(session.dayOverAt, plan.zone)}")
         if (keepIt) ports.record(fix)
         ports.motion(false)
         ports.gps(true, interval())
@@ -232,10 +244,9 @@ class TrackerMachine(
         val s = session
         if (!s.state.active) return
         if (s.state == TrackerState.PAUSED && !s.checking) return
-        val cfg = config ?: return
         val now = clock.now()
         fix.p?.let { pressureNow = it }
-        val past = pastEdgeM(cfg, fix)
+        val past = pastEdgeM(fix)
         val inside = past != null && past <= 0
         val good = isGood(fix)
 
@@ -364,34 +375,41 @@ class TrackerMachine(
     }
 
     /**
-     * A newer config arrived. While tracking, one without a usable trip,
-     * boundary or closing time is ignored (the day keeps the one it started
-     * with) and only its tunables are taken.
+     * A newer config arrived. Its tunables always apply. While tracking, the
+     * session resort is refreshed from it only when it carries that resort
+     * with a usable boundary, zone and closing time; otherwise the day keeps
+     * the one it started with.
      */
     fun updateConfig(cfg: TrackerConfig) {
         val old = config
+        config = cfg
         val s = session
-        val now = clock.now()
-        if (s.state.active && !ConfigRules.usable(cfg)) {
-            ports.log("New settings have no usable trip or area; keeping today's")
-            config = (old ?: cfg).copy(tunables = cfg.tunables, serverTime = cfg.serverTime)
-        } else {
-            config = cfg
-        }
         if (!s.state.active) return
-        val c = config!!
-        val trip = c.trip
-        val zone = trip?.let { DayRules.zone(it.timezone) }
-        val close = trip?.let { DayRules.close(it.liftsClose) }
+        val now = clock.now()
+        val fresh = cfg.resorts.firstOrNull { it.id == s.resortId }
+        if (fresh != null && fresh.usable) {
+            if (fresh.boundaryJson != resort?.boundaryJson || fresh.liftsClose != resort?.liftsClose ||
+                fresh.timezone != resort?.timezone || fresh.bufferM != resort?.bufferM
+            ) {
+                ports.log("Map of ${fresh.name} updated")
+                ports.saveResort(fresh)
+            }
+            resort = fresh
+        } else {
+            ports.log("New settings don't carry a usable ${s.resortName}; keeping today's")
+        }
+        val r = resort
+        val zone = r?.let { DayRules.zone(it.timezone) }
+        val close = r?.let { DayRules.close(it.liftsClose) }
         val day = DayRules.parseDate(s.skiDate)
         if (zone != null && close != null && day != null) {
             val over = DayRules.dayOverAt(day, close, zone, t.dayOverAfterMin)
             if (over != s.dayOverAt) {
-                session = s.copy(dayOverAt = over)
+                session = session.copy(dayOverAt = over)
                 ports.log("Day over moved to ${DayRules.clockText(over, zone)}")
             }
         }
-        if (old?.tunables != c.tunables) {
+        if (old?.tunables != cfg.tunables) {
             ports.log("New settings from the server")
             if (session.state == TrackerState.RIDING || session.checking) {
                 ports.gps(true, if (session.checking) t.fixIntervalMs else interval())
@@ -401,17 +419,22 @@ class TrackerMachine(
         checkStops(now)
     }
 
-    /** Pick up a saved session after the process or the phone restarted. */
-    fun restore(cfg: TrackerConfig?, saved: Session) {
+    /**
+     * Pick up a saved session after the process or the phone restarted. The
+     * session resort comes back from [savedResort] (saved at START), else
+     * from [cfg] by id. Without a usable one nothing counts as inside, so
+     * nothing is recorded or sent until a config carrying it arrives.
+     */
+    fun restore(cfg: TrackerConfig?, saved: Session, savedResort: ResortInfo? = null) {
         config = cfg
         session = saved
+        resort = savedResort?.takeIf { it.id == saved.resortId }
+            ?: cfg?.resorts?.firstOrNull { it.id == saved.resortId }
         if (!saved.state.active) return
         val now = clock.now()
         ports.log("Picked up ${saved.state.wire} after a restart")
-        if (!ConfigRules.usable(cfg)) {
-            // Same guard as updateConfig: without a usable boundary nothing counts as inside,
-            // so nothing is recorded or sent until a usable config arrives.
-            ports.log("Saved settings have no usable trip or area; recording waits for new ones")
+        if (resort?.usable != true) {
+            ports.log("No usable map of ${saved.resortName.ifBlank { "the resort" }}; recording waits for new settings")
         }
         if (checkStops(now)) return
         when (saved.state) {
@@ -590,17 +613,17 @@ class TrackerMachine(
         val s = session
         // A day-over noticed late is reported at the day-over moment.
         val endedAt = if (reason == StopReason.DAY_OVER && s.dayOverAt in 1 until now) s.dayOverAt else now
-        val resort = config?.trip?.resortName ?: "the resort"
+        val place = resort?.name ?: s.resortName.ifBlank { "the resort" }
         val (screen, title, text) = when (reason) {
             StopReason.BOUNDARY -> Triple(
-                "You left $resort",
-                "Tracking ended: you left $resort",
+                "You left $place",
+                "Tracking ended: you left $place",
                 "Still skiing? Open Corduroy and tap START.",
             )
             StopReason.DAY_OVER -> Triple(
                 "Lifts are closed for today",
                 "Tracking ended for today",
-                "Lifts are closed at $resort. See you tomorrow.",
+                "Lifts are closed at $place. See you tomorrow.",
             )
             StopReason.USER -> Triple("You tapped STOP", "", "")
             StopReason.LOW_BATTERY -> Triple(
@@ -667,6 +690,7 @@ class TrackerMachine(
                 reason = if (s.state == TrackerState.STOPPED) s.stopReason else null,
                 lowPower = s.lowPower,
                 fault = fault,
+                resortId = s.resortId,
             ),
         )
     }
@@ -691,6 +715,7 @@ class TrackerMachine(
                 lowPower = s.lowPower,
                 fix = fix,
                 fault = if (s.state.active) s.fault else null,
+                resortId = s.resortId,
             ),
         )
         session = s.copy(lastLiveAt = now)

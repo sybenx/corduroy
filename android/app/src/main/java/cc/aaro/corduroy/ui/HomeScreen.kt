@@ -208,15 +208,12 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 Text(prefs.groupName ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
             }
-            val trip = config?.trip
-            Text(
-                if (trip != null) {
-                    val a = DayRules.parseDate(trip.startDate)
-                    val b = DayRules.parseDate(trip.endDate)
-                    "${trip.resortName}" + if (a != null && b != null) ", ${DayRules.dateText(a)} to ${DayRules.dateText(b)}" else ""
-                } else if (config == null) "Connect once to get your trip" else "No trip planned right now",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // No trip to set up: START works at any resort with a map. While tracking, say which one.
+            if (s.state.active && s.resortName.isNotBlank()) {
+                Text("At ${s.resortName}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (config == null) {
+                Text("Connect once to get the resort maps", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
             // State
             Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
@@ -235,7 +232,7 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                         starting -> "Finding where you are..."
                         interrupted && !check.location -> "Corduroy can't see your location. Tap Set up."
                         interrupted -> "Your phone paused Corduroy. It picks up again in a moment."
-                        s.state == TrackerState.OFF -> "Tap START when you get to the mountain. It records all day on its own."
+                        s.state == TrackerState.OFF -> "Tap START at the mountain. It records all day on its own."
                         else -> s.reason
                     }
                     Text(reason, color = MaterialTheme.colorScheme.onSurfaceVariant)

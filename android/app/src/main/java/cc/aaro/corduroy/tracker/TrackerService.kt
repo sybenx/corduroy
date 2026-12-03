@@ -275,7 +275,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         if (ready) return
         ready = true
         prefs.reportedFault = null
-        machine.restore(prefs.config(), prefs.session())
+        machine.restore(prefs.config(), prefs.session(), prefs.sessionResort())
         afterActive()
         publish()
     }
@@ -348,7 +348,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             main.post {
                 val fix = loc?.let(::toFix)
                 if (fix != null) DebugLog.log("START ${if (fresh) "fresh" else "recent"} fix: acc ${fix.acc?.toInt()} m")
-                val outside = fix != null && cfg != null && (machine.pastEdgeM(cfg, fix) ?: 0.0) > 0
+                val outside = fix != null && cfg != null && machine.pickResort(cfg, fix) == null
                 if (!fresh && outside && deadline - System.currentTimeMillis() > 3000) {
                     locateAndStart(cfg, fresh = true, deadline = deadline)
                     return@post
@@ -460,6 +460,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         DebugLog.log("Jump: ${airtimeMs} ms in the air")
         val id = UUID.randomUUID().toString()
         val json = org.json.JSONObject().put("id", id).put("t", takeoff).put("type", "jump").put("airtime_ms", airtimeMs)
+        machine.session.resortId?.let { json.put("resort_id", it) }
         val dao = TrackDb.get(this).dao()
         io.launch {
             runCatching { dao.insertEvent(EventRow(id, takeoff, json.toString())) }
@@ -539,7 +540,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 if (cfg.serverTime > 0 && kotlin.math.abs(skew) > 120_000) {
                     DebugLog.log("Phone clock is off by ${skew / 1000} s from the server")
                 }
-                DebugLog.log("Got settings from the server (trip: ${cfg.trip?.resortName ?: "none"})")
+                DebugLog.log("Got settings from the server (${cfg.resorts.size} resort maps)")
                 cfg
             } else {
                 DebugLog.log("Settings fetch failed: HTTP ${r.code} ${r.errorCode() ?: ""}")
@@ -632,6 +633,10 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
     override fun save(s: Session) {
         prefs.saveSession(s)
         publish()
+    }
+
+    override fun saveResort(r: cc.aaro.corduroy.core.ResortInfo?) {
+        prefs.sessionResortJson = r?.let { Json.resort(it) }
     }
 
     override fun wakeAt(t: Long?) = Alarms.set(this, t)

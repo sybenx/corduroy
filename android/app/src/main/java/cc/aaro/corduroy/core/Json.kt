@@ -10,28 +10,45 @@ object Json {
 
     fun parseConfig(text: String): TrackerConfig {
         val o = JSONObject(text)
-        val tripO = o.optJSONObject("trip")
-        val trip = tripO?.let { t ->
-            val r = t.getJSONObject("resort")
-            TripInfo(
-                tripId = t.getString("id"),
-                resortName = r.getString("name"),
-                timezone = r.getString("timezone"),
-                liftsClose = r.getString("lifts_close"),
-                bufferM = r.optDouble("buffer_m", 0.0),
-                startDate = t.getString("start_date"),
-                endDate = t.getString("end_date"),
-            )
+        val list = o.optJSONArray("resorts") ?: JSONArray()
+        val resorts = (0 until list.length()).mapNotNull { i ->
+            val tr = list.optJSONObject(i) ?: return@mapNotNull null
+            val r = tr.optJSONObject("resort") ?: return@mapNotNull null
+            val boundary = tr.optJSONObject("boundary") ?: JSONObject()
+            resort(r, boundary)
         }
-        val area = o.optJSONObject("boundary")?.let { runCatching { parseArea(it) }.getOrNull() }
         return TrackerConfig(
             riderId = o.optString("rider_id"),
             serverTime = o.optLong("server_time"),
-            trip = trip,
-            area = area,
+            resorts = resorts,
             tunables = parseTunables(o.optJSONObject("tunables") ?: JSONObject()),
         )
     }
+
+    private fun resort(r: JSONObject, boundary: JSONObject) = ResortInfo(
+        id = r.optString("id"),
+        name = r.optString("name"),
+        timezone = r.optString("timezone"),
+        liftsClose = r.optString("lifts_close"),
+        bufferM = r.optDouble("buffer_m", 0.0),
+        boundaryJson = boundary.toString(),
+        area = runCatching { parseArea(boundary) }.getOrNull(),
+    )
+
+    /** The session resort, saved beside the session (contract shape: ResortSummary fields plus boundary). */
+    fun resort(r: ResortInfo): String = JSONObject().apply {
+        put("id", r.id)
+        put("name", r.name)
+        put("timezone", r.timezone)
+        put("lifts_close", r.liftsClose)
+        put("buffer_m", r.bufferM)
+        put("boundary", JSONObject(r.boundaryJson))
+    }.toString()
+
+    fun parseResort(text: String): ResortInfo? = runCatching {
+        val o = JSONObject(text)
+        resort(o, o.optJSONObject("boundary") ?: JSONObject())
+    }.getOrNull()
 
     fun parseTunables(o: JSONObject): Tunables {
         val d = Tunables()
@@ -101,6 +118,7 @@ object Json {
         if (p.state == TrackerState.STOPPED) p.reason?.let { put("reason", it.wire) }
         put("low_power", p.lowPower)
         p.fault?.let { put("fault", it.wire) }
+        p.resortId?.let { put("resort_id", it) }
         p.fix?.let { put("fix", point(it)) }
     }
 
@@ -112,6 +130,7 @@ object Json {
         if (e.state == TrackerState.STOPPED) e.reason?.let { put("reason", it.wire) }
         put("low_power", e.lowPower)
         e.fault?.let { put("fault", it.wire) }
+        e.resortId?.let { put("resort_id", it) }
     }
 
     // ------------------------------------------------------------------ session (local only)
@@ -122,6 +141,8 @@ object Json {
         s.stopReason?.let { put("stopReason", it.wire) }
         put("since", s.since)
         put("startedAt", s.startedAt)
+        s.resortId?.let { put("resortId", it) }
+        put("resortName", s.resortName)
         put("skiDate", s.skiDate)
         put("dayOverAt", s.dayOverAt)
         put("lowPower", s.lowPower)
@@ -157,6 +178,8 @@ object Json {
             stopReason = StopReason.fromWire(o.optString("stopReason", "")),
             since = o.optLong("since"),
             startedAt = o.optLong("startedAt"),
+            resortId = if (o.has("resortId")) o.getString("resortId") else null,
+            resortName = o.optString("resortName"),
             skiDate = o.optString("skiDate", o.optString("localDate")),
             dayOverAt = o.optLong("dayOverAt"),
             lowPower = o.optBoolean("lowPower"),

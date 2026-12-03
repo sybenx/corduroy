@@ -38,12 +38,16 @@ class GeoAndJsonTest {
         assertTrue(a.contains(1.005, 1.005))
     }
 
-    @Test fun configParsesContractShapeAndExtras() {
+    @Test fun configParsesTheResortList() {
         val text = """
             {"rider_id":"r1","server_time":1765000000000,
-             "trip":{"id":"t1","group_id":"g1","start_date":"2026-12-06","end_date":"2026-12-12","status":"current",
+             "resorts":[
+               {"resort":{"id":"x","name":"Test Peak","timezone":"America/Boise","lifts_close":"16:00","buffer_m":500,"package_version":"1"},
+                "boundary":$square},
+               {"resort":{"id":"y","name":"Broken","timezone":"America/Boise","lifts_close":"16:00","buffer_m":0,"package_version":"1"},
+                "boundary":{"type":"Polygon","coordinates":"nope"}}],
+             "trip":{"id":"t1","group_id":"g1","start_date":"2026-12-06","end_date":"2026-12-06","days":["2026-12-06"],"status":"current",
                "resort":{"id":"x","name":"Test Peak","timezone":"America/Boise","lifts_close":"16:00","buffer_m":500,"package_version":"1"}},
-             "boundary":$square,
              "tunables":{"fix_interval_ms":1000,"pause_after_still_s":120,"outside_stop_s":300,"outside_min_accuracy_m":50,
                "day_over_after_min":90,"live_interval_s":45,"stale_after_s":180,"battery_low_pct":20,
                "battery_low_fix_interval_ms":30000,"battery_stop_pct":10,"jump_min_airtime_ms":250,
@@ -51,19 +55,25 @@ class GeoAndJsonTest {
         """.trimIndent()
         val c = Json.parseConfig(text)
         assertEquals("r1", c.riderId)
-        assertEquals("Test Peak", c.trip!!.resortName)
-        assertEquals(500.0, c.trip!!.bufferM, 0.0)
-        assertNotNull(c.area)
+        assertEquals(2, c.resorts.size)
+        val peak = c.resorts[0]
+        assertEquals("Test Peak", peak.name)
+        assertEquals(500.0, peak.bufferM, 0.0)
+        assertNotNull(peak.area)
+        assertTrue(peak.usable)
+        assertNull("a boundary that can't be read leaves that resort unusable", c.resorts[1].area)
         assertEquals(600L, c.tunables.pausedCheckMaxS)
         assertEquals("optional ones fall back to the contract default", 30.0, c.tunables.moveRadiusM, 0.0)
         assertEquals(20L, c.tunables.startFixTimeoutS)
-        assertEquals(120L, c.tunables.pauseAfterStillS)
+        // The session resort saves and loads with its boundary.
+        val back = Json.parseResort(Json.resort(peak))!!
+        assertEquals(peak.id, back.id)
+        assertTrue(back.area!!.contains(45.1, -115.2))
     }
 
-    @Test fun configWithoutTrip() {
+    @Test fun configWithoutResorts() {
         val c = Json.parseConfig("""{"rider_id":"r1","server_time":1,"tunables":{"fix_interval_ms":1000}}""")
-        assertNull(c.trip)
-        assertNull(c.area)
+        assertTrue(c.resorts.isEmpty())
     }
 
     @Test fun outgoingShapesFollowTheContract() {
@@ -81,9 +91,11 @@ class GeoAndJsonTest {
         assertFalse(stop.has("fault"))
         assertEquals("day_over", stop.getString("reason"))
         assertTrue(stop.getBoolean("low_power"))
-        val ev = Json.event(StateEvent("e1", 9, TrackerState.STOPPED, StopReason.BOUNDARY, false))
+        val ev = Json.event(StateEvent("e1", 9, TrackerState.STOPPED, StopReason.BOUNDARY, false, resortId = "x"))
         assertEquals("state", ev.getString("type"))
         assertEquals("boundary", ev.getString("reason"))
+        assertEquals("x", ev.getString("resort_id"))
+        assertEquals("x", Json.live(LivePing(5, 50, TrackerState.RIDING, null, false, f, resortId = "x")).getString("resort_id"))
     }
 
     @Test fun sessionRoundTrip() {
@@ -92,6 +104,7 @@ class GeoAndJsonTest {
             ref = Fix(1, 45.0, -115.0, acc = 3.0), outsideSince = 7, outsideConfirmed = true, lastFix = Fix(2, 45.1, -115.1),
             lastBattery = 44, checking = true, nextCheckAt = 1234, checkGapS = 120, pausedNoFix = true,
             checkPressure = 751.5, fault = TrackerFault.APPROXIMATE_LOCATION, skiDate = "2026-12-07",
+            resortId = "resort-peak", resortName = "Test Peak",
         )
         assertEquals(s, Json.parseSession(Json.session(s)))
     }

@@ -178,7 +178,9 @@ def main():
     tap(find(text="START"))
     wait_for("riding event on the server", lambda: events("riding"), 60)
     find(text="Recording", timeout=20)
-    step("Recording; riding north for 15 s")
+    find(text="At Test Peak", timeout=10)
+    step("Recording at Test Peak (picked from the server's resort maps, no trip needed)")
+    step("riding north for 15 s")
     ride([(LAT0 + 0.0001 * i, LON0) for i in range(1, 16)])
     step(f"server has {len(events())} events so far")
 
@@ -228,6 +230,9 @@ def main():
 
     st = server_state()
     pings = st.get("last_live_pings") or []
+    resort_ids = {p.get("resort_id") for p in pings} | {e.get("resort_id") for e in st.get("events", [])}
+    assert len(resort_ids) == 1 and None not in resort_ids, f"every ping and event names the session resort: {resort_ids}"
+    step(f"every live ping and state event carried resort_id {next(iter(resort_ids))[:8]}")
     outside_fixes = [p for p in pings if p.get("fix") and p["fix"]["lon"] > -115.185 + 0.0026]
     assert not outside_fixes, f"a live ping carried a fix from outside: {outside_fixes[:1]}"
     print(json.dumps({k: v for k, v in st.items() if k in ("counts",)}, indent=1))

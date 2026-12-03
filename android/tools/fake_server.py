@@ -209,6 +209,20 @@ class State:
             "buffer_m": resort["buffer_m"],
             "package_version": PACKAGE_VERSION,
         }
+        # Contract 0.5: every resort with a map goes to the tracker; START picks the one it is in.
+        self.resorts = [{"resort": self.resort, "boundary": cfg["boundary"]}]
+        for extra in cfg.get("extra_resorts", []):
+            self.resorts.append({
+                "resort": {
+                    "id": make_id("resort", extra["name"]),
+                    "name": extra["name"],
+                    "timezone": extra["timezone"],
+                    "lifts_close": extra["lifts_close"],
+                    "buffer_m": extra["buffer_m"],
+                    "package_version": PACKAGE_VERSION,
+                },
+                "boundary": extra["boundary"],
+            })
         self.code_key = cfg["group_code"].strip().casefold()
         self.palette = [c.lower() for c in cfg["palette"]]
         self.riders = {}   # rider id -> Rider body, in join order
@@ -256,7 +270,7 @@ class State:
 
     def trip(self):
         today = datetime.now(self.tz).date()
-        status = "upcoming" if today < self.trip_start else "past" if today > self.trip_end else "current"
+        status = "past" if today > self.trip_end or today < self.trip_start else "current"
         return {
             "id": self.trip_id, "group_id": self.group_id, "resort": self.resort,
             "start_date": self.trip_start.isoformat(), "end_date": self.trip_end.isoformat(),
@@ -380,6 +394,10 @@ def parse_event(obj, rider_id):
     if event_id is None or not is_time(obj.get("t")) or kind not in ("jump", "state"):
         return None
     ev = {"id": event_id, "rider_id": rider_id, "t": int(obj["t"]), "type": kind}
+    if "resort_id" in obj:
+        if norm_uuid(obj.get("resort_id")) is None:
+            return None
+        ev["resort_id"] = obj["resort_id"]
     if kind == "jump":
         if not (is_int(obj.get("airtime_ms")) and obj["airtime_ms"] >= 0):
             return None
@@ -554,11 +572,11 @@ def h_me(req):
 
 
 def h_config(req):
-    out = {"rider_id": req.dev["rider_id"], "server_time": now_ms()}
+    # Contract 0.5.1: every resort with its boundary; `trip` only informational (the trip ridden today).
+    out = {"rider_id": req.dev["rider_id"], "server_time": now_ms(), "resorts": S.resorts}
     trip = S.trip()
-    if trip["status"] != "past":  # contract: no current or upcoming trip means no trip and no boundary
-        out["trip"] = trip
-        out["boundary"] = S.cfg["boundary"]
+    if trip["status"] == "current":
+        out["trip"] = dict(trip, days=[datetime.now(S.tz).date().isoformat()])
     out["tunables"] = S.cfg["tunables"]
     return jr(out)
 
@@ -594,7 +612,7 @@ def h_live(req):
         raise invalid(d)
     rider_id = req.dev["rider_id"]
     ping = {"rider_id": rider_id, "received_at": now_ms(), "t": int(b["t"]), "batt": int(b["batt"]), "state": state}
-    for key in ("reason", "low_power", "fault"):
+    for key in ("reason", "low_power", "fault", "resort_id"):
         if key in b:
             ping[key] = b[key]
     if fix:

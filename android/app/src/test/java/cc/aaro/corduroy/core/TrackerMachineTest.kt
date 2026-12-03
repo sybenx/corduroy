@@ -66,6 +66,10 @@ class FakePorts : TrackerPorts {
     override fun save(s: Session) {
         saved = s
     }
+    var savedResort: ResortInfo? = null
+    override fun saveResort(r: ResortInfo?) {
+        savedResort = r
+    }
     override fun wakeAt(t: Long?) {
         wake = t
     }
@@ -77,6 +81,9 @@ class FakePorts : TrackerPorts {
     }
     override fun newId() = "id-${ids++}"
 }
+
+/** A copy of this boundary moved east by [dLon] degrees. */
+fun Area.shifted(dLon: Double) = Area(polygons.map { poly -> poly.map { ring -> ring.map { doubleArrayOf(it[0] + dLon, it[1]) } } })
 
 class TrackerMachineTest {
 
@@ -93,8 +100,18 @@ class TrackerMachineTest {
     )
     private val tunables = Tunables() // contract defaults
     private val today = LocalDate.of(2026, 12, 7)
-    private val trip = TripInfo("trip-1", "Test Peak", TZ, "16:00", 500.0, "2026-12-06", "2026-12-12")
-    private val config = TrackerConfig("rider-1", 0, trip, area, tunables)
+    private val peakJson =
+        """{"type":"Polygon","coordinates":[[[-115.215,45.09],[-115.185,45.09],[-115.185,45.11],[-115.215,45.11],[-115.215,45.09]]]}"""
+    private val peak = ResortInfo("resort-peak", "Test Peak", TZ, "16:00", 500.0, peakJson, area)
+
+    /** A second made-up resort 50 km north, in another zone. */
+    private val ridgeJson =
+        """{"type":"Polygon","coordinates":[[[-115.215,45.54],[-115.185,45.54],[-115.185,45.56],[-115.215,45.56],[-115.215,45.54]]]}"""
+    private val ridge = ResortInfo(
+        "resort-ridge", "Other Ridge", "America/Los_Angeles", "16:00", 200.0, ridgeJson,
+        Json.parseArea(org.json.JSONObject(ridgeJson)),
+    )
+    private val config = TrackerConfig("rider-1", 0, listOf(peak), tunables)
 
     /** 9:00 am resort time on the test day. */
     private val nineAm = ZonedDateTime.of(today.atTime(9, 0), ZoneId.of(TZ)).toInstant().toEpochMilli()
@@ -159,10 +176,10 @@ class TrackerMachineTest {
         assertNotNull(ports.wake)
     }
 
-    @Test fun startOutsideIsRefusedWithDistance() {
+    @Test fun startOutsideEveryResortIsRefused() {
         val r = m.start(config, fix(lon = EAST_EDGE + 0.03)) // about 2.4 km east of the edge
         assertTrue(r is StartResult.Refused)
-        assertTrue((r as StartResult.Refused).why, r.why.contains("Test Peak") && r.why.contains("km"))
+        assertEquals("You're not at a resort Corduroy has a map for.", (r as StartResult.Refused).why)
         assertEquals(TrackerState.OFF, m.session.state)
         assertFalse(ports.gpsOn)
         assertTrue(ports.recorded.isEmpty() && ports.lives.isEmpty() && ports.events.isEmpty())
@@ -188,29 +205,86 @@ class TrackerMachineTest {
         assertTrue(m2.start(config, fix(lon = EAST_EDGE + 0.019, acc = 150.0)) is StartResult.Refused)
     }
 
-    @Test fun startNeedsATripTodayAndOpenLifts() {
+    @Test fun startNeedsAMapAndOpenLiftsButNoTrip() {
         assertTrue(m.start(null, fix()) is StartResult.Refused)
-        assertTrue(m.start(config.copy(trip = null, area = null), fix()) is StartResult.Refused)
-        val upcoming = config.copy(trip = trip.copy(startDate = "2026-12-20", endDate = "2026-12-24"))
-        val r1 = m.start(upcoming, fix()) as StartResult.Refused
-        assertTrue(r1.why, r1.why.contains("Dec 20"))
-        val past = config.copy(trip = trip.copy(startDate = "2026-11-01", endDate = "2026-11-05"))
-        assertTrue(m.start(past, fix()) is StartResult.Refused)
-        val startsToday = config.copy(trip = trip.copy(startDate = "2026-12-07"))
-        assertEquals(StartResult.Started, TrackerMachine(clock, battery, FakePorts()).start(startsToday, fix()))
+        assertTrue(m.start(config.copy(resorts = emptyList()), fix()) is StartResult.Refused)
+        // Contract 0.5: no trip to set up. Any resort with a map works, any day.
+        assertEquals(StartResult.Started, TrackerMachine(clock, battery, FakePorts()).start(config, fix()))
         clock.t = nineAm + (8 * 60 + 31) * 60_000L // 5:31 pm: lifts closed at 4:00 plus 90 min
         val r2 = m.start(config, fix()) as StartResult.Refused
-        assertTrue(r2.why, r2.why.contains("closed"))
+        assertTrue(r2.why, r2.why.contains("closed") && r2.why.contains("Test Peak"))
         assertEquals(TrackerState.OFF, m.session.state)
     }
 
     @Test fun startRefusedWhenClosingTimeOrZoneCannotBeRead() {
         // Contract 0.3.2: no fallback to UTC or 4 pm.
-        val badClose = config.copy(trip = trip.copy(liftsClose = "4pm"))
+        val badClose = config.copy(resorts = listOf(peak.copy(liftsClose = "4pm")))
         assertTrue(m.start(badClose, fix()) is StartResult.Refused)
-        val badZone = config.copy(trip = trip.copy(timezone = "Mountain/Nowhere"))
+        val badZone = config.copy(resorts = listOf(peak.copy(timezone = "Mountain/Nowhere")))
         assertTrue(m.start(badZone, fix()) is StartResult.Refused)
         assertEquals(TrackerState.OFF, m.session.state)
+    }
+
+    // ---------------------------------------------------------------- session resort (contract 0.5)
+
+    private val both = TrackerConfig("rider-1", 0, listOf(peak, ridge), tunables)
+
+    @Test fun startPicksTheResortTheRiderIsAt() {
+        assertEquals(StartResult.Started, m.start(both, fix(lat = 45.55, lon = -115.2)))
+        assertEquals("resort-ridge", m.session.resortId)
+        assertEquals("Other Ridge", m.session.resortName)
+        assertEquals(ridge, ports.savedResort)
+        // Day over in that resort's own zone: 4:00 pm plus 90 min, Los Angeles time.
+        val over = ZonedDateTime.of(today.atTime(17, 30), ZoneId.of("America/Los_Angeles")).toInstant().toEpochMilli()
+        assertEquals(over, m.session.dayOverAt)
+    }
+
+    @Test fun overlappingResortsPickTheNearestBoundary() {
+        // Inside Test Peak, and within a wide buffer of a neighbour whose edge is 1.2 km away.
+        val neighbour = ridge.copy(id = "resort-next", bufferM = 5000.0, area = area.shifted(0.03))
+        val cfg = TrackerConfig("rider-1", 0, listOf(neighbour, peak), tunables)
+        assertEquals(StartResult.Started, m.start(cfg, fix()))
+        assertEquals("resort-peak", m.session.resortId)
+    }
+
+    @Test fun resortIdGoesOnEveryPingAndEvent() {
+        m.start(both, fix())
+        feed(130) { fix() } // paused
+        m.onMotion()
+        clock.advance(1000); m.onFix(fix(lat = CLAT + 0.003)) // riding again
+        battery.percent = 15; m.onBattery(battery.read()!!) // low power: same-state event
+        m.stopByUser()
+        assertTrue(ports.lives.size >= 4 && ports.lives.all { it.resortId == "resort-peak" })
+        assertTrue(ports.events.size >= 5 && ports.events.all { it.resortId == "resort-peak" })
+        assertEquals("resort-peak", Json.live(ports.lives.last()).getString("resort_id"))
+        assertEquals("resort-peak", Json.event(ports.events.last()).getString("resort_id"))
+    }
+
+    @Test fun theSessionResortGovernsTheOutsideRule() {
+        m.start(both, fix()) // at Test Peak
+        // Drives to Other Ridge, which has a map too: still outside the session resort, so it stops.
+        feed(70) { i -> fix(lat = 45.53 + i * 0.0002) }
+        feed(400) { i -> fix(lat = 45.55, lon = -115.2 + (i % 2) * 0.0001) }
+        assertEquals(StopReason.BOUNDARY, m.session.stopReason)
+        assertTrue("nothing at the other resort was recorded", ports.recorded.all { it.lat < 45.2 })
+    }
+
+    @Test fun theSessionResortSurvivesARestartEvenIfTheMapsChange() {
+        m.start(both, fix(lat = 45.55, lon = -115.2))
+        val saved = Json.parseSession(Json.session(ports.saved!!))
+        val savedResort = Json.parseResort(Json.resort(ports.savedResort!!))!!
+        assertEquals("resort-ridge", savedResort.id)
+        // The server no longer lists Other Ridge; the session keeps the copy saved at START.
+        val ports2 = FakePorts()
+        val m2 = TrackerMachine(clock, battery, ports2)
+        m2.restore(config, saved, savedResort)
+        assertEquals("resort-ridge", m2.resort?.id)
+        clock.advance(1000); m2.onFix(fix(lat = 45.55, lon = -115.2))
+        assertEquals(1, ports2.recorded.size)
+        // A new config without it keeps it too, and still only takes the tunables.
+        m2.updateConfig(config.copy(tunables = tunables.copy(liveIntervalS = 20)))
+        assertEquals("resort-ridge", m2.resort?.id)
+        assertEquals(20L, m2.config!!.tunables.liveIntervalS)
     }
 
     @Test fun startNeedsALocationAndBattery() {
@@ -507,7 +581,7 @@ class TrackerMachineTest {
     }
 
     @Test fun nightSkiingDayOverAfterMidnightKeepsTheRightDay() {
-        val night = config.copy(trip = trip.copy(liftsClose = "23:30"))
+        val night = config.copy(resorts = listOf(peak.copy(liftsClose = "23:30")))
         // 0:30 am on Dec 8: still Dec 7's ski day, which ends at 1:00 am.
         clock.t = ZonedDateTime.of(LocalDate.of(2026, 12, 8).atTime(0, 30), ZoneId.of(TZ)).toInstant().toEpochMilli()
         started(night)
@@ -718,19 +792,19 @@ class TrackerMachineTest {
         assertTrue(m.session.outsideConfirmed)
     }
 
-    /** Review fix 4: while tracking, a config with no trip or area is ignored; no area means nothing is recordable. */
+    /** Review fix 4: while tracking, a config without a usable session resort is ignored; no area means nothing is recordable. */
     @Test fun configWithoutAreaIsIgnoredWhileTracking() {
         started()
-        m.updateConfig(config.copy(trip = null, area = null, tunables = tunables.copy(liveIntervalS = 20)))
-        assertNotNull(m.config!!.area)
+        m.updateConfig(config.copy(resorts = emptyList(), tunables = tunables.copy(liveIntervalS = 20)))
+        assertNotNull(m.resort?.area)
         assertEquals("tunables still taken", 20L, m.config!!.tunables.liveIntervalS)
         val before = ports.recorded.size
         clock.advance(1000); m.onFix(fix(lon = farEast))
         assertEquals("the old boundary still guards recording", before, ports.recorded.size)
         assertNotNull(m.session.outsideSince)
         // A garbled closing time is ignored the same way.
-        m.updateConfig(config.copy(trip = trip.copy(liftsClose = "late")))
-        assertEquals("16:00", m.config!!.trip!!.liftsClose)
+        m.updateConfig(config.copy(resorts = listOf(peak.copy(liftsClose = "late"))))
+        assertEquals("16:00", m.resort!!.liftsClose)
     }
 
     @Test fun noAreaMeansNothingIsRecorded() {
@@ -738,7 +812,7 @@ class TrackerMachineTest {
         val saved = ports.saved!!
         val ports2 = FakePorts()
         val m2 = TrackerMachine(clock, battery, ports2)
-        m2.restore(config.copy(area = null), saved)
+        m2.restore(config.copy(resorts = listOf(peak.copy(area = null))), saved)
         clock.advance(1000); m2.onFix(fix())
         assertTrue(ports2.recorded.isEmpty())
     }
@@ -796,7 +870,7 @@ class TrackerMachineTest {
         val saved = ports.saved!!
         val ports2 = FakePorts()
         val m2 = TrackerMachine(clock, battery, ports2)
-        m2.restore(config.copy(trip = null, area = null), saved)
+        m2.restore(config.copy(resorts = emptyList()), saved)
         assertEquals(TrackerState.RIDING, m2.session.state)
         clock.advance(1000); m2.onFix(fix())
         assertTrue(ports2.recorded.isEmpty())
@@ -807,13 +881,13 @@ class TrackerMachineTest {
 
     @Test fun onlyUsableConfigsAreSavedWhileTracking() {
         assertTrue(ConfigRules.usable(config))
-        assertFalse(ConfigRules.usable(config.copy(area = null)))
-        assertFalse(ConfigRules.usable(config.copy(trip = null)))
-        assertFalse(ConfigRules.usable(config.copy(trip = trip.copy(liftsClose = "4pm"))))
-        assertFalse(ConfigRules.usable(config.copy(trip = trip.copy(timezone = "Nowhere/Else"))))
-        assertFalse(ConfigRules.mayPersist(active = true, cfg = config.copy(area = null)))
+        assertFalse(ConfigRules.usable(config.copy(resorts = listOf(peak.copy(area = null)))))
+        assertFalse(ConfigRules.usable(config.copy(resorts = emptyList())))
+        assertFalse(ConfigRules.usable(config.copy(resorts = listOf(peak.copy(liftsClose = "4pm")))))
+        assertFalse(ConfigRules.usable(config.copy(resorts = listOf(peak.copy(timezone = "Nowhere/Else")))))
+        assertFalse(ConfigRules.mayPersist(active = true, cfg = config.copy(resorts = emptyList())))
         assertTrue(ConfigRules.mayPersist(active = true, cfg = config))
-        assertTrue("idle: saved anyway, START explains what's wrong", ConfigRules.mayPersist(active = false, cfg = config.copy(area = null)))
+        assertTrue("idle: saved anyway, START explains what's wrong", ConfigRules.mayPersist(active = false, cfg = config.copy(resorts = emptyList())))
     }
 
     // ---------------------------------------------------------------- nits

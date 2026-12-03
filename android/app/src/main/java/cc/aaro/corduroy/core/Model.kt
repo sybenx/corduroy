@@ -3,7 +3,7 @@ package cc.aaro.corduroy.core
 /**
  * Pure Kotlin model of the tracker. Nothing in `core` touches Android, so the
  * whole state machine runs in plain JVM unit tests with a fake clock.
- * Rules follow the `Tunables` description in contract 0.3.3.
+ * Rules follow the `Tunables` description in contract 0.5.1.
  */
 
 enum class TrackerState(val wire: String?) {
@@ -112,25 +112,35 @@ object Rules {
     const val OUTSIDE_CONFIRM_MS = 60_000L
 }
 
-/** The trip and resort the tracker runs against, from `/api/tracker/config`. */
-data class TripInfo(
-    val tripId: String,
-    val resortName: String,
+/**
+ * One resort the server has a map for (contract `TrackerResort`). START picks
+ * the one the rider is in; it then governs the whole session.
+ */
+data class ResortInfo(
+    val id: String,
+    val name: String,
     /** IANA zone of the resort. */
     val timezone: String,
     /** HH:MM, resort local time. */
     val liftsClose: String,
     val bufferM: Double,
-    /** Inclusive local dates, YYYY-MM-DD. */
-    val startDate: String,
-    val endDate: String,
-)
+    /** The boundary as GeoJSON text, so the session resort can be saved as is. */
+    val boundaryJson: String,
+    /** Parsed [boundaryJson]; null when it can't be read. */
+    val area: Area?,
+) {
+    /** Meters past boundary plus buffer (0 or less means inside); null without a usable boundary. */
+    fun pastEdgeM(lat: Double, lon: Double): Double? = area?.let { it.distanceOutsideM(lat, lon) - bufferM }
+
+    /** A boundary, a zone and a closing time that can all be read. */
+    val usable: Boolean get() = area != null && DayRules.zone(timezone) != null && DayRules.close(liftsClose) != null
+}
 
 data class TrackerConfig(
     val riderId: String,
     val serverTime: Long,
-    val trip: TripInfo?,
-    val area: Area?,
+    /** Every resort with a map. The `trip` the server may add is informational and not read. */
+    val resorts: List<ResortInfo>,
     val tunables: Tunables,
 )
 
@@ -143,6 +153,8 @@ data class LivePing(
     val lowPower: Boolean,
     val fix: Fix?,
     val fault: TrackerFault? = null,
+    /** The session resort (contract 0.5). */
+    val resortId: String? = null,
 )
 
 /** A `state` event as the contract's `EventIn`. */
@@ -153,6 +165,8 @@ data class StateEvent(
     val reason: StopReason?,
     val lowPower: Boolean,
     val fault: TrackerFault? = null,
+    /** The session resort (contract 0.5). */
+    val resortId: String? = null,
 )
 
 data class Battery(val percent: Int, val charging: Boolean)
