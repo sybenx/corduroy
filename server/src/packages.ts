@@ -1,5 +1,5 @@
 // Resort map packages: a folder per resort under <data>/packages/<id>/ with
-// boundary.geojson, runs.geojson, lifts.geojson, optional terrain and
+// boundary.geojson, runs.geojson, lifts.geojson, optional trees.geojson, terrain and
 // imagery PMTiles, and manifest.json. Served as static files.
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -10,12 +10,13 @@ import type { ResortFeatures } from './processing/index.js';
 import type { ResortRow, Store } from './store.js';
 import { isValidTimezone } from './time.js';
 
-const FILE_KEYS = ['boundary', 'runs', 'lifts', 'terrain', 'imagery'] as const;
+const FILE_KEYS = ['boundary', 'runs', 'lifts', 'trees', 'terrain', 'imagery'] as const;
 type FileKey = (typeof FILE_KEYS)[number];
 const DEFAULT_NAMES: Record<FileKey, string> = {
   boundary: 'boundary.geojson',
   runs: 'runs.geojson',
   lifts: 'lifts.geojson',
+  trees: 'trees.geojson',
   terrain: 'terrain.pmtiles',
   imagery: 'imagery.pmtiles',
 };

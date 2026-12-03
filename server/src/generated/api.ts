@@ -898,6 +898,12 @@ export interface components {
          *     `lifts`: lifts.geojson, a FeatureCollection of LineString. Properties:
          *     `osm_id`, `name`, `aerialway`.
          *
+         *     `trees`: trees.geojson, a FeatureCollection of Polygon or
+         *     MultiPolygon for wooded areas (OSM `natural=wood` and
+         *     `landuse=forest`), clipped to the boundary plus about 1 km.
+         *     Properties: `osm_id`, `class` (`wood` or `forest`). Optional; the map
+         *     draws it in the Snow view.
+         *
          *     `osm_id` is `way/<n>` or `relation/<n>`; `Segment.osm_id` uses the
          *     same string.
          *
@@ -917,6 +923,7 @@ export interface components {
             boundary: components["schemas"]["PackageFile"];
             runs: components["schemas"]["PackageFile"];
             lifts: components["schemas"]["PackageFile"];
+            trees?: components["schemas"]["PackageFile"];
             terrain?: components["schemas"]["PackageFile"];
             imagery?: components["schemas"]["PackageFile"];
         };
