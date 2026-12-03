@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -33,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -98,7 +100,7 @@ fun timeText(t: Long): String = if (t <= 0) "not yet" else SimpleDateFormat("h:m
  */
 @SuppressLint("BatteryLife")
 @Composable
-fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
+fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit, onStatus: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     val session by StatusHub.session.collectAsState()
@@ -118,6 +120,9 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
     var color by remember { mutableStateOf(prefs.riderColor ?: "#888888") }
     var avatar by remember { mutableStateOf(prefs.avatarUrl) }
     val s = session ?: prefs.session()
+    val configVersion by ConfigHub.version.collectAsState()
+    // "Runs and lifts" shows when a resort has its status page set.
+    val hasStatusPage = remember(configVersion, s.state, s.resortId) { StatusPages.pick(prefs) != null }
 
     LifecycleResumeEffect(Unit) {
         check = checks(context)
@@ -299,6 +304,12 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
                     a11y = "Open the map",
                     onClick = onMaps,
                 )
+            }
+            if (hasStatusPage) {
+                OutlinedButton(
+                    onClick = onStatus,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Runs and lifts", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface) }
             }
         }
     }

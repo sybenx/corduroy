@@ -1,0 +1,216 @@
+{
+ "Date": "2026-12-02T20:15:07.8024702-07:00",
+ "ResortId": 1,
+ "GroomingAreas": [
+  {
+   "Id": 477,
+   "Name": "Summer Terrain",
+   "Trails": [],
+   "Lifts": []
+  },
+  {
+   "Id": 336,
+   "Name": "Far Basin",
+   "Trails": [
+    {
+     "Id": 4900,
+     "Name": "Aspen - East",
+     "Difficulty": "Blue",
+     "IsOpen": false,
+     "IsGroomed": false,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": false
+    },
+    {
+     "Id": 6961,
+     "Name": "Badger Run",
+     "Difficulty": "Black",
+     "IsOpen": false,
+     "IsGroomed": false,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": false
+    },
+    {
+     "Id": 5889,
+     "Name": "Cougar Run",
+     "Difficulty": "DoubleBlack",
+     "IsOpen": false,
+     "IsGroomed": false,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": false
+    }
+   ],
+   "Lifts": [
+    {
+     "Id": 4922,
+     "Name": "Ida's Express #38",
+     "Status": "Closed",
+     "Type": "quad",
+     "SortOrder": 0,
+     "Mountain": "Far Basin",
+     "WaitTimeInMinutes": null,
+     "Capacity": 4,
+     "OpenTime": "09:00",
+     "CloseTime": "14:15"
+    },
+    {
+     "Id": 4923,
+     "Name": "Summit Express #39",
+     "Status": "Closed",
+     "Type": "quad",
+     "SortOrder": 1,
+     "Mountain": "Far Basin",
+     "WaitTimeInMinutes": null,
+     "Capacity": 4,
+     "OpenTime": "10:00",
+     "CloseTime": "14:15"
+    }
+   ]
+  },
+  {
+   "Id": 340,
+   "Name": "Front Side",
+   "Trails": [
+    {
+     "Id": 4982,
+     "Name": "Dipper - Lower",
+     "Difficulty": "Green",
+     "IsOpen": false,
+     "IsGroomed": false,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": false
+    },
+    {
+     "Id": 4986,
+     "Name": "Eagle Run",
+     "Difficulty": "Green",
+     "IsOpen": true,
+     "IsGroomed": true,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": true
+    },
+    {
+     "Id": 5008,
+     "Name": "Fox - Upper",
+     "Difficulty": "Blue",
+     "IsOpen": false,
+     "IsGroomed": false,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": false
+    },
+    {
+     "Id": 5016,
+     "Name": "Gully - Lower",
+     "Difficulty": "Blue",
+     "IsOpen": true,
+     "IsGroomed": true,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": true
+    },
+    {
+     "Id": 5034,
+     "Name": "Hawk - Lower",
+     "Difficulty": "Black",
+     "IsOpen": false,
+     "IsGroomed": false,
+     "TrailInfo": "",
+     "TrailLength": "0 (ft)",
+     "TrailType": "Skiing",
+     "IsTrailWork": false
+    }
+   ],
+   "Lifts": [
+    {
+     "Id": 5042,
+     "Name": "Ridge Quad #19",
+     "Status": "Scheduled",
+     "Type": "gondola",
+     "SortOrder": 0,
+     "Mountain": "Front Side",
+     "WaitTimeInMinutes": 0,
+     "Capacity": 12,
+     "OpenTime": "08:57",
+     "CloseTime": "15:15"
+    },
+    {
+     "Id": 5190,
+     "Name": "Valley Chair #2",
+     "Status": "Scheduled",
+     "Type": "six",
+     "SortOrder": 1,
+     "Mountain": "Front Side",
+     "WaitTimeInMinutes": null,
+     "Capacity": 6,
+     "OpenTime": "09:00",
+     "CloseTime": "15:30"
+    }
+   ]
+  }
+ ],
+ "Lifts": [
+  {
+   "Id": 4922,
+   "Name": "Ida's Express #38",
+   "Status": "Closed",
+   "Type": "quad",
+   "SortOrder": 0,
+   "Mountain": "Far Basin",
+   "WaitTimeInMinutes": null,
+   "Capacity": 4,
+   "OpenTime": "09:00",
+   "CloseTime": "14:15"
+  },
+  {
+   "Id": 4923,
+   "Name": "Summit Express #39",
+   "Status": "Closed",
+   "Type": "quad",
+   "SortOrder": 1,
+   "Mountain": "Far Basin",
+   "WaitTimeInMinutes": null,
+   "Capacity": 4,
+   "OpenTime": "10:00",
+   "CloseTime": "14:15"
+  },
+  {
+   "Id": 5042,
+   "Name": "Ridge Quad #19",
+   "Status": "Scheduled",
+   "Type": "gondola",
+   "SortOrder": 14,
+   "Mountain": "Front Side",
+   "WaitTimeInMinutes": 0,
+   "Capacity": 12,
+   "OpenTime": "08:57",
+   "CloseTime": "15:15"
+  },
+  {
+   "Id": 5190,
+   "Name": "Valley Chair #2",
+   "Status": "Scheduled",
+   "Type": "six",
+   "SortOrder": 15,
+   "Mountain": "Front Side",
+   "WaitTimeInMinutes": null,
+   "Capacity": 6,
+   "OpenTime": "09:00",
+   "CloseTime": "15:30"
+  }
+ ],
+ "ErrorDetails": null,
+ "IsSuccessful": true
+}

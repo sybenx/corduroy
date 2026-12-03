@@ -78,12 +78,20 @@ class MainActivity : ComponentActivity() {
             TrackerService.send(this, TrackerService.ACTION_RESUME)
         }
         if (StatusHub.session.value == null) StatusHub.session.value = s
-        refreshConfig(prefs)
+        ConfigHub.refresh(prefs)
     }
+}
 
-    private fun refreshConfig(prefs: Prefs) {
+object ConfigHub {
+    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** Where a tapped chat alert wants the map to open. */
+    val mapPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Fetch the tracker settings (resorts, their pages, tunables); at most once a minute unless [now]. */
+    fun refresh(prefs: Prefs, now: Boolean = false) {
         val token = prefs.token ?: return
-        if (System.currentTimeMillis() - prefs.configAt < 60_000) return
+        if (!now && System.currentTimeMillis() - prefs.configAt < 60_000) return
         thread(name = "config") {
             try {
                 val r = Api(prefs.server, token).trackerConfig(10_000)
@@ -107,13 +115,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-object ConfigHub {
-    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
-
-    /** Where a tapped chat alert wants the map to open. */
-    val mapPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-}
-
 @Composable
 fun App() {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -121,6 +122,8 @@ fun App() {
     var screen by remember { mutableStateOf(if (prefs.joined) "home" else "join") }
     val askedPath by ConfigHub.mapPath.collectAsState()
     var mapPath by remember { mutableStateOf("/") }
+    // "Runs and lifts" over whatever is open: null = closed, "" = the home screen's pick, else a resort id.
+    var statusFor by remember { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(askedPath) {
         val p = askedPath ?: return@LaunchedEffect
         if (prefs.joined) {
@@ -129,18 +132,29 @@ fun App() {
         }
         ConfigHub.mapPath.value = null
     }
-    when (screen) {
-        "join" -> JoinScreen(onJoined = { screen = "home" })
-        "map" -> {
-            BackHandler { screen = "home" }
-            key(mapPath) { MapScreen(path = mapPath, onClose = { screen = "home" }) }
+    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) {
+        when (screen) {
+            "join" -> JoinScreen(onJoined = {
+                screen = "home"
+                ConfigHub.refresh(prefs, now = true) // the resorts and their pages, right away
+            })
+            "map" -> {
+                BackHandler { screen = "home" }
+                key(mapPath) {
+                    MapScreen(path = mapPath, onClose = { screen = "home" }, onOpenStatus = { id -> statusFor = id })
+                }
+            }
+            "you" -> YouScreen(onBack = { screen = "home" }, onLeave = { screen = "join" })
+            else -> HomeScreen(
+                onMaps = { mapPath = "/"; screen = "map" },
+                onYou = { screen = "you" },
+                onJoinAgain = { screen = "join" },
+                onStatus = { statusFor = "" },
+            )
         }
-        "you" -> YouScreen(onBack = { screen = "home" }, onLeave = { screen = "join" })
-        else -> HomeScreen(
-            onMaps = { mapPath = "/"; screen = "map" },
-            onYou = { screen = "you" },
-            onJoinAgain = { screen = "join" },
-        )
+        statusFor?.let { id ->
+            key(id) { StatusScreen(resortId = id.ifEmpty { null }, onClose = { statusFor = null }) }
+        }
     }
 }
 
