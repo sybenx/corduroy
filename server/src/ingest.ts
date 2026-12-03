@@ -16,6 +16,8 @@ export const SRC = { phone: 0, garmin: 1, owntracks: 2 } as const;
 export type SrcCode = 0 | 1 | 2;
 export const SRC_NAME = ['phone', 'garmin', 'owntracks'] as const;
 
+/** An event with no resort and no ride day yet waits this long for the rider's first point. */
+const PENDING_EVENT_MS = 10 * 60_000;
 /** Events newer than this go out on the stream one by one; older ones as a day update. */
 const LIVE_EVENT_WINDOW_MS = 10 * 60_000;
 /** OwnTracks counts as moving above this speed or this far from where it stopped. */
@@ -44,6 +46,8 @@ export interface LastSeenRow {
 export interface Touched { tripId: string; day: string; riderId: string; groupId: string }
 
 export class Ingest {
+  /** Events waiting for the rider's first point of the day, by rider. */
+  private pending = new Map<string, Array<{ e: EventIn; until: number }>>();
   private insertPoint;
   private insertEvent;
   private upsertLastSeen;
@@ -120,6 +124,7 @@ export class Ingest {
       if (!this.store.getTrip(t.tripId)) touched.delete(k);
       else this.processor.schedule(t);
     }
+    if (accepted && this.pending.has(rider.id)) this.filePending(rider);
     return { accepted, duplicates, dropped, rejected, touched };
   }
 
@@ -151,7 +156,21 @@ export class Ingest {
     return result;
   }
 
-  storeEvents(rider: RiderRow, events: unknown[]): BatchResult {
+  /** Files waiting events once the rider's points have made a ride day. */
+  private filePending(rider: RiderRow): void {
+    const now = Date.now();
+    const list = (this.pending.get(rider.id) ?? []).filter((p) => p.until >= now);
+    this.pending.delete(rider.id);
+    if (list.length) this.storeEvents(rider, list.map((p) => p.e), new Map(list.map((p) => [p.e.id.toLowerCase(), p.until])));
+  }
+
+  /**
+   * Stores events. One without a resort, sent before the rider's first point
+   * of the day, waits up to PENDING_EVENT_MS for that point (counted as
+   * accepted) instead of being dropped. `waiting` carries the deadlines of
+   * events being filed again.
+   */
+  storeEvents(rider: RiderRow, events: unknown[], waiting?: Map<string, number>): BatchResult {
     const isEvent = validator('EventIn');
     let accepted = 0, duplicates = 0, dropped = 0, rejected = 0;
     const now = Date.now();
@@ -167,7 +186,8 @@ export class Ingest {
         if (!validTime(e.t, now)) { rejected++; continue; }
         const id = e.id.toLowerCase();
         const exists = this.db.prepare('SELECT 1 FROM events WHERE id = ?').get(id);
-        if (exists) { duplicates++; continue; }
+        const queued = !waiting && (this.pending.get(rider.id) ?? []).some((p) => p.e.id.toLowerCase() === id);
+        if (exists || queued) { duplicates++; continue; }
         // With the session resort: that resort's ride day (made if needed).
         // Without: the trip the rider has points or events in that day.
         const resort = this.filing.resortById(e.resort_id);
@@ -179,7 +199,16 @@ export class Ingest {
           const on = this.filing.riderTripOn(rider.id, rider.group_id, e.t);
           if (on) at = { tripId: on.trip.id, day: on.day };
         }
-        if (!at) { dropped++; continue; }
+        if (!at) {
+          const until = waiting?.get(id) ?? now + PENDING_EVENT_MS;
+          if (!resort && until > now) {
+            const list = this.pending.get(rider.id) ?? [];
+            list.push({ e, until });
+            this.pending.set(rider.id, list);
+            accepted++;
+          } else dropped++;
+          continue;
+        }
         const reason = e.type === 'state' && e.state === 'stopped' ? e.reason ?? null : null;
         const lowPower = e.type === 'state' && e.low_power !== undefined ? (e.low_power ? 1 : 0) : null;
         const fault = e.type === 'state' ? e.fault ?? null : null;
@@ -196,6 +225,8 @@ export class Ingest {
       this.processor.schedule(t);
       if (fresh.length < accepted) this.hub.broadcast(t.groupId, { type: 'day_updated', trip_id: t.tripId, date: t.day, rider_id: t.riderId });
     }
+    // A day filed by these events may let waiting ones in.
+    if (!waiting && touched.size && this.pending.has(rider.id)) this.filePending(rider);
     return { accepted, duplicates, dropped, rejected };
   }
 

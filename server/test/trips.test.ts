@@ -161,15 +161,31 @@ describe('trips build themselves', () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     const post = (events: object[]) => t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events } });
     // No points yet and no resort: nowhere to file.
-    let r = await post([{ id: randomUUID(), t: Date.now() - 1000, type: 'jump', airtime_ms: 400 }]);
-    expect(r.json()).toMatchObject({ accepted: 0, dropped: 1 });
-    // With the session resort: files the day.
+    // No resort and no ride day yet: it waits for the rider's first point or ride day.
+    const early = randomUUID();
+    let r = await post([{ id: early, t: Date.now() - 2000, type: 'jump', airtime_ms: 400 }]);
+    expect(r.json()).toMatchObject({ accepted: 1, dropped: 0 });
+    expect((await post([{ id: early, t: Date.now() - 2000, type: 'jump', airtime_ms: 400 }])).json()).toMatchObject({ duplicates: 1 });
+    expect(await trips()).toEqual([]);
+    // With the session resort: files the day, and the waiting jump with it.
     r = await post([{ id: randomUUID(), t: Date.now() - 1000, type: 'state', state: 'riding', resort_id: t.resort.id }]);
     expect(r.json().accepted).toBe(1);
-    expect((await trips())[0].days).toEqual([t.today]);
+    const trip = (await trips())[0];
+    expect(trip.days).toEqual([t.today]);
+    const day = (await t.app.inject(`/api/trips/${trip.id}/days/${t.today}`)).json();
+    expect(day.events.map((e: { id: string }) => e.id)).toContain(early);
     // Now the rider is on that trip: a jump without resort lands there too.
     r = await post([{ id: randomUUID(), t: Date.now() - 500, type: 'jump', airtime_ms: 400 }]);
     expect(r.json().accepted).toBe(1);
+  });
+
+  it('files a waiting event once the rider\'s first point lands', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    const id = randomUUID();
+    await t.app.inject({ method: 'POST', url: '/api/events', headers: a.auth, payload: { events: [{ id, t: noon(t.today), type: 'jump', airtime_ms: 500 }] } });
+    expect(t.ctx.db.prepare('SELECT COUNT(*) AS n FROM events').get()).toEqual({ n: 0 });
+    await send(a, [at(t.today)]);
+    expect(t.ctx.db.prepare('SELECT id FROM events').all()).toEqual([{ id }]);
   });
 
   it('shows the current trip in the tracker config and the stream snapshot only after someone rode today', async () => {

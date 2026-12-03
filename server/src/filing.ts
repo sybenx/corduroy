@@ -47,15 +47,18 @@ export type DaysListener = (groupId: string, tripId: string, days: Array<{ day: 
 
 export class Filing {
   private cache: { sig: string; list: ResortGeo[] } | null = null;
+  private sigStmt;
   /** Counts merges, so callers can drop trip ids they cached. */
   merges = 0;
   onDays: DaysListener | null = null;
 
-  constructor(private db: DB, private store: Store) {}
+  constructor(private db: DB, private store: Store) {
+    this.sigStmt = db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM resorts');
+  }
 
   /** Every resort, with geometry ready for point tests. Reloads when resorts change (the CLI runs in another process). */
   resorts(): ResortGeo[] {
-    const sigRow = this.db.prepare('SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM resorts').get() as { n: number; u: number | null };
+    const sigRow = this.sigStmt.get() as { n: number; u: number | null };
     const sig = `${sigRow.n}|${sigRow.u}`;
     if (this.cache?.sig === sig) return this.cache.list;
     const list = this.store.listResorts().map((row) => {
@@ -79,16 +82,27 @@ export class Filing {
    * boundary beats being in another's buffer; among buffers, the nearest edge.
    */
   resortAt(lon: number, lat: number): ResortGeo | null {
-    let best: ResortGeo | null = null;
-    let bestScore = Infinity;
+    const insideOf: ResortGeo[] = [];
+    const near: ResortGeo[] = [];
     for (const r of this.resorts()) {
       const [w, s, e, n] = r.box;
       if (lon < w || lon > e || lat < s || lat > n) continue;
-      const isIn = inside(lon, lat, r.boundary);
+      if (inside(lon, lat, r.boundary)) insideOf.push(r); else near.push(r);
+    }
+    // The common case, inside exactly one resort, needs no distances at all.
+    if (insideOf.length === 1) return insideOf[0];
+    if (insideOf.length > 1) {
+      let best = insideOf[0], depth = -1;
+      for (const r of insideOf) {
+        const d = distanceToEdge(lon, lat, r.boundary);
+        if (d > depth) { depth = d; best = r; }
+      }
+      return best;
+    }
+    let best: ResortGeo | null = null, bestD = Infinity;
+    for (const r of near) {
       const d = distanceToEdge(lon, lat, r.boundary);
-      if (!isIn && d > r.row.buffer_m) continue;
-      const score = isIn ? -d : d;
-      if (score < bestScore) { bestScore = score; best = r; }
+      if (d <= r.row.buffer_m && d < bestD) { bestD = d; best = r; }
     }
     return best;
   }

@@ -53,7 +53,8 @@ export function createTrip(db: DB, store: Store, groupId: string, input: { resor
   if (end < start) throw new TripError('The trip ends before it starts.');
   if (daysBetween(start, end) > MAX_TRIP_DAYS) throw new TripError(`A trip can be at most ${MAX_TRIP_DAYS} days after its first day.`);
   if (!store.getResort(input.resort_id)) throw new TripError('No such resort.');
-  const other = store.tripsOf(groupId).find((t) => t.start_date <= end && t.end_date >= start);
+  // Trips at different resorts may share dates (a day at each); only the same resort conflicts.
+  const other = store.tripsOf(groupId).find((t) => t.resort_id === input.resort_id && t.start_date <= end && t.end_date >= start);
   if (other) {
     const resort = store.getResort(other.resort_id)?.name ?? 'another resort';
     throw new TripError(`Those dates overlap the trip to ${resort}, ${plainDates(other.start_date, other.end_date)}.`);

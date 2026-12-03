@@ -87,6 +87,8 @@ describe('admin CLI', () => {
     expect(db2.prepare('SELECT trip_id FROM messages WHERE id = ?').get('m-remove')).toEqual({ trip_id: null });
     db2.close();
     expect(() => cli('trip', 'remove', '--id', trip.id)).toThrow(/no trip/);
+    // Repair trips may share dates with a trip at another resort.
+    expect(cli('trip', 'create', '--group', 'Family', '--resort', 'Imported Peak', '--start', '2026-12-08', '--end', '2026-12-09')).toMatch(/Imported Peak/);
   });
 
   it('explains bad input', () => {
