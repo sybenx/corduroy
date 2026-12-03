@@ -142,6 +142,24 @@ final class AppModel: ObservableObject {
         needsRejoin = true
     }
 
+    // MARK: - Runs and lifts
+
+    /// Sends what the Runs and lifts screen read from the resort's page (0.7.0). Returns whether
+    /// the server took it.
+    func shareResortStatus(resortId: String, _ status: ResortStatusIn) async -> Bool {
+        guard let api = api() else { return false }
+        let what = "\(status.lifts.count) lifts and \(status.runs.count) runs as of \(status.sourceTime)"
+        do {
+            try await api.shareResortStatus(resortId: resortId, status)
+            log.add("status", "shared \(what)")
+            return true
+        } catch {
+            if (error as? APIClient.Failure)?.status == 401 { markUnauthorized() }
+            log.add("status", "could not share \(what): \(error)")
+            return false
+        }
+    }
+
     // MARK: - Join
 
     enum JoinError: Error, LocalizedError {
