@@ -13,6 +13,10 @@ final class AppModel: ObservableObject {
         var groupId: String
         var groupName: String
         var deviceId: String
+        /// The group's colors, kept from the join screen for the "You" screen (nil: joined earlier).
+        var palette: [String]?
+        /// The rider's picture as the server last gave it.
+        var avatarUrl: String?
     }
 
     /// The cached config plus when it was fetched and the measured clock offset.
@@ -89,6 +93,9 @@ final class AppModel: ObservableObject {
 
     /// The device id for joining: made once and reused on every retry, so a lost reply never
     /// leaves a second copy of the rider behind.
+    /// The palette from the last code lookup, kept with the identity at join.
+    private var lookedUpPalette: [String]?
+
     private var joinDeviceId: String {
         if let id = defaults.string(forKey: Keys.pendingDeviceId) { return id }
         let id = UUID().uuidString.lowercased()
@@ -157,6 +164,7 @@ final class AppModel: ObservableObject {
         do {
             let screen = try await api.groupForJoin(code: code.trimmingCharacters(in: .whitespacesAndNewlines))
             defaults.set(serverText, forKey: Keys.serverText)
+            lookedUpPalette = screen.palette.map(\.color)
             return screen
         } catch {
             throw JoinError.message(Self.joinMessage(error))
@@ -180,7 +188,8 @@ final class AppModel: ObservableObject {
             let r = try await api.join(req)
             let id = Identity(server: api.base.absoluteString, token: r.token, riderId: r.rider.id,
                               riderName: r.rider.name, riderColor: r.rider.color, groupId: r.group.id,
-                              groupName: r.group.name, deviceId: r.deviceId)
+                              groupName: r.group.name, deviceId: r.deviceId, palette: lookedUpPalette,
+                              avatarUrl: r.rider.avatarUrl)
             try JSONFile.save(id, to: paths.identity)
             identity = id
             needsRejoin = false
@@ -192,6 +201,22 @@ final class AppModel: ObservableObject {
             log.add("join", "failed: \(error)")
             throw JoinError.message(Self.joinMessage(error))
         }
+    }
+
+    /// The rider changed on the server (the "You" screen): keep this phone's copy in step.
+    func riderChanged(_ r: Rider, group: String? = nil) {
+        guard var id = identity, r.id == id.riderId else { return }
+        id.riderName = r.name
+        id.riderColor = r.color
+        id.avatarUrl = r.avatarUrl
+        if let group { id.groupName = group }
+        guard id != identity else { return }
+        do {
+            try JSONFile.save(id, to: paths.identity)
+        } catch {
+            log.add("you", "could not save the change on this phone: \(error)")
+        }
+        identity = id
     }
 
     /// Leave the group on this phone. Points not uploaded yet stay and go up after the next join.

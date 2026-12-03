@@ -118,6 +118,38 @@ struct APIClient {
         return try decode(BatchResult.self, data)
     }
 
+    // MARK: - You
+
+    func me() async throws -> Me {
+        try await decode(Me.self, send(request("api/me", timeout: 15)))
+    }
+
+    func updateMe(_ u: RiderUpdate) async throws -> Rider {
+        let r = request("api/me", method: "PATCH", json: try APIClient.encoder().encode(u), timeout: 15)
+        return try await decode(Rider.self, send(r))
+    }
+
+    func avatarRequest(jpeg: Data) -> URLRequest {
+        var r = request("api/me/avatar", method: "PUT", timeout: 60)
+        r.httpBody = jpeg
+        r.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+        return r
+    }
+
+    func putAvatar(jpeg: Data) async throws -> Rider {
+        try await decode(Rider.self, send(avatarRequest(jpeg: jpeg)))
+    }
+
+    func deleteAvatar() async throws {
+        _ = try await send(request("api/me/avatar", method: "DELETE", timeout: 15))
+    }
+
+    /// A URL the server returned (`avatar_url` and the like), made absolute against the server.
+    func resolve(_ reference: String?) -> URL? {
+        guard let reference, !reference.isEmpty else { return nil }
+        return URL(string: reference, relativeTo: base.hasDirectoryPath ? base : base.appendingPathComponent(""))?.absoluteURL
+    }
+
     // MARK: - Media
 
     func createMedia(_ body: MediaCreate) async throws -> MediaUpload {

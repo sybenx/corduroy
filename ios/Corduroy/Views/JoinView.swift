@@ -190,6 +190,7 @@ struct ColorGrid: View {
                 .buttonStyle(.plain)
                 .disabled(taken)
                 .accessibilityLabel(taken ? "Taken" : "Color \(p.color)")
+                .accessibilityIdentifier("color-\(p.color)")
             }
         }
     }

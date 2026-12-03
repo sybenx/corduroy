@@ -315,6 +315,31 @@ struct GroupInfo: Codable, Equatable {
     var riders: [Rider]
 }
 
+/// Contract `Me`: the rider and device this token belongs to, with the group.
+struct Me: Codable, Equatable {
+    var rider: Rider
+    var deviceId: String
+    var platform: String
+    var group: GroupInfo
+
+    enum CodingKeys: String, CodingKey {
+        case rider, platform, group
+        case deviceId = "device_id"
+    }
+}
+
+/// Contract `RiderUpdate` (`PATCH /api/me`): only what changes is sent.
+struct RiderUpdate: Codable, Equatable {
+    var name: String?
+    var color: String?
+    var mediaPublic: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name, color
+        case mediaPublic = "media_public"
+    }
+}
+
 struct PaletteColor: Codable, Equatable {
     var color: String
     var takenBy: String?
