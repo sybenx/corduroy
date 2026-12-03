@@ -24,7 +24,8 @@ Pages:
 
 - `/` the live map.
 - `/welcome` the landing page: open the live map, get the Android app
-  (`/corduroy.apk`), "Talk to Aaron for iPhone". Served by the same SPA
+  (`/corduroy.apk`) with five short install steps, "Talk to Aaron for
+  iPhone". Linked from the Join sheet ("Get the app"). Served by the same SPA
   fallback; it does not load the map code.
 
 ## What the map does
@@ -65,6 +66,19 @@ Pages:
   server answers Range requests, which iPhone needs). Save uses the server's
   URL plus `download=1`; the whole day uses `media_zip_url`. Media URLs are
   never built here.
+- **You** (joined riders): tap your avatar in the top bar or your chip in the
+  rider list. Change your picture (the phone offers camera and photos; it is
+  shrunk before sending and shows at once; it can be removed), name, color
+  (other riders' colors greyed out) and "Show my photos and videos to people
+  without the code". "Add watch file" uploads a Garmin .fit file and says what
+  happened ("Added 6 hours of riding from your watch", "That file was already
+  added", "Nothing in that file was at a resort"), then reloads the day.
+  "Leave the group" removes you and everything you recorded, after a clear
+  confirm.
+- **Group settings** (organizers only, from You): rename the group, change
+  the code ("People who already joined keep working"), make riders
+  organizers, remove riders or trips (each asks first), and hide or show
+  areas ("Hidden areas are only visible to organizers").
 - **Join**: a small Join button in the top bar. Group code, then a name and a
   color (taken colors greyed out), or "I've joined before" to pick yourself.
   `device_id` is made once and kept, so retries never make a second rider.
@@ -97,6 +111,12 @@ localhost):
   but after 3 s, or on a 5xx (the tunnel's 502/530), the saved copy is served
   and the network finishes behind. Only the app's own pages fall back to the
   saved page. Photo previews and avatars: last copy at once, refreshed behind.
+- **Mobile data**: when the phone says it is on mobile data (Android
+  Chrome and the app's WebView tell; iPhones don't) and the resort isn't
+  saved yet, the map doesn't download the whole package on its own. A pill
+  offers "Save map for no signal (57 MB)" with the size from the manifest,
+  and it saves by itself once the phone is on wifi. The map still loads tiles
+  as needed.
 - **Live stream**: never cached. With no signal the top bar says Offline.
 
 ## Staying live
@@ -159,7 +179,8 @@ npm run shots -- replay chat                # only some groups
 ```
 
 Groups: `live`, `replay`, `days`, `chat`, `media`, `join`, `welcome`,
-`retry`, `stream`, `sw`, `offline`, `trips`, `3d`, `boundary`. Starts the mock, drives headless Chromium
+`retry`, `stream`, `sw`, `offline`, `you`, `trips`, `organizer`, `3d`,
+`boundary`. Starts the mock, drives headless Chromium
 (Playwright, no visible window) at phone (390x844) and desktop (1440x900)
 width, and writes `docs/screenshots/*.png`. PASS/FAIL lines check, among
 others: the token handover, the day top-up after `day_updated`, LIVE and the
@@ -198,6 +219,19 @@ token.
 
 The Android WebView needs `settings.domStorageEnabled = true` so the token
 survives restarts; without it the page keeps it for that visit only.
+
+## Inside the Android app's WebView
+
+What the page relies on from the app:
+
+- `domStorageEnabled = true` (token, settings) and service workers (on by
+  default in WebView) for the saved map.
+- A file chooser (`WebChromeClient.onShowFileChooser`) for the picture and
+  watch-file pickers. The picture input is `accept="image/*"`, so the chooser
+  can offer the camera.
+- A `DownloadListener` for Save, Save the whole day and `/corduroy.apk` links
+  (they are plain links; `download=1` makes the server send them as files).
+- Fragment `#token=` or `window.Corduroy.setToken(...)` for the token (above).
 
 ## Resort packages
 

@@ -196,6 +196,21 @@ describe('media files', () => {
     expect((await chunk(a, done.id, 'original', 0, orig)).json().original.complete).toBe(true);
   });
 
+  it('refuses new photos and videos when the disk is nearly full, but lets started ones go on', async () => {
+    const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
+    await rode(t, a);
+    const id = randomUUID();
+    const p = randomBytes(100);
+    const body = { id, kind: 'photo', taken_at: Date.now() - 1000, preview: spec(p) };
+    expect((await create(a, body)).statusCode).toBe(200);
+    t.ctx.media.minFreeBytes = Number.MAX_SAFE_INTEGER;
+    const res = await create(a, { ...body, id: randomUUID() });
+    expect(res.statusCode).toBe(507);
+    expect(res.json().error).toBe('server_error');
+    expect((await create(a, body)).statusCode).toBe(200);
+    expect((await chunk(a, id, 'preview', 0, p)).statusCode).toBe(200);
+  });
+
   it('never serves a stored file as a page', async () => {
     const a = await join(t, 'Ann', DEFAULT_PALETTE[0]);
     await rode(t, a);

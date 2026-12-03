@@ -1,6 +1,6 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.5.1). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.5.2). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
 /// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
@@ -313,6 +313,34 @@ struct GroupInfo: Codable, Equatable {
     var id: String
     var name: String
     var riders: [Rider]
+    /// The colors this group's riders can pick, in display order (contract 0.6.1). Nil from an
+    /// older server.
+    var palette: [String]?
+}
+
+/// Contract `Me`: the rider and device this token belongs to, with the group.
+struct Me: Codable, Equatable {
+    var rider: Rider
+    var deviceId: String
+    var platform: String
+    var group: GroupInfo
+
+    enum CodingKeys: String, CodingKey {
+        case rider, platform, group
+        case deviceId = "device_id"
+    }
+}
+
+/// Contract `RiderUpdate` (`PATCH /api/me`): only what changes is sent.
+struct RiderUpdate: Codable, Equatable {
+    var name: String?
+    var color: String?
+    var mediaPublic: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name, color
+        case mediaPublic = "media_public"
+    }
 }
 
 struct PaletteColor: Codable, Equatable {

@@ -118,11 +118,11 @@ const pkgFiles = {
 
 // ---------------------------------------------------------------- riders
 const RIDERS = [
-  { id: 'a0000000-0000-4000-8000-000000000001', name: 'Maya', color: '#e5484d', avatar_url: null, media_public: true },
-  { id: 'a0000000-0000-4000-8000-000000000002', name: 'Theo', color: '#3e63dd', avatar_url: '/dev/avatars/theo.svg', media_public: true },
-  { id: 'a0000000-0000-4000-8000-000000000003', name: 'Jun', color: '#30a46c', avatar_url: null, media_public: false },
-  { id: 'a0000000-0000-4000-8000-000000000004', name: 'Ava', color: '#f76b15', avatar_url: null, media_public: true },
-  { id: 'a0000000-0000-4000-8000-000000000005', name: 'Leo', color: '#8e4ec6', avatar_url: null, media_public: true },
+  { id: 'a0000000-0000-4000-8000-000000000001', name: 'Maya', color: '#e5484d', avatar_url: null, media_public: true, organizer: true },
+  { id: 'a0000000-0000-4000-8000-000000000002', name: 'Theo', color: '#3e63dd', avatar_url: '/dev/avatars/theo.svg', media_public: true, organizer: false },
+  { id: 'a0000000-0000-4000-8000-000000000003', name: 'Jun', color: '#30a46c', avatar_url: null, media_public: false, organizer: false },
+  { id: 'a0000000-0000-4000-8000-000000000004', name: 'Ava', color: '#f76b15', avatar_url: null, media_public: true, organizer: false },
+  { id: 'a0000000-0000-4000-8000-000000000005', name: 'Leo', color: '#8e4ec6', avatar_url: null, media_public: true, organizer: false },
 ];
 
 function polyLen(c) {
@@ -290,6 +290,9 @@ function otherBoundary(r) {
   return JSON.stringify(fc([{ type: 'Feature', properties: { name: r.name }, geometry: { type: 'Polygon', coordinates: [ring] } }]));
 }
 const group = { id: GROUP_ID, name: 'The Test Crew', riders: RIDERS };
+const CODE = { value: 'POWDER' };
+const HIDDEN = new Set();
+const isOrganizer = (id) => !!RIDERS.find((r) => r.id === id)?.organizer;
 
 // Local wall time in the resort zone to UTC ms.
 function zoned(date, hh, mm) {
@@ -442,6 +445,19 @@ function joinScreen() {
 const VAPID = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'jwk' });
 const vapidRaw = Buffer.concat([Buffer.from([4]), Buffer.from(VAPID.x, 'base64url'), Buffer.from(VAPID.y, 'base64url')]).toString('base64url');
 
+function readRaw(req) {
+  return new Promise((resolve) => {
+    const parts = [];
+    req.on('data', (d) => parts.push(d));
+    req.on('end', () => resolve(Buffer.concat(parts)));
+  });
+}
+
+// Pictures riders set (PUT /api/me/avatar) and watch files already added.
+const AVATARS = new Map();
+let avatarN = 0;
+const FIT_SEEN = new Map();
+
 function readBody(req) {
   return new Promise((resolve) => {
     let b = '';
@@ -526,10 +542,126 @@ const server = createServer(async (req, res) => {
   }
   if (CONTROL.slowMs && p.startsWith('/api/') && p !== '/api/stream') await new Promise((r) => setTimeout(r, CONTROL.slowMs));
   try {
-    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.5.1' });
-    if (p === '/api/group') return json(res, 200, group);
-    if (p === '/api/trips') return json(res, 200, { trips: TRIPS.map(tripOut).sort((a, b) => b.end_date.localeCompare(a.end_date)) });
-    if (p === '/api/resorts') return json(res, 200, { resorts: RESORTS });
+    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.6.0' });
+    // The group's palette rides along (requested for the contract), so the
+    // "You" sheet can offer the right colors.
+    if (p === '/api/group' && req.method === 'GET') return json(res, 200, { ...group, palette: PALETTE });
+    if (p === '/api/me' && req.method === 'PATCH') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const b = (await readBody(req)) || {};
+      const me = RIDERS.find((r) => r.id === who);
+      if (b.name !== undefined) {
+        const name = String(b.name).trim();
+        if (!name || name.length > 32) return err(res, 422, 'invalid', 'name');
+        if (RIDERS.some((r) => r.id !== who && r.name.toLowerCase() === name.toLowerCase())) return err(res, 409, 'name_taken', 'name taken');
+      }
+      if (b.color !== undefined) {
+        if (!PALETTE.includes(b.color)) return err(res, 422, 'invalid', 'Pick one of the group colors.');
+        if (RIDERS.some((r) => r.id !== who && r.color === b.color)) return err(res, 409, 'color_taken', 'color taken');
+      }
+      if (b.name !== undefined) me.name = String(b.name).trim();
+      if (b.color !== undefined) me.color = b.color;
+      if (b.media_public !== undefined) me.media_public = !!b.media_public;
+      for (const c of clients) send(c, 'rider', { rider: me });
+      return json(res, 200, me);
+    }
+    if (p === '/api/me/avatar' && (req.method === 'PUT' || req.method === 'DELETE')) {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const me = RIDERS.find((r) => r.id === who);
+      if (req.method === 'DELETE') {
+        AVATARS.delete(who);
+        me.avatar_url = null;
+        for (const c of clients) send(c, 'rider', { rider: me });
+        res.writeHead(204); return res.end();
+      }
+      const buf = await readRaw(req);
+      if (buf.length > 10 * 1024 * 1024) return err(res, 413, 'too_large', 'too big');
+      if (!/^image\/(jpeg|png|webp)$/.test(req.headers['content-type'] || '')) return err(res, 422, 'invalid', 'not a picture');
+      AVATARS.set(who, { buf, type: req.headers['content-type'] });
+      me.avatar_url = `/dev/avatars/${who}?v=${++avatarN}`;
+      for (const c of clients) send(c, 'rider', { rider: me });
+      return json(res, 200, me);
+    }
+    if (p === '/api/import/fit' && req.method === 'POST') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const buf = await readRaw(req);
+      if (buf.length < 14 || buf.subarray(8, 12).toString('latin1') !== '.FIT') return err(res, 422, 'invalid', 'not a FIT file');
+      const key = createHash('sha256').update(buf).digest('hex');
+      if (FIT_SEEN.has(key)) return json(res, 200, { ...FIT_SEEN.get(key), duplicate: true });
+      const now = Date.now();
+      const outside = buf.includes('NORESORT');
+      const result = {
+        import_id: randomUUID(), points: outside ? 0 : 21_600, dropped: outside ? 9_000 : 120,
+        start: now - 6 * 3600_000 - 10 * 60_000, end: now - 10 * 60_000, duplicate: false,
+      };
+      FIT_SEEN.set(key, result);
+      return json(res, 200, result);
+    }
+    if (p === '/api/trips') {
+      const org = isOrganizer(riderFor(req));
+      return json(res, 200, { trips: TRIPS.filter((t) => org || !HIDDEN.has(t.resort_id)).map(tripOut).sort((a, b) => b.end_date.localeCompare(a.end_date)) });
+    }
+    if (p === '/api/resorts' && req.method === 'GET') {
+      // Hidden areas only for organizers (then flagged).
+      const org = isOrganizer(riderFor(req));
+      return json(res, 200, { resorts: RESORTS.filter((r) => org || !HIDDEN.has(r.id)).map((r) => (org ? { ...r, hidden: HIDDEN.has(r.id) } : r)) });
+    }
+    const rm = p.match(/^\/api\/resorts\/([^/]+)$/);
+    if (rm && req.method === 'PATCH') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      if (!isOrganizer(who)) return err(res, 403, 'forbidden', 'organizers only');
+      const r = resortById(rm[1]);
+      if (!r) return err(res, 404, 'not_found', 'no such resort');
+      const b = (await readBody(req)) || {};
+      if (b.hidden) HIDDEN.add(r.id); else HIDDEN.delete(r.id);
+      return json(res, 200, { ...r, hidden: HIDDEN.has(r.id) });
+    }
+    if (p === '/api/group' && req.method === 'PATCH') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      if (!isOrganizer(who)) return err(res, 403, 'forbidden', 'organizers only');
+      const b = (await readBody(req)) || {};
+      if (b.name !== undefined) { if (!String(b.name).trim()) return err(res, 422, 'invalid', 'name'); group.name = String(b.name).trim(); }
+      if (b.code !== undefined) { if (String(b.code).trim().length < 4) return err(res, 422, 'invalid', 'code too short'); CODE.value = String(b.code).trim().toUpperCase(); }
+      return json(res, 200, group);
+    }
+    const rdm = p.match(/^\/api\/riders\/([^/]+)$/);
+    if (rdm && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const target = RIDERS.find((r) => r.id === rdm[1]);
+      if (!target) return err(res, 404, 'not_found', 'no such rider');
+      const self = target.id === who;
+      if (!isOrganizer(who) && !(self && req.method === 'DELETE')) return err(res, 403, 'forbidden', 'organizers only');
+      const organizers = RIDERS.filter((r) => r.organizer);
+      if (req.method === 'PATCH') {
+        const b = (await readBody(req)) || {};
+        if (!b.organizer && target.organizer && organizers.length === 1) return err(res, 422, 'last_organizer', 'The group needs an organizer.');
+        target.organizer = !!b.organizer;
+        for (const c of clients) send(c, 'rider', { rider: target });
+        return json(res, 200, target);
+      }
+      if (target.organizer && organizers.length === 1) return err(res, 422, 'last_organizer', 'The group needs an organizer.');
+      RIDERS.splice(RIDERS.indexOf(target), 1);
+      for (const [tok, rid] of TOKENS) if (rid === target.id) TOKENS.delete(tok);
+      for (let i = MESSAGES.length - 1; i >= 0; i--) if (MESSAGES[i].rider_id === target.id) MESSAGES.splice(i, 1);
+      for (let i = MEDIA.length - 1; i >= 0; i--) if (MEDIA[i].rider_id === target.id) MEDIA.splice(i, 1);
+      res.writeHead(204); return res.end();
+    }
+    const tdm = p.match(/^\/api\/trips\/([^/]+)$/);
+    if (tdm && req.method === 'DELETE') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      if (!isOrganizer(who)) return err(res, 403, 'forbidden', 'organizers only');
+      const t = TRIPS.find((x) => x.id === tdm[1]);
+      if (!t) return err(res, 404, 'not_found', 'no such trip');
+      TRIPS.splice(TRIPS.indexOf(t), 1);
+      res.writeHead(204); return res.end();
+    }
     if (p === '/api/me') {
       const who = riderFor(req);
       if (!who) return err(res, 401, 'unauthorized', 'no token');
@@ -613,12 +745,12 @@ const server = createServer(async (req, res) => {
       return json(res, 200, msg);
     }
     if (p === '/api/group/riders') {
-      if ((url.searchParams.get('code') || '').trim().toUpperCase() !== 'POWDER') return err(res, 403, 'bad_code', 'wrong code');
+      if ((url.searchParams.get('code') || '').trim().toUpperCase() !== CODE.value) return err(res, 403, 'bad_code', 'wrong code');
       return json(res, 200, joinScreen());
     }
     if (p === '/api/join' && req.method === 'POST') {
       const body = await readBody(req);
-      if (!body || (body.code || '').trim().toUpperCase() !== 'POWDER') return err(res, 403, 'bad_code', 'wrong code');
+      if (!body || (body.code || '').trim().toUpperCase() !== CODE.value) return err(res, 403, 'bad_code', 'wrong code');
       if (DEVICES.has(body.device_id)) return json(res, 200, DEVICES.get(body.device_id));
       let rider;
       if (body.rider_id) {
@@ -628,7 +760,7 @@ const server = createServer(async (req, res) => {
         if (!body.name || !body.color) return err(res, 422, 'invalid', 'name and color');
         if (RIDERS.some((r) => r.name.toLowerCase() === body.name.trim().toLowerCase())) return err(res, 409, 'name_taken', 'name taken');
         if (RIDERS.some((r) => r.color === body.color)) return err(res, 409, 'color_taken', 'color taken');
-        rider = { id: randomUUID(), name: body.name.trim(), color: body.color, avatar_url: null, media_public: true };
+        rider = { id: randomUUID(), name: body.name.trim(), color: body.color, avatar_url: null, media_public: true, organizer: false };
         RIDERS.push(rider);
         for (const c of clients) send(c, 'rider', { rider });
       }
@@ -673,6 +805,12 @@ const server = createServer(async (req, res) => {
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return;
+    }
+    const av = p.match(/^\/dev\/avatars\/([0-9a-f-]{36})$/);
+    if (av && AVATARS.has(av[1])) {
+      const a = AVATARS.get(av[1]);
+      res.writeHead(200, { 'content-type': a.type, 'cache-control': 'no-cache' });
+      return res.end(a.buf);
     }
     if (p === '/dev/avatars/theo.svg') {
       res.writeHead(200, { 'content-type': 'image/svg+xml' });

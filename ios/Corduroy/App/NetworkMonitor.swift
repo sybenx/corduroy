@@ -33,7 +33,8 @@ final class NetworkMonitor: ObservableObject {
         if changed { onChange?() }
     }
 
-    /// Detailed track uploads: Wi-Fi always, cell data only when the rider allows it.
+    /// Full-size photos and videos (0.5.2): Wi-Fi always, cell data only when the rider allows it.
+    /// Everything else goes over any network.
     func allowsBulk(cell: Bool) -> Bool { isOnline && (!isExpensive || cell) }
 
     var summary: String {

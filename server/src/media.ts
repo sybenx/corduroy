@@ -1,7 +1,7 @@
 // Photos and videos: registration, chunked resumable upload, signed URLs,
 // visibility, deletion, the day's zip, and placing each item on the track.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, ftruncateSync, mkdirSync, openSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DB, Seq } from './db.js';
 import type { S, StreamEvent } from './contract.js';
@@ -35,13 +35,21 @@ const NEAR_MS = 2 * 60_000;
 const SPAN_MS = 10 * 60_000;
 
 export class MediaError extends Error {
-  constructor(public status: number, public code: 'not_found' | 'forbidden' | 'spec_conflict' | 'outside_trip' | 'offset_mismatch' | 'checksum_mismatch' | 'too_large' | 'invalid', message: string, public offset?: number) {
+  constructor(public status: number, public code: 'not_found' | 'forbidden' | 'spec_conflict' | 'outside_trip' | 'offset_mismatch' | 'checksum_mismatch' | 'too_large' | 'invalid' | 'server_error', message: string, public offset?: number) {
     super(message);
   }
 }
 
 export class MediaService {
   private verifying = new Set<string>();
+  /** New photos and videos are refused below this much free space. */
+  minFreeBytes = 5 * 1024 ** 3;
+
+  /** Free bytes on the disk that holds the media folder. */
+  freeBytes(): number {
+    const s = statfsSync(this.mediaDir);
+    return s.bavail * s.bsize;
+  }
 
   constructor(
     private db: DB,
@@ -172,6 +180,9 @@ export class MediaService {
       return this.upload(this.get(id)!);
     }
     if (!validTime(body.taken_at)) throw new MediaError(422, 'outside_trip', 'The time this was taken is not a real ride day.');
+    // A full disk is temporary: 507 lets the phone keep the item and try later.
+    const free = this.freeBytes();
+    if (free < this.minFreeBytes) throw new MediaError(507, 'server_error', `The server is low on space (${Math.round(free / 1024 ** 2)} MB free); photos and videos wait on the phone for now.`);
     // The rider's trip on the local date it was taken; an EXIF position inside
     // a resort picks that resort. Media never starts a ride day.
     const exifOk = typeof body.lat === 'number' && typeof body.lon === 'number' && Math.abs(body.lat) <= 90 && Math.abs(body.lon) <= 180;

@@ -1,7 +1,7 @@
 import { useEffect, useReducer } from 'preact/hooks';
 import type { Rider } from '../api';
 import type { Look } from '../replay';
-import { state, subscribe } from '../store';
+import { avatarOf, state, subscribe } from '../store';
 import { initials, onColor } from './format';
 
 export function useStore() {
@@ -13,7 +13,7 @@ export function useStore() {
 export function Avatar({ r, size = 36, look }: { r: Rider; size?: number; look?: Look }) {
   return (
     <span class={`av${look ? ' is-' + look : ''}`} style={{ '--c': r.color, width: size, height: size, fontSize: size * 0.42 } as never}>
-      {r.avatar_url ? <img src={r.avatar_url} alt="" /> : <span style={{ color: onColor(r.color) }}>{initials(r)}</span>}
+      {avatarOf(r) ? <img src={avatarOf(r)!} alt="" /> : <span style={{ color: onColor(r.color) }}>{initials(r)}</span>}
     </span>
   );
 }

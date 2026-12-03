@@ -4,7 +4,7 @@
 import { useRef, useState } from 'preact/hooks';
 import type { Rider } from '../api';
 import { goLive, lookAtResort } from '../live';
-import { cachePackage, canSaveOffline, pkgKey } from '../offline';
+import { cachePackage, canSaveOffline, packageBytes, pkgKey, sizeLabel } from '../offline';
 import { IconDownload } from './icons';
 import { focusOn } from '../map/map';
 import { dayRange, riderNow, ridingNowCount, type Look } from '../replay';
@@ -89,6 +89,8 @@ function RiderStrip() {
     .sort((a, b) => ORDER[a.now.look] - ORDER[b.now.look] || a.r.name.localeCompare(b.r.name));
   if (!riders.length) return s.phase === 'ready' ? <div class="strip strip-empty">Nobody has joined yet</div> : null;
   const select = (r: Rider) => {
+    // Your own chip opens your settings.
+    if (s.me && r.id === s.me.rider.id) { update({ panel: 'you' }); return; }
     const p = riderNow(r.id).pos;
     update({ selected: r.id, following: false });
     if (p) focusOn(p.lon, p.lat, 14.5);
@@ -115,12 +117,43 @@ function RiderStrip() {
   );
 }
 
+function SaveMapButton() {
+  const s = state;
+  const pkg = s.pkg && s.pkg.resort.id === s.lookResort ? s.pkg : null;
+  if (!pkg || !canSaveOffline()) return null;
+  const saved = s.savedPackages.has(pkgKey(pkg));
+  const saving = s.saving === pkgKey(pkg);
+  return (
+    <button class={`btn wide save-offline${saved ? ' done' : ''}`} disabled={saved || saving} onClick={() => void cachePackage(pkg, { announce: true })}>
+      <IconDownload size={18} /> {saved ? 'Map saved for no signal' : saving ? 'Saving map' : `Save map for no signal (${sizeLabel(packageBytes(pkg))})`}
+    </button>
+  );
+}
+
+/** Looking at another resort while trips exist: its map, saving it, and the way back. */
+function LookCard() {
+  const s = state;
+  const r = s.resorts.find((x) => x.id === s.lookResort);
+  const cur = s.trips.find((t) => t.status === 'current');
+  const back = cur ?? s.trips[0];
+  return (
+    <section class="card glass empty" aria-label="Looking around">
+      <div class="empty-body">
+        <p class="empty-text"><b>{r?.name ?? 'Looking around'}.</b> Just looking around. Riding here starts a trip on its own.</p>
+        <SaveMapButton />
+        {back && (
+          <button class={`btn wide${cur ? ' primary' : ''}`} onClick={goLive}>
+            {cur ? 'Go live' : `Back to ${back.resort.name}`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /** No trips yet: a calm word, a resort to look around, and saving it for no signal. */
 function EmptyCard() {
   const s = state;
-  const pkg = s.pkg && s.pkg.resort.id === s.lookResort ? s.pkg : null;
-  const saved = !!pkg && s.savedPackages.has(pkgKey(pkg));
-  const saving = !!pkg && s.saving === pkgKey(pkg);
   return (
     <section class="card glass empty" aria-label="Nothing yet">
       <div class="empty-body">
@@ -134,11 +167,7 @@ function EmptyCard() {
             ))}
           </div>
         )}
-        {pkg && canSaveOffline() && (
-          <button class={`btn wide save-offline${saved ? ' done' : ''}`} disabled={saved || saving} onClick={() => void cachePackage(pkg, { announce: true })}>
-            <IconDownload size={18} /> {saved ? 'Map saved for no signal' : saving ? 'Saving map' : 'Save map for offline'}
-          </button>
-        )}
+        <SaveMapButton />
       </div>
     </section>
   );
@@ -147,6 +176,7 @@ function EmptyCard() {
 export function BottomCard() {
   const s = useStore();
   if (s.phase === 'no-trip') return <EmptyCard />;
+  if (s.phase === 'ready' && !s.trip && s.lookResort) return <LookCard />;
   if (s.phase !== 'ready' || !s.date) return <div class="card glass"><RiderStrip /></div>;
   const [lo, hi] = dayRange();
   const today = s.date === s.today;
@@ -174,6 +204,20 @@ export function BottomCard() {
       </div>
       <RiderStrip />
     </section>
+  );
+}
+
+/** On mobile data the map isn't saved on its own: offer it, with its size. */
+export function SaveOffer() {
+  const s = useStore();
+  const pkg = s.pkg;
+  if (!pkg || !s.offerSave || s.offerSave !== pkgKey(pkg) || s.savedPackages.has(pkgKey(pkg)) || s.phase !== 'ready') return null;
+  const saving = s.saving === pkgKey(pkg);
+  return (
+    <button class="banner glass save-pill" disabled={saving} onClick={() => void cachePackage(pkg, { announce: true })}>
+      <IconDownload size={16} />
+      <span>{saving ? 'Saving map' : `Save map for no signal (${sizeLabel(packageBytes(pkg))})`}</span>
+    </button>
   );
 }
 

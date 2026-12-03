@@ -11,7 +11,7 @@ export interface RiderTrack {
 }
 
 export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
-export type Panel = null | 'chat' | 'join' | 'days';
+export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group';
 
 export interface ChatItem extends Message {
   /** sent from here and not confirmed yet */
@@ -32,6 +32,8 @@ export interface State {
   /** resort package versions kept for offline use ("resortId:version") */
   savedPackages: Set<string>;
   saving: string | null;
+  /** a package not saved automatically (mobile data): offered with its size */
+  offerSave: string | null;
   pkg: ResortPackage | null;
   /** the day being shown (resort-local date) */
   date: string | null;
@@ -52,6 +54,8 @@ export interface State {
   olderMessages: boolean;
   chatReadT: number;
   me: Me | null;
+  /** my new picture, shown at once while the server's copy catches up */
+  localAvatar: { riderId: string; url: string } | null;
   stream: StreamStatus;
   online: boolean;
   /** server clock minus local clock, ms */
@@ -84,6 +88,7 @@ export const state: State = {
   lookResort: null,
   savedPackages: new Set(),
   saving: null,
+  offerSave: null,
   pkg: null,
   date: null,
   today: null,
@@ -102,6 +107,7 @@ export const state: State = {
   olderMessages: true,
   chatReadT: readNum('corduroy.chatRead'),
   me: null,
+  localAvatar: null,
   stream: 'connecting',
   online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
   clockSkew: 0,
@@ -140,6 +146,12 @@ export function update(patch: Partial<State>) {
 }
 
 export const serverNow = () => Date.now() + state.clockSkew;
+
+/** The picture to show for a rider (my just-picked one first). */
+export function avatarOf(r: { id: string; avatar_url?: string | null }): string | null {
+  if (state.localAvatar && state.localAvatar.riderId === r.id) return state.localAvatar.url;
+  return r.avatar_url ?? null;
+}
 
 /** The moment the map shows: now when live, else the replay time. */
 export const viewT = () => state.viewTime ?? serverNow();

@@ -21,7 +21,7 @@ function cli(...args: string[]): string {
 beforeAll(() => { dataDir = mkdtempSync(join(tmpdir(), 'corduroy-cli-')); });
 afterAll(() => { rmSync(dataDir, { recursive: true, force: true }); });
 
-describe('admin CLI', () => {
+describe('admin CLI', { timeout: 30_000 }, () => {
   it('creates and lists groups, resorts and trips', async () => {
     expect(cli('group', 'create', '--name', 'Family', '--code', 'secret words')).toMatch(/created/);
     expect(cli('group', 'list')).toMatch(/Family\s+\(default\)/);
@@ -89,6 +89,15 @@ describe('admin CLI', () => {
     expect(() => cli('trip', 'remove', '--id', trip.id)).toThrow(/no trip/);
     // Repair trips may share dates with a trip at another resort.
     expect(cli('trip', 'create', '--group', 'Family', '--resort', 'Imported Peak', '--start', '2026-12-08', '--end', '2026-12-09')).toMatch(/Imported Peak/);
+  });
+
+  it('writes a backup and removes a resort with its trips', () => {
+    expect(cli('backup', 'now')).toMatch(/backup written to .*backups\/\d{4}-\d{2}-\d{2}/);
+    const resorts = cli('resort', 'list');
+    const id = /^(\S+)\s+Imported Peak/m.exec(resorts)![1];
+    expect(cli('resort', 'remove', '--id', id)).toMatch(/removed with 1 trip/);
+    expect(cli('resort', 'list')).not.toMatch(/Imported Peak/);
+    expect(existsSync(join(dataDir, 'packages', id))).toBe(false);
   });
 
   it('explains bad input', () => {

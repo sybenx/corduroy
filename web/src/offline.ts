@@ -61,6 +61,42 @@ function whenControlled(timeoutMs = 20_000): Promise<boolean> {
 }
 
 const inFlight = new Map<string, Promise<boolean>>();
+
+type Conn = { type?: string; addEventListener?: (t: string, f: () => void) => void };
+const connection = (): Conn | undefined => (navigator as Navigator & { connection?: Conn }).connection;
+
+/** True when the phone says it's on mobile data (Android Chrome and WebView tell; others don't). */
+export function onCellular(): boolean {
+  return connection()?.type === 'cellular';
+}
+
+/** The whole package's size, from the manifest. */
+export function packageBytes(pkg: ResortPackage): number {
+  return Object.values(pkg.files).reduce((n, f) => n + (f?.bytes ?? 0), 0);
+}
+
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1_000_000) return 'under 1 MB';
+  return `${Math.round(bytes / 1_000_000)} MB`;
+}
+
+/**
+ * Save the shown trip's resort for no signal, unless the phone is on mobile
+ * data and it isn't saved yet: then offer it (with its size) and save on its
+ * own once the phone is on wifi. The map still loads tiles as needed.
+ */
+export async function autoSavePackage(pkg: ResortPackage) {
+  if (!canSaveOffline()) return;
+  if (onCellular() && !(await checkSaved(pkg))) {
+    const key = pkgKey(pkg);
+    update({ offerSave: key });
+    connection()?.addEventListener?.('change', () => {
+      if (!onCellular() && state.offerSave === key) { update({ offerSave: null }); void cachePackage(pkg); }
+    });
+    return;
+  }
+  void cachePackage(pkg);
+}
 export const pkgKey = (pkg: ResortPackage) => `${pkg.resort.id}:${pkg.version}`;
 
 export function canSaveOffline(): boolean {

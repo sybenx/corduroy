@@ -67,6 +67,12 @@ export class Processor {
       const rows = this.db.prepare(
         'SELECT src, t, lat, lon, alt, p, spd, acc, alt_best, merged FROM points WHERE trip_id = ? AND day = ? AND rider_id = ?',
       ).all(key.tripId, key.day, key.riderId) as PointRow[];
+      // Nothing left (the rider or trip was removed, or points moved): no stats either.
+      if (!rows.length) {
+        this.db.prepare('DELETE FROM segments WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
+        this.db.prepare('DELETE FROM day_stats WHERE rider_id = ? AND trip_id = ? AND day = ?').run(key.riderId, key.tripId, key.day);
+        return false;
+      }
       const points: ProcPoint[] = rows.map((r) => {
         const p: ProcPoint = { t: r.t, lat: r.lat, lon: r.lon, src: SRC_NAMES[r.src] };
         if (r.alt !== null) p.alt = r.alt;

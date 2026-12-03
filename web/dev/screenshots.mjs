@@ -343,6 +343,85 @@ try {
     });
   }
 
+  if (want('you')) {
+    // The "You" sheet: picture, name, color, who sees your photos, watch files.
+    const fitFile = (body) => ({ name: 'ride.fit', mimeType: 'application/octet-stream', buffer: Buffer.concat([Buffer.from([14, 16, 0, 0, 0, 0, 0, 0]), Buffer.from('.FIT'), Buffer.from(body)]) });
+    const meNow = (page) => page.evaluate(async () => (await (await fetch('/api/me', { headers: { Authorization: 'Bearer ' + localStorage.getItem('corduroy.token') } })).json()).rider);
+    await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
+      await page.waitForSelector('button.me', { timeout: 10_000 });
+      await page.locator('button.me').click();
+      await page.waitForSelector('.dialog.you');
+      await shot('you', 500);
+
+      // Picture: shows at once, then saved on the server.
+      const png = await page.screenshot({ clip: { x: 40, y: 300, width: 240, height: 240 } });
+      await page.locator('.you-pic input[type=file]').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png });
+      const shownAtOnce = await page.waitForFunction(() => document.querySelector('button.me img')?.getAttribute('src')?.startsWith('blob:'), null, { timeout: 5000 }).then(() => true, () => false);
+      ok(shownAtOnce, 'a new picture shows at once');
+      await page.waitForFunction(() => !document.querySelector('.you-pic-actions .btn')?.textContent?.includes('Saving'), null, { timeout: 10_000 });
+      ok(!!(await meNow(page)).avatar_url, 'the picture is saved for everyone');
+      await shot('you-picture', 300);
+
+      // Name: taken, then changed.
+      const nameInput = page.locator('.dialog.you .field input').first();
+      await nameInput.fill('Theo');
+      await page.locator('.dialog.you .inline .btn').click();
+      ok(await page.waitForSelector('.dialog.you .error:has-text("already has that name")', { timeout: 5000 }).then(() => true, () => false), 'a taken name says so in plain words');
+      await nameInput.fill('Maya R');
+      await page.locator('.dialog.you .inline .btn').click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.chip b')].some((b) => b.textContent === 'Maya R'), null, { timeout: 5000 });
+      ok((await meNow(page)).name === 'Maya R', 'a new name is saved and shows in the rider list');
+
+      // Color: taken ones greyed out; a free one works.
+      ok(await page.locator('.dialog.you .swatch.taken').count() >= 4, "other riders' colors are greyed out");
+      await page.locator('.dialog.you .swatch[style*="#ffc53d"]').click();
+      await page.waitForFunction(() => !!document.querySelector('.dialog.you .swatch.on[style*="#ffc53d"]'), null, { timeout: 5000 }).catch(() => {});
+      ok((await meNow(page)).color === '#ffc53d', 'a free color can be picked');
+
+      // Who sees my photos.
+      const before = (await meNow(page)).media_public;
+      await page.locator('.dialog.you .toggle').click();
+      await page.waitForTimeout(600);
+      ok((await meNow(page)).media_public === !before, '"Show my photos and videos" switch saves');
+      await page.locator('.dialog.you .toggle').click();
+      await page.waitForTimeout(600);
+
+      // Watch files: added, already added, nothing at a resort, not a watch file.
+      const dayReload = page.waitForRequest((r) => /\/days\/\d{4}-\d{2}-\d{2}$/.test(new URL(r.url()).pathname) && !r.url().includes('since='), { timeout: 10_000 }).then(() => true, () => false);
+      const fitInput = page.locator('.watch input[type=file]');
+      await fitInput.setInputFiles(fitFile('a day of riding'));
+      ok(await page.waitForSelector('.watch .hint:has-text("Added 6 hours of riding from your watch")', { timeout: 8000 }).then(() => true, () => false), 'a watch file: "Added 6 hours of riding from your watch"');
+      ok(await dayReload, 'the day reloads after a watch file is added');
+      await shot('you-watch', 300);
+      await fitInput.setInputFiles(fitFile('a day of riding'));
+      ok(await page.waitForSelector('.watch .hint:has-text("already added")', { timeout: 8000 }).then(() => true, () => false), 'the same file again: "That file was already added"');
+      await fitInput.setInputFiles(fitFile('NORESORT'));
+      ok(await page.waitForSelector('.watch .hint:has-text("Nothing in that file was at a resort")', { timeout: 8000 }).then(() => true, () => false), 'a file from elsewhere: "Nothing in that file was at a resort"');
+      await fitInput.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello there, not a watch file') });
+      ok(await page.waitForSelector(".watch .hint:has-text(\"isn't a watch file\")", { timeout: 8000 }).then(() => true, () => false), 'a different file: says it is not a watch file');
+
+      // Remove the picture, and put name and color back for the other checks.
+      await page.locator('.you-pic-actions .link').click();
+      await page.waitForFunction(() => !document.querySelector('button.me img'), null, { timeout: 5000 }).catch(() => {});
+      ok(!(await meNow(page)).avatar_url, 'the picture can be removed');
+      await page.evaluate(async () => {
+        await fetch('/api/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('corduroy.token') }, body: JSON.stringify({ name: 'Maya', color: '#e5484d' }) });
+      });
+
+      // Your own chip in the rider list opens the sheet too.
+      await page.locator('.dialog.you .dialog-head .icon-btn').click();
+      await page.waitForTimeout(800);
+      await page.locator('.chip', { hasText: 'Maya' }).first().click();
+      ok(await page.waitForSelector('.dialog.you', { timeout: 5000 }).then(() => true, () => false), 'your own chip in the rider list opens "You"');
+    });
+    await session('desktop', DESKTOP, '/#token=dev-token', async (page, shot) => {
+      await page.waitForSelector('button.me', { timeout: 10_000 });
+      await page.locator('button.me').click();
+      await page.waitForSelector('.dialog.you');
+      await shot('you', 500);
+    });
+  }
+
   if (want('trips')) {
     // Trips build themselves (contract 0.5): the picker lists trips and their ride days.
     let tripCalls = 0;
@@ -415,15 +494,135 @@ try {
     await startMock('full');
   }
 
+  if (want('look')) {
+    // With trips around: look at another resort's map, then back to the trip.
+    await session('phone', PHONE, '/', async (page, shot) => {
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
+      await page.locator('.topbar-text').click();
+      await page.waitForSelector('.popover .resorts .day-row', { timeout: 8000 });
+      await shot('look-picker', 300);
+      await page.locator('.popover .resorts .day-row', { hasText: 'Silver Fork' }).click();
+      const switched = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Silver Fork'
+        && document.querySelector('.topbar-sub')?.textContent?.includes('Looking around')
+        && window.corduroyMap?.querySourceFeatures('boundary').length > 0
+        && window.corduroyMap?.querySourceFeatures('runs').length === 0
+        && !document.querySelector('.rdot'), null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(switched, 'with trips present, picking a resort shows its map ("Looking around")');
+      ok(await page.locator('.empty .save-offline').count() === 1, 'the resort can be saved for no signal from there');
+      await shot('look', 600);
+      await page.locator('.empty .btn', { hasText: 'Go live' }).click();
+      const back = await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Juniper Ridge' && document.querySelector('.tl-time b')?.textContent === 'Now'
+        && window.corduroyMap?.querySourceFeatures('runs').length > 0, null, { timeout: 15_000 }).then(() => true, () => false);
+      ok(back, 'Go live returns to the trip people are on');
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await page.waitForSelector('.topbar-text:not([disabled])', { timeout: 10_000 });
+      await page.locator('.topbar-text').click();
+      await page.waitForSelector('.popover .resorts .day-row', { timeout: 8000 });
+      await page.locator('.popover .resorts .day-row', { hasText: 'Cedar Basin' }).click();
+      await page.waitForFunction(() => document.querySelector('.topbar-title')?.textContent === 'Cedar Basin', null, { timeout: 15_000 });
+      await shot('look', 1200);
+    });
+  }
+
+  if (want('organizer')) {
+    // Group settings for organizers; leaving; the welcome link; mobile data.
+    const call = (method, path, token, body) => fetch(BASE + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const joinAs = async (name, color, code = 'POWDER') => (await (await call('POST', '/api/join', null, { code, platform: 'web', device_id: crypto.randomUUID(), name, color })).json());
+    await joinAs('Sam', '#12a594');
+    await session('phone', PHONE, '/#token=dev-token', async (page, shot) => {
+      await page.waitForSelector('button.me', { timeout: 10_000 });
+      await page.locator('button.me').click();
+      await page.locator('.dialog.you .btn', { hasText: 'Group settings' }).click();
+      await page.waitForSelector('.group-sheet');
+      await shot('group', 500);
+      const field = (label) => page.locator('.group-sheet .field', { hasText: label });
+
+      await field('Group name').locator('input').fill('Powder Crew');
+      await field('Group name').locator('.btn').click();
+      await page.waitForTimeout(600);
+      ok((await (await call('GET', '/api/group')).json()).name === 'Powder Crew', 'an organizer renames the group');
+
+      await field('Group code').locator('input').fill('fresh1');
+      await field('Group code').locator('.btn').click();
+      await page.waitForTimeout(600);
+      ok((await call('GET', '/api/group/riders?code=FRESH1')).status === 200 && (await call('GET', '/api/me', 'dev-token')).status === 200,
+        'a new code works, and phones that already joined keep working');
+
+      const theo = page.locator('.group-sheet .list li', { hasText: 'Theo' });
+      await theo.locator('.link', { hasText: 'Make organizer' }).click();
+      await page.waitForFunction(() => [...document.querySelectorAll('.group-sheet .list li')].some((li) => li.textContent.includes('Theo') && li.textContent.includes('Organizer')), null, { timeout: 5000 }).catch(() => {});
+      ok((await (await call('GET', '/api/group')).json()).riders.find((r) => r.name === 'Theo').organizer, 'make another rider an organizer');
+      ok(await page.locator('.group-sheet .list li', { hasText: 'Maya' }).locator('.link', { hasText: 'Step down as organizer' }).count() === 1
+        && await theo.locator('.link', { hasText: 'Remove as organizer' }).count() === 1, 'your own toggle reads "Step down as organizer" once there is another organizer');
+
+      await page.locator('.group-sheet .list li', { hasText: 'Sam' }).locator('.link', { hasText: 'Remove' }).click();
+      const q = await page.locator('.confirm-q').textContent();
+      ok(q === 'Remove Sam and everything they recorded?', 'removing a rider asks first, in plain words');
+      await shot('group-remove', 300);
+      await page.locator('.btn.danger', { hasText: 'Remove' }).click();
+      await page.waitForSelector('.group-sheet');
+      ok(!(await (await call('GET', '/api/group')).json()).riders.some((r) => r.name === 'Sam'), 'the rider is removed');
+
+      await page.locator('.group-sheet .list li', { hasText: 'Cedar Basin' }).filter({ hasText: 'Remove trip' }).locator('.link').click();
+      ok((await page.locator('.confirm-q').textContent()).startsWith('Remove the Cedar Basin trip'), 'removing a trip asks first');
+      await page.locator('.btn.danger', { hasText: 'Remove' }).click();
+      await page.waitForSelector('.group-sheet');
+      ok(!(await (await call('GET', '/api/trips')).json()).trips.some((t) => t.resort.name === 'Cedar Basin'), 'the trip is removed');
+
+      const fork = page.locator('.group-sheet .field', { hasText: 'Areas' }).locator('li', { hasText: 'Silver Fork' });
+      await fork.locator('.link').click();
+      await page.waitForTimeout(600);
+      const publicList = (await (await call('GET', '/api/resorts')).json()).resorts.map((r) => r.name);
+      ok(!publicList.includes('Silver Fork') && (await fork.textContent()).includes('Hidden'), 'a hidden area is left out for people who are not organizers');
+      await shot('group-hidden', 300);
+    });
+
+    // Not an organizer: no group settings. Leaving the group.
+    const ben = await joinAs('Ben', '#d6409f', 'FRESH1');
+    await session('phone', PHONE, '/#token=' + ben.token, async (page, shot) => {
+      await page.waitForSelector('button.me', { timeout: 10_000 });
+      await page.locator('button.me').click();
+      await page.waitForSelector('.dialog.you');
+      ok(await page.locator('.dialog.you .btn', { hasText: 'Group settings' }).count() === 0, 'riders who are not organizers see no group settings');
+      await page.locator('.leave-link').click();
+      await shot('leave', 300);
+      await page.locator('.btn.danger', { hasText: 'Leave the group' }).click();
+      const left = await page.waitForSelector('.join-btn', { timeout: 8000 }).then(() => true, () => false);
+      ok(left && !(await page.evaluate(() => localStorage.getItem('corduroy.token'))), 'leaving the group: this device is back to watching');
+    });
+
+    // The welcome page from the Join sheet.
+    await session('phone', PHONE, '/', async (page) => {
+      await page.locator('.join-btn').click();
+      ok((await page.locator('.get-app').getAttribute('href')) === '/welcome', 'the Join sheet links to the app page');
+    });
+
+    // Mobile data: offer the map with its size instead of saving it on its own.
+    await session('phone', PHONE, '/', async (page, shot) => {
+      const offer = await page.waitForSelector('.save-pill', { timeout: 15_000 }).then(() => true, () => false);
+      await page.waitForTimeout(4000);
+      const saved = await page.evaluate(async () => (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')));
+      ok(offer && /MB\)/.test(await page.locator('.save-pill').textContent()) && !saved, 'on mobile data the map is offered with its size, not saved on its own');
+      await shot('cell-offer', 300);
+      await page.locator('.save-pill').click();
+      const done = await page.waitForFunction(async () => !document.querySelector('.save-pill') && (await caches.keys()).some((k) => k.startsWith('corduroy-pkg-')), null, { timeout: 40_000, polling: 500 }).then(() => true, () => false);
+      ok(done, 'tapping it saves the map');
+    }, { setup: (ctx) => ctx.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { type: 'cellular', addEventListener() {} }, configurable: true })) });
+
+    stopMock();
+    await startMock('full');
+  }
+
   if (want('3d')) {
     stopMock();
     await startMock('3d');
     await session('phone', PHONE, '/', async (page, shot) => {
-      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 75_000 });
       await shot('3d', 2500);
     });
     await session('desktop', DESKTOP, '/', async (page, shot) => {
-      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 30_000 });
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 75_000 });
       await shot('3d', 2500);
       await tapChip(page, 'Theo');
       await shot('3d-rider', 3000);

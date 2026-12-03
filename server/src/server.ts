@@ -1,5 +1,6 @@
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
+import { scheduleBackups } from './backup.js';
 
 const cfg = loadConfig();
 const { app, ctx } = await buildApp(cfg);
@@ -11,6 +12,9 @@ process.on('unhandledRejection', (err) => app.log.error({ err }, 'unhandled reje
 const swept = ctx.media.sweepIncomplete(3 * 86_400_000);
 if (swept.removed || swept.reset) app.log.info(swept, 'cleared unfinished uploads older than 3 days');
 
+// A consistent snapshot now and every day at BACKUP_HOUR, the newest BACKUP_KEEP kept.
+const stopBackups = cfg.backupKeep > 0 ? scheduleBackups(ctx.db, cfg.dataDir, cfg.backupKeep, cfg.backupHour, app.log) : () => {};
+
 const queued = ctx.processor.catchUp();
 if (queued) app.log.info({ queued }, 'queued unprocessed days');
 
@@ -20,6 +24,7 @@ const shutdown = async (signal: string) => {
   closing = true;
   // Pending processing is not flushed: catchUp() redoes it on the next start.
   app.log.info({ signal }, 'shutting down');
+  stopBackups();
   await app.close();
   process.exit(0);
 };
