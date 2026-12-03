@@ -316,6 +316,19 @@ enum MediaOrigin {
     }
 }
 
+/// Which uploads may use cell data (contract 0.5.2). The track, events, live pings and photo
+/// previews go as they are made, over any network. Only full-size photos and videos wait for
+/// Wi-Fi, unless the rider's one toggle ("Upload photos and videos over cell") is on.
+enum UploadRules {
+    enum Kind: CaseIterable {
+        case track, events, ping, preview, original
+    }
+
+    static func mayUseCell(_ kind: Kind, cellToggle: Bool) -> Bool {
+        kind == .original ? cellToggle : true
+    }
+}
+
 enum FileDigest {
     /// SHA-256 of a file as lowercase hex, read in 1 MiB pieces so a long video never sits in memory.
     static func sha256(of url: URL) throws -> String {

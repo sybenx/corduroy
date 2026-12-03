@@ -125,8 +125,8 @@ struct MainView: View {
                 photosRow
                 Toggle(isOn: $model.cellUpload) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Upload over cell data")
-                        Text("Off: your full track and full-size photos upload on Wi-Fi. Your live spot and photo previews always show.")
+                        Text("Upload photos and videos over cell")
+                        Text("Your track always uploads as you go.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -187,9 +187,9 @@ struct MainView: View {
         var s = Texts.ago(uploader.lastUploadAt, now: now)
         s = s.prefix(1).uppercased() + s.dropFirst()
         if waiting > 0 {
-            let canSend = AppServices.shared.network.allowsBulk(cell: model.cellUpload)
+            let online = AppServices.shared.network.isOnline
             let noun = waiting == 1 ? "point" : "points"
-            s += ". \(waiting.formatted()) \(noun) waiting\(canSend ? "" : " for Wi-Fi")."
+            s += ". \(waiting.formatted()) \(noun) waiting\(online ? "" : " for signal")."
         } else if uploader.lastUploadAt == nil {
             s = "Nothing to upload yet."
         } else {

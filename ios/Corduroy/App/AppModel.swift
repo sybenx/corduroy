@@ -32,6 +32,8 @@ final class AppModel: ObservableObject {
     @Published var setupDone: Bool {
         didSet { defaults.set(setupDone, forKey: Keys.setupDone) }
     }
+    /// "Upload photos and videos over cell" (off by default): only full-size photos and videos
+    /// wait for Wi-Fi; the track, events and previews always go as they are made (contract 0.5.2).
     @Published var cellUpload: Bool {
         didSet {
             defaults.set(cellUpload, forKey: Keys.cellUpload)

@@ -62,14 +62,15 @@ struct APIClient {
         return r
     }
 
-    /// The request for one gzipped NDJSON batch. Also used to build background upload tasks.
-    func batchRequest(id: String, allowCell: Bool) -> URLRequest {
+    /// The request for one gzipped NDJSON batch. Also used to build background upload tasks. Any
+    /// network will do (contract 0.5.2: the track uploads as it goes; a day is a megabyte or two).
+    func batchRequest(id: String) -> URLRequest {
         var r = request("api/points/batch", method: "POST", timeout: 60)
         r.setValue(id, forHTTPHeaderField: "X-Batch-Id")
         r.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
         r.setValue("application/x-ndjson", forHTTPHeaderField: "Content-Type")
-        r.allowsCellularAccess = allowCell
-        r.allowsExpensiveNetworkAccess = allowCell
+        r.allowsCellularAccess = UploadRules.mayUseCell(.track, cellToggle: false)
+        r.allowsExpensiveNetworkAccess = UploadRules.mayUseCell(.track, cellToggle: false)
         return r
     }
 
@@ -104,8 +105,8 @@ struct APIClient {
         return try await decode(BatchResult.self, send(request("api/events", method: "POST", json: body)))
     }
 
-    func postBatch(id: String, file: URL, allowCell: Bool) async throws -> BatchResult {
-        let r = batchRequest(id: id, allowCell: allowCell)
+    func postBatch(id: String, file: URL) async throws -> BatchResult {
+        let r = batchRequest(id: id)
         let data: Data
         let response: URLResponse
         do {

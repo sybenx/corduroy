@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for the Corduroy server, for testing the iPhone tracker in the simulator.
 
-Speaks just the calls the tracker makes (schema/openapi.yaml 0.5.1): group/riders, join,
+Speaks just the calls the tracker makes (schema/openapi.yaml 0.5.2): group/riders, join,
 tracker/config, live, events, points/batch, and the chunked media upload (POST /api/media, HEAD and
 PATCH /api/media/{id}/{variant}). Every request is logged as one JSON line, and anything that breaks
 the contract's rules is logged with a "violation" field:

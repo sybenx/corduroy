@@ -4,8 +4,9 @@ import UIKit
 /// Sends live pings, state events and detailed track batches.
 ///
 /// - Live pings and events go over any network, right away.
-/// - Track batches go on Wi-Fi, or on cell data when the rider turned that on. Points are deleted
-///   only after the server answers 200 for their batch.
+/// - Track batches go as they are made, over any network (contract 0.5.2): every few minutes while
+///   tracking, when a batch is full, and at the stop. Points are deleted only after the server
+///   answers 200 for their batch.
 /// - While tracking, the app stays running, so uploads use a normal session. When tracking is off
 ///   and the app is about to be suspended, what is left is handed to a background session so it
 ///   finishes on the hotel Wi-Fi with the app closed.
@@ -139,27 +140,29 @@ final class Uploader: ObservableObject {
 
     // MARK: - Batches
 
+    /// The toggle only covers full-size photos and videos (0.5.2). Their pieces already with iOS keep
+    /// the old network rule: take them back so they go again under the new one.
     func cellSettingChanged() {
-        log.add("upload", "upload over cell data \(model.cellUpload ? "on" : "off")")
-        // Queued background tasks keep their old network rule: take them back and resend.
+        log.add("upload", "full-size photos and videos over cell \(model.cellUpload ? "on" : "off")")
         bgSession.getAllTasks { tasks in
-            for t in tasks {
-                let d = t.taskDescription ?? ""
-                if d.hasPrefix("batch:") || d.hasPrefix("media:") { t.cancel() }
+            for t in tasks where (t.taskDescription ?? "").hasPrefix("media:") && (t.taskDescription ?? "").contains(":original:") {
+                t.cancel()
             }
         }
-        store?.clearAllBackgroundFlags()
-        flush(reason: "cell setting", force: true)
     }
 
-    /// Every few minutes while the app runs, and when a full batch is waiting.
+    /// While tracking: every few minutes, and as soon as a full batch is waiting.
+    static let periodicFlushS: TimeInterval = 180
+
     func maybePeriodicFlush() {
         let full = (store?.unbatchedCount() ?? 0) >= (model.config?.tunables.batchMaxPoints ?? 3600)
-        if full || Date().timeIntervalSince(lastFlush) > 300 { flush(reason: full ? "full batch" : "periodic") }
+        if full || Date().timeIntervalSince(lastFlush) > Uploader.periodicFlushS {
+            flush(reason: full ? "full batch" : "periodic")
+        }
     }
 
     /// Events always; track batches too unless `batches` is false (a state event alone should not
-    /// cut a one-point batch).
+    /// cut a one-point batch). Any network will do.
     func flush(reason: String, force: Bool = false, batches: Bool = true) {
         guard store != nil, model.identity != nil, !model.needsRejoin, network.isOnline else { return }
         if pumping {
@@ -176,7 +179,7 @@ final class Uploader: ObservableObject {
         let task = BackgroundTask.begin("upload")
         Task {
             await sendEvents()
-            if batches && network.allowsBulk(cell: model.cellUpload) { await sendBatches() }
+            if batches { await sendBatches() }
             pumping = false
             refreshCounts()
             task.end()
@@ -230,7 +233,7 @@ final class Uploader: ObservableObject {
                 break
             }
             do {
-                let r = try await api.postBatch(id: b.id, file: file, allowCell: model.cellUpload)
+                let r = try await api.postBatch(id: b.id, file: file)
                 confirm(b, result: r)
                 failures = 0
             } catch let e as APIClient.Failure {
@@ -309,7 +312,7 @@ final class Uploader: ObservableObject {
         var handed = 0
         for b in store.openBatches() where !b.background && !b.quarantined {
             guard let file = batchFile(b) else { continue }
-            let t = bgSession.uploadTask(with: api.batchRequest(id: b.id, allowCell: model.cellUpload), fromFile: file)
+            let t = bgSession.uploadTask(with: api.batchRequest(id: b.id), fromFile: file)
             t.taskDescription = "batch:\(b.id)"
             t.resume()
             store.setBatchBackground(b.id, true)
@@ -406,7 +409,7 @@ final class Uploader: ObservableObject {
         let c = URLSessionConfiguration.background(withIdentifier: Uploader.backgroundSessionID)
         c.isDiscretionary = false
         c.sessionSendsLaunchEvents = true
-        c.allowsCellularAccess = true  // each request carries the rider's cell setting
+        c.allowsCellularAccess = true  // each request says what it may use (full-size media: the toggle)
         let d = BackgroundUploadDelegate()
         d.owner = self
         bgDelegate = d

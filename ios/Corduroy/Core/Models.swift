@@ -1,6 +1,6 @@
 import Foundation
 
-// Shapes from schema/openapi.yaml (contract 0.5.1). Keys are snake_case on the wire.
+// Shapes from schema/openapi.yaml (contract 0.5.2). Keys are snake_case on the wire.
 // Everything in Core is plain Foundation so it builds for iOS and for `swift test` on a Mac.
 
 /// The tracker's four states. `off` is app-only and never sent (contract `TrackerState`).
