@@ -144,6 +144,7 @@ export async function registerMediaChatRoutes(app: FastifyInstance, ctx: Ctx, h:
       if (!trip || !isDate(date)) throw new ApiError(404, 'not_found', 'No such day.');
       const sig = (req.query as { sig?: string }).sig;
       const a = h.optionalAuth(req);
+      if (store.getResort(trip.resort_id)?.hidden && !(a && a.rider.organizer && a.group.id === trip.group_id)) throw new ApiError(404, 'not_found', 'No such day.');
       const member = media.checkSig(`zip|${trip.id}|${date}`, sig) || (a && a.group.id === trip.group_id);
       const viewer: Viewer = { groupId: member ? trip.group_id : null };
       const items = media.zipItems(trip.id, date, viewer);

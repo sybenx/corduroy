@@ -14,7 +14,7 @@ import { Hub } from './hub.js';
 import { Ingest, SRC } from './ingest.js';
 import { packageDir, resortPackage } from './packages.js';
 import { Processor } from './processor.js';
-import { Store, type Auth, type GroupRow } from './store.js';
+import { Store, type Auth, type GroupRow, type TripRow } from './store.js';
 import { ApiError } from './errors.js';
 import { isDate } from './time.js';
 import { MediaService } from './media.js';
@@ -22,6 +22,7 @@ import { Messages } from './messages.js';
 import { defaultTransport, findServiceAccount, loadVapid, Push, type Transport } from './push.js';
 import { registerMediaChatRoutes } from './routes-media-chat.js';
 import { registerTripRoutes } from './routes-trips.js';
+import { isOrganizer, registerOrganizerRoutes } from './routes-organizer.js';
 import { Filing } from './filing.js';
 
 export interface Ctx {
@@ -170,6 +171,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
   const { store, ingest, hub, db, seq } = ctx;
   /** Resorts with a map package on disk. */
   const mappedResorts = () => store.listResorts().filter((r) => existsSync(join(packageDir(cfg.packagesDir, r.id), 'boundary.geojson')));
+  /** Trips at a hidden resort (a test area) show only to the group's organizers. */
+  const tripVisible = (trip: TripRow, a: Auth | undefined) => !store.getResort(trip.resort_id)?.hidden || isOrganizer(a, trip.group_id);
   const limiter = new CodeLimiter(cfg.codeAttempts, cfg.codeWindowMs, cfg.codeGlobalAttempts);
   const vapid = loadVapid(cfg.dataDir);
   const transport = opts.pushTransport ?? await defaultTransport(vapid, cfg.vapidSubject, findServiceAccount(cfg.dataDir, cfg.fcmServiceAccount ?? undefined), app.log);
@@ -358,11 +361,12 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
         rider_id: a.rider.id,
         server_time: now,
         // Every resort with a map: START works inside any of them.
-        resorts: mappedResorts().map((r) => ({ resort: store.resortSummary(r), boundary: JSON.parse(r.boundary) })),
+        // Hidden resorts are test areas: no START there.
+        resorts: mappedResorts().filter((r) => !r.hidden).map((r) => ({ resort: store.resortSummary(r), boundary: JSON.parse(r.boundary) })),
         tunables: store.tunables(a.group),
       };
       const today = ctx.filing.riderTripOn(a.rider.id, a.group.id, now);
-      if (today) out.trip = store.tripView(today.trip, now);
+      if (today && tripVisible(today.trip, a)) out.trip = store.tripView(today.trip, now);
       return out;
     });
 
@@ -389,7 +393,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       let g: GroupRow;
       try { g = groupParam(req.query); } catch { return { trips: [] }; }
       const now = Date.now();
-      return { trips: store.tripsOf(g.id).map((t) => store.tripView(t, now)) };
+      const a = optionalAuth(req);
+      return { trips: store.tripsOf(g.id).filter((t) => tripVisible(t, a)).map((t) => store.tripView(t, now)) };
     });
 
     api.get('/api/trips/:id/days/:date', async (req) => {
@@ -397,7 +402,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       const q = req.query as { since?: string; rider?: string };
       const trip = UUID.test(id) ? store.getTrip(id.toLowerCase()) : undefined;
       // A day inside the trip's dates, or outside them with data filed there (dates changed later).
-      if (!trip || !ctx.filing.hasDay(trip.id, date)) throw new ApiError(404, 'not_found', 'No such day.');
+      if (!trip || !ctx.filing.hasDay(trip.id, date) || !tripVisible(trip, optionalAuth(req))) throw new ApiError(404, 'not_found', 'No such day.');
       const since = q.since !== undefined && /^\d+$/.test(q.since) ? Number(q.since) : null;
       const rider = q.rider && UUID.test(q.rider) ? q.rider.toLowerCase() : null;
       const a = optionalAuth(req);
@@ -409,7 +414,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
     api.get('/api/resorts/:id/package', async (req) => {
       const { id } = req.params as { id: string };
       const r = UUID.test(id) ? store.getResort(id.toLowerCase()) : undefined;
-      if (!r) throw new ApiError(404, 'not_found', 'No such resort.');
+      if (!r || (r.hidden && !isOrganizer(optionalAuth(req)))) throw new ApiError(404, 'not_found', 'No such resort.');
       return resortPackage(store, cfg.packagesDir, r);
     });
 
@@ -418,7 +423,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       const a = optionalAuth(req);
       const now = Date.now();
       // The group's current trip with the latest data; none when nobody rode today.
-      const current = ctx.filing.currentTrip(g.id, now);
+      const found = ctx.filing.currentTrip(g.id, now);
+      const current = found && tripVisible(found, a) ? found : null;
       const res = reply.raw;
       reply.hijack();
       const origin = req.headers.origin;
@@ -503,6 +509,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
   await registerMediaChatRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
   // Trips from the app, and the resorts to pick from.
   await registerTripRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
+  // Group settings for organizers.
+  await registerOrganizerRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
 
   // ---------------------------------------------------------------- static
 
