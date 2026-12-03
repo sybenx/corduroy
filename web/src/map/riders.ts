@@ -3,7 +3,7 @@
 import maplibregl from 'maplibre-gl';
 import type { Rider } from '../api';
 import { riderNow } from '../replay';
-import { isLive, state, update, viewT } from '../store';
+import { avatarOf, isLive, state, update, viewT } from '../store';
 import { fmt, initials, onColor } from '../ui/format';
 import { map } from './map';
 
@@ -23,8 +23,9 @@ export function riderPosition(id: string): { lon: number; lat: number } | null {
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
 function avatarHtml(r: Rider): string {
-  return r.avatar_url
-    ? `<img src="${esc(r.avatar_url)}" alt="" draggable="false">`
+  const src = avatarOf(r);
+  return src
+    ? `<img src="${esc(src)}" alt="" draggable="false">`
     : `<span style="color:${onColor(r.color)}">${esc(initials(r))}</span>`;
 }
 
@@ -79,7 +80,7 @@ export function drawRiders() {
     const say = recentLine(id, T);
     const selected = state.selected === id;
     const dim = !!state.selected && !selected;
-    const key = [r.name, r.color, r.avatar_url, look, sub, low, selected, dim, say].join('|');
+    const key = [r.name, r.color, avatarOf(r), look, sub, low, selected, dim, say].join('|');
     if (key === e.key) continue;
     e.key = key;
     const el = e.el;
@@ -89,7 +90,7 @@ export function drawRiders() {
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', `${r.name}`);
     const av = el.querySelector('.rdot-av') as HTMLDivElement;
-    const avKey = `${r.avatar_url}|${r.name}|${r.color}`;
+    const avKey = `${avatarOf(r)}|${r.name}|${r.color}`;
     if (av.dataset.k !== avKey) { av.innerHTML = avatarHtml(r); av.dataset.k = avKey; }
     (el.querySelector('.rdot-label b') as HTMLElement).textContent = r.name;
     const i = el.querySelector('.rdot-label i') as HTMLElement;

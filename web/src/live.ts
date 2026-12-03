@@ -6,7 +6,7 @@ import { getToken, onTokenChange } from './auth';
 import { LiveStream } from './stream';
 import { changed, mergeTrack, serverNow, state, update, type ChatItem } from './store';
 import { refitIfUntouched, showResort } from './map/map';
-import { cachePackage, checkSaved, setPrimer } from './offline';
+import { autoSavePackage, checkSaved, setPrimer } from './offline';
 import { keepTrying } from './retry';
 import { localDate, tripDays } from './time';
 
@@ -62,7 +62,7 @@ async function useTrip(trip: Trip, date?: string) {
       if (resortShown !== id) return;
       update({ pkg });
       await showResort(pkg);
-      void cachePackage(pkg);
+      void autoSavePackage(pkg);
     }, { label: 'resort package', stillWanted: () => resortShown === id });
   }
   if (date && date !== state.date) void showDay(date);
@@ -128,6 +128,46 @@ export async function lookAtResort(id: string) {
   update({ pkg });
   await showResort(pkg);
   void checkSaved(pkg);
+}
+
+/** After an organizer change: fetch riders and trips again, and move off anything removed. */
+export async function afterGroupChange(opts: { removedRider?: string } = {}) {
+  const gone = opts.removedRider;
+  if (gone) {
+    state.riders.delete(gone);
+    state.lastSeen.delete(gone);
+    state.tracks.delete(gone);
+    state.stats.delete(gone);
+    state.segments.delete(gone);
+    for (const [id, m] of state.messages) if (m.rider_id === gone) state.messages.delete(id);
+    for (const [id, m] of state.media) if (m.rider_id === gone) state.media.delete(id);
+    if (state.selected === gone) state.selected = null;
+    state.tracksRev++;
+  }
+  try {
+    const g = await api.group();
+    const keep = new Set(g.riders.map((r) => r.id));
+    for (const r of g.riders) state.riders.set(r.id, r);
+    for (const id of [...state.riders.keys()]) if (!keep.has(id)) state.riders.delete(id);
+    if (state.me) { const mine = g.riders.find((r) => r.id === state.me!.rider.id); if (mine) state.me = { ...state.me, rider: mine, group: g }; }
+  } catch (e) { console.warn('group', e); }
+  try {
+    const { trips } = await api.trips();
+    setTrips(trips);
+    if (state.trip && !state.trips.some((t) => t.id === state.trip!.id)) {
+      // The shown trip was removed (or its area hidden).
+      state.userPickedTrip = false;
+      dayReq++;
+      state.trip = null;
+      state.tracks.clear(); state.segments.clear(); state.events.clear(); state.media.clear(); state.stats.clear();
+      state.tracksRev++;
+      update({ date: null, days: [], viewTime: null });
+      const next = pickTrip(state.trips);
+      if (next) void useTrip(next);
+      else { resortShown = null; update({ lookResort: null }); void showEmptyState(); }
+    }
+  } catch (e) { console.warn('trips', e); }
+  changed();
 }
 
 async function showEmptyState() {
