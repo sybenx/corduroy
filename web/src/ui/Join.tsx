@@ -98,7 +98,7 @@ export function Join() {
         : await api.join({ ...base, rider_id: pick! });
       setToken(res.token);
       state.riders.set(res.rider.id, res.rider);
-      update({ me: { rider: res.rider, device_id: res.device_id, platform: 'web', group: res.group } });
+      update({ me: { rider: res.rider, device_id: res.device_id, platform: 'web', group: res.group, group_code: res.group_code } });
       setDone(res.rider.name);
     } catch (err) {
       setError(errorText(err));

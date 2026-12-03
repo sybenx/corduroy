@@ -1,102 +1,28 @@
-import { useEffect, useState } from 'preact/hooks';
-import { fitPoints, fitResort, hasTerrain, map, set3d, terrainAvailable } from '../map/map';
-import { setLook } from '../map/snow';
-import { riderNow } from '../replay';
+// The map's floating UI. Map side: top bar, map buttons, cards under the top
+// bar, the bottom card (or a rider's card, a run's card), floating chat, and
+// the sheets the map opens. The entry screens (joining, You, the day picker,
+// sharing, the watcher's menu, a day's summary) mount in the marked block.
+import { useEffect } from 'preact/hooks';
+import { map } from '../map/map';
+import { highlightTrail, trailAt } from '../map/trails';
 import { state, update } from '../store';
-import { Chat, unreadCount } from './Chat';
-import { useEscape, useStore } from './common';
-import { IconChat, IconCompass, IconMountain, IconPeople } from './icons';
+import { BottomCard } from './BottomCard';
+import { Chat } from './Chat';
+import { useStore } from './common';
+import { Controls } from './Controls';
+import { MapMenu } from './MapMenu';
+import { MediaViewer } from './MediaViewer';
+import { StopConfirm, TopRecordCard } from './RecordCards';
+import { RiderSheet } from './RiderSheet';
+import { RunsLifts } from './RunsLifts';
+import { RidingNow, SaveOffer } from './Timeline';
+import { FollowBanner } from './Together';
+import { TrailCard } from './TrailCard';
+import { DayPicker, TopBar } from './TopBar';
+// Entry screens (web entry builder):
+import { GroupSheet } from './GroupSheet';
 import { Join } from './Join';
 import { YouSheet } from './YouSheet';
-import { GroupSheet } from './GroupSheet';
-import { StatusChip, StatusSheet, statusUrl } from './StatusSheet';
-import { openStatusPage } from '../live';
-import { MediaViewer } from './MediaViewer';
-import { RiderSheet } from './RiderSheet';
-import { BottomCard, RidingNow, SaveOffer } from './Timeline';
-import { DayPicker, TopBar } from './TopBar';
-
-/** The mountain button's chooser: Snow or Satellite, 3D, and the whole mountain. */
-function MapMenu({ close }: { close: () => void }) {
-  const s = useStore();
-  useEscape(close, true);
-  const hasImagery = !!s.pkg?.files.imagery;
-  const pick = (look: 'snow' | 'satellite') => setLook(map, s.pkg, look);
-  return (
-    <>
-      <div class="scrim clear" onClick={close} />
-      <div class="map-menu glass" role="dialog" aria-label="Map">
-        <div class="looks" role="radiogroup" aria-label="Map look">
-          <button role="radio" aria-checked={s.lookShown === 'snow'} class={`look look-snow${s.lookShown === 'snow' ? ' on' : ''}`} onClick={() => pick('snow')}>
-            <i aria-hidden="true" /><span>Snow</span>
-          </button>
-          <button role="radio" aria-checked={s.lookShown === 'satellite'} disabled={!hasImagery} class={`look look-sat${s.lookShown === 'satellite' ? ' on' : ''}`} onClick={() => pick('satellite')}>
-            <i aria-hidden="true" /><span>Satellite</span>
-          </button>
-        </div>
-        {!hasImagery && <p class="hint pad">This map has no satellite photos.</p>}
-        {terrainAvailable && (
-          <label class="toggle menu-row">
-            <span>3D</span>
-            <input type="checkbox" role="switch" checked={s.want3d} onChange={(e) => set3d((e.currentTarget as HTMLInputElement).checked)} />
-            <i aria-hidden="true" />
-          </label>
-        )}
-        {s.pkg && statusUrl() && (
-          <button class="menu-row whole" onClick={() => { close(); openStatusPage(s.pkg!.resort.id, statusUrl()); }}>Runs and lifts</button>
-        )}
-        <button class="menu-row whole" onClick={() => { close(); update({ following: false }); fitResort(); }}>Show the whole mountain</button>
-      </div>
-    </>
-  );
-}
-
-function Controls() {
-  const s = useStore();
-  const [view, setView] = useState({ bearing: 0, pitch: 0 });
-  const [mapMenu, setMapMenu] = useState(false);
-  useEffect(() => {
-    const on = () => setView({ bearing: map.getBearing(), pitch: map.getPitch() });
-    map.on('rotate', on);
-    map.on('pitch', on);
-    return () => { map.off('rotate', on); map.off('pitch', on); };
-  }, []);
-  const tilted = Math.abs(view.bearing) > 1 || (!hasTerrain && view.pitch > 1);
-  const everyone = () => {
-    update({ selected: null, following: false });
-    const pts: [number, number][] = [];
-    for (const id of s.riders.keys()) {
-      const n = riderNow(id);
-      if (n.pos && n.look !== 'stale') pts.push([n.pos.lon, n.pos.lat]);
-    }
-    if (pts.length) fitPoints(pts);
-    else fitResort();
-  };
-  const unread = unreadCount();
-  return (
-    <div class="controls">
-      <div class="ctl-group glass">
-        <button class={`ctl${mapMenu ? ' on' : ''}`} title="Map" aria-label="Map: Snow or Satellite, 3D, whole mountain" aria-expanded={mapMenu}
-          onClick={() => setMapMenu(!mapMenu)}><IconMountain /></button>
-        <button class="ctl" title="Everyone" aria-label="Show everyone" onClick={everyone}><IconPeople /></button>
-      </div>
-      <div class="ctl-group glass">
-        <button class={`ctl${s.panel === 'chat' ? ' on' : ''}`} title="Chat" aria-label={unread ? `Chat, ${unread} new` : 'Chat'} onClick={() => update({ panel: s.panel === 'chat' ? null : 'chat' })}>
-          <IconChat />
-          {unread > 0 && s.panel !== 'chat' && <span class="badge">{unread > 9 ? '9+' : unread}</span>}
-        </button>
-      </div>
-      {mapMenu && <MapMenu close={() => setMapMenu(false)} />}
-      {tilted && (
-        <div class="ctl-group glass">
-          <button class="ctl" aria-label="Face north" onClick={() => map.easeTo({ bearing: 0, pitch: hasTerrain ? view.pitch : 0, duration: 500, freezeElevation: true })}>
-            <IconCompass bearing={view.bearing} />
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
 
 function Notice() {
   const s = useStore();
@@ -111,38 +37,68 @@ function Toast() {
   return s.toast ? <div class="toast" role="status">{s.toast}</div> : null;
 }
 
-export function App() {
+/** What sits at the bottom: a rider's card, a run's card, or the bottom card (nothing while writing in chat). */
+function Bottom() {
   const s = useStore();
+  let body = <BottomCard />;
+  if (s.panel === 'chat') body = <></>;
+  else if (s.selected && s.riders.has(s.selected)) body = <RiderSheet />;
+  else if (s.panel === 'trail' && s.trail) body = <TrailCard />;
+  return <div class={`bottom${s.panel === 'chat' ? ' is-empty' : ''}`}>{body}</div>;
+}
+
+export function App() {
   useEffect(() => {
-    // Tapping empty map closes the rider card; dragging stops following.
-    const click = () => (state.selected || state.panel === 'days') && update({ selected: null, following: false, panel: state.panel === 'days' ? null : state.panel });
-    const drag = () => state.following && update({ following: false });
+    // Tapping the map: a run or lift opens its card; empty map closes cards.
+    const click = (e: maplibregl.MapMouseEvent) => {
+      const t = trailAt(e.point);
+      if (t) {
+        highlightTrail(t);
+        update({ trail: t, panel: 'trail', selected: null });
+        return;
+      }
+      if (state.trail) highlightTrail(null);
+      if (state.selected || state.trail || state.panel === 'days' || state.panel === 'trail') {
+        update({ selected: null, trail: null, panel: state.panel === 'days' || state.panel === 'trail' ? null : state.panel });
+      }
+    };
+    // Dragging the map stops following.
+    const drag = () => state.following && update({ following: false, followIds: [] });
     map.on('click', click);
     map.on('dragstart', drag);
     if (new URLSearchParams(location.search).has('chat')) update({ panel: 'chat' });
     return () => { map.off('click', click); map.off('dragstart', drag); };
   }, []);
+  const s = useStore();
+  // The run's band goes when its card does.
+  useEffect(() => { if (s.panel !== 'trail' && s.panel !== 'runs' && s.trail) { highlightTrail(null); update({ trail: null }); } }, [s.panel]);
   return (
     <>
       <TopBar />
       <div class="top-stack">
+        <TopRecordCard />
+        <FollowBanner />
         <RidingNow />
         <SaveOffer />
-        <StatusChip />
       </div>
       <Controls />
       <Notice />
-      <div class={`bottom${s.panel === 'chat' ? ' has-chat' : ''}`}>
-        <RiderSheet />
-        <BottomCard />
-      </div>
-      <DayPicker />
       <Chat />
+      <Bottom />
+      <MapMenu />
+      <RunsLifts />
+      <StopConfirm />
+      <MediaViewer />
+
+      {/* ---- Entry screens (web entry builder): mount sheets and screens here. ----
+          Panels they own: 'days', 'join', 'you', 'group', 'invite', 'watchmenu', 'summary'.
+          Map-side hooks: askToStop() (RecordCards), tellJoined()/tellSignedOut() (nativeApp). */}
+      <DayPicker />
       <Join />
       <YouSheet />
       <GroupSheet />
-      <StatusSheet />
-      <MediaViewer />
+      {/* ---- end of entry screens ---- */}
+
       <Toast />
     </>
   );

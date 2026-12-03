@@ -4,18 +4,25 @@ import { loadResorts, lookAround, openTrip, showDay } from '../live';
 import { isLive, serverNow, update } from '../store';
 import { dayName, localDate, rangeLabel } from '../time';
 import { Avatar, useEscape, useStore } from './common';
-import { IconChevron, IconDownload } from './icons';
+import { IconChevron, IconDownload, IconMore, IconShare } from './icons';
 
 const todayFor = (t: Trip) => localDate(serverNow(), t.resort.timezone);
 
+/**
+ * The top bar: resort and day (opens the day picker), a Live/Paused/Offline
+ * pill, Share, and You (joined) or More (watching).
+ */
 export function TopBar() {
   const s = useStore();
   const looking = !s.trip && s.lookResort ? s.resorts.find((r) => r.id === s.lookResort) : undefined;
   const name = s.trip?.resort.name ?? looking?.name ?? (s.phase === 'loading' ? '' : 'Hesh');
   const live = isLive() && !!s.date && s.date === s.today;
+  const tr = s.tracker;
   let pill: { cls: string; text: string } | null = null;
   if (!s.online) pill = { cls: 'pill warn', text: 'Offline' };
   else if (s.stream === 'retrying') pill = { cls: 'pill warn', text: 'Reconnecting' };
+  else if (tr && tr.stop_reason === 'location_off' && tr.state !== 'idle') pill = { cls: 'pill warn', text: 'Paused' };
+  else if (tr && tr.state === 'stopped') pill = null;
   else if (s.stream === 'live' && live) pill = { cls: 'pill live', text: 'Live' };
   const canPick = s.trips.length > 0 || s.resorts.length > 1;
   let sub = '';
@@ -23,21 +30,25 @@ export function TopBar() {
   else if (s.phase === 'no-trip') sub = 'Nothing yet';
   else if (!s.trip && s.lookResort) sub = 'Looking around';
   else if (s.phase === 'loading') sub = 'Loading map';
+  const ready = s.phase === 'ready' || s.phase === 'no-trip';
   return (
     <header class="topbar glass">
       <button class="topbar-text" disabled={!canPick} onClick={() => update({ panel: s.panel === 'days' ? null : 'days' })}
-        aria-haspopup="listbox" aria-expanded={s.panel === 'days'}>
-        <span class="topbar-title">{name || ' '}</span>
+        aria-haspopup="dialog" aria-expanded={s.panel === 'days'} aria-label="Pick a day">
+        <span class="topbar-title">{name || ' '}</span>
         <span class="topbar-sub">
           {sub}
           {canPick && <IconChevron size={14} dir={s.panel === 'days' ? 'up' : 'down'} />}
         </span>
       </button>
       {pill && <span class={pill.cls}><i />{pill.text}</span>}
+      {ready && (
+        <button class="round-btn" aria-label="Share the mountain" onClick={() => update({ panel: 'invite' })}><IconShare size={18} /></button>
+      )}
       {s.me ? (
         <button class="me" aria-label={`You (${s.me.rider.name})`} onClick={() => update({ panel: 'you' })}><Avatar r={s.me.rider} size={30} /></button>
-      ) : s.phase === 'ready' || s.phase === 'no-trip' ? (
-        <button class="join-btn" onClick={() => update({ panel: 'join' })}>Join</button>
+      ) : ready ? (
+        <button class="round-btn" aria-label="More" onClick={() => update({ panel: 'watchmenu' })}><IconMore size={20} /></button>
       ) : null}
     </header>
   );

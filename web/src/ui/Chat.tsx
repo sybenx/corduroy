@@ -1,12 +1,21 @@
-// Group chat over the map. Anyone can read; joined riders can write. In
-// replay it shows the chat as it was at the slider's time.
+// Chat floats over the map, Twitch-style: the last few messages drift over
+// the bottom left and fade; there is no chat panel. Tapping a message or the
+// chat button shows more of the day's chat (photos too) with a box to write.
+// In replay it shows the chat as it was at the slider's time.
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { goLive, loadOlderMessages, sendMessage } from '../live';
+import type { Media } from '../api';
+import { sendMessage } from '../live';
 import { isLive, markChatRead, serverNow, state, update, viewT, type ChatItem } from '../store';
-import { dayName, localDate } from '../time';
+import { localDate } from '../time';
+import { canSharePhotos, sharePhoto } from '../upload';
 import { Avatar, useEscape, useStore } from './common';
-import { fmt } from './format';
-import { IconClose, IconSend } from './icons';
+import { IconCamera, IconSend } from './icons';
+
+/** Messages this recent float over the map (before the map's time). */
+const FLOAT_MS = 3 * 60_000;
+const FLOAT_MAX = 3;
+/** The last moments of a floating message fade it out. */
+const FADE_MS = 30_000;
 
 export function unreadCount(): number {
   const me = state.me?.rider.id;
@@ -17,111 +26,117 @@ export function unreadCount(): number {
   return n;
 }
 
-function Bubble({ m, mine, first }: { m: ChatItem; mine: boolean; first: boolean }) {
-  const r = state.riders.get(m.rider_id);
+type Line = { kind: 'msg'; t: number; m: ChatItem } | { kind: 'photo'; t: number; p: Media };
+
+function Bubble({ line, opacity = 1 }: { line: Line; opacity?: number }) {
+  const s = state;
+  const rid = line.kind === 'msg' ? line.m.rider_id : line.p.rider_id;
+  const r = s.riders.get(rid);
+  const name = rid === s.me?.rider.id ? 'You' : r?.name ?? 'Someone';
+  const open = () => (line.kind === 'photo' ? update({ viewer: line.p.id }) : update({ panel: 'chat' }));
   return (
-    <div class={`msg${mine ? ' mine' : ''}${first ? ' first' : ''}`}>
-      {!mine && <div class="msg-av">{first && r ? <Avatar r={r} size={28} /> : null}</div>}
-      <div class="msg-body">
-        {first && !mine && <div class="msg-name" style={{ color: r?.color }}>{r?.name ?? 'Someone'}</div>}
-        <div class="msg-text">{m.text}</div>
-        <div class="msg-meta">
-          {m.failed ? (
-            <button class="link warn" onClick={() => sendMessage(m.text, m)}>Not sent. Tap to try again</button>
-          ) : m.pending ? 'Sending' : fmt.clock(m.t)}
-        </div>
-      </div>
-    </div>
+    <button class={`cmsg${line.kind === 'msg' && line.m.failed ? ' failed' : ''}`} style={{ opacity }} onClick={(e) => {
+      e.stopPropagation();
+      if (line.kind === 'msg' && line.m.failed) { void sendMessage(line.m.text, line.m); return; }
+      open();
+    }}>
+      {r ? <Avatar r={r} size={22} /> : <span class="av" style={{ width: 22, height: 22 }} />}
+      <span class="cmsg-text">
+        <b>{name}</b>
+        {line.kind === 'msg' ? line.m.text : <img class="cmsg-photo" src={line.p.preview_url!} alt="Photo" loading="lazy" />}
+        {line.kind === 'msg' && line.m.pending && <small> Sending</small>}
+        {line.kind === 'msg' && line.m.failed && <small class="warn"> Not sent. Tap to try again</small>}
+      </span>
+    </button>
   );
+}
+
+/** The day's chat and photos up to time T, oldest first. */
+function linesUpTo(T: number, withPhotos: boolean): Line[] {
+  const s = state;
+  const tz = s.trip?.resort.timezone ?? 'UTC';
+  const day = s.date;
+  const out: Line[] = [];
+  for (const m of s.messages.values()) {
+    if (m.t > T && !m.pending) continue;
+    if (day && localDate(m.t, tz) !== day) continue;
+    out.push({ kind: 'msg', t: m.t, m });
+  }
+  if (withPhotos) for (const p of s.media.values()) if (p.preview_url && p.kind === 'photo' && p.taken_at <= T) out.push({ kind: 'photo', t: p.taken_at, p });
+  return out.sort((a, b) => a.t - b.t);
 }
 
 export function Chat() {
   const s = useStore();
   const open = s.panel === 'chat';
   const list = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const file = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const atBottom = useRef(true);
+  const [, tick] = useState(0);
   useEscape(() => update({ panel: null }), open);
-
   const live = isLive() && s.date === s.today;
-  const T = live ? Infinity : viewT();
-  const all = [...s.messages.values()].sort((a, b) => a.t - b.t);
-  const shown = all.filter((m) => m.t <= T || m.pending);
-  const hiddenLater = all.length - shown.length;
+  const T = live ? serverNow() : viewT();
 
-  useEffect(() => { if (open) markChatRead(); }, [open, all.length]);
+  // Floating messages fade on a clock of their own.
+  useEffect(() => {
+    if (open) return;
+    const id = window.setInterval(() => tick((n) => n + 1), 5000);
+    return () => clearInterval(id);
+  }, [open]);
+  useEffect(() => { if (open) markChatRead(); }, [open, s.messages.size]);
+  useEffect(() => { if (open && s.me) input.current?.focus({ preventScroll: true }); }, [open]);
   useLayoutEffect(() => {
     const el = list.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTop = el.scrollHeight;
   });
 
-  if (!open) return null;
-  const tz = s.trip?.resort.timezone ?? 'UTC';
-  const me = s.me?.rider.id;
+  const close = () => update({ panel: null });
+  if (!open) {
+    const recent = linesUpTo(T, false).filter((l) => T - l.t <= FLOAT_MS).slice(-FLOAT_MAX);
+    if (!recent.length || s.selected || s.panel === 'trail' || s.viewer) return null;
+    return (
+      <div class="chat-float" aria-live="polite">
+        {recent.map((l) => <Bubble key={l.kind === 'msg' ? l.m.id : l.p.id} line={l} opacity={Math.min(1, Math.max(0.25, (FLOAT_MS - (T - l.t)) / FADE_MS))} />)}
+      </div>
+    );
+  }
+
+  const lines = linesUpTo(live ? Infinity : T, true);
   const submit = (e: Event) => {
     e.preventDefault();
     if (!text.trim()) return;
     void sendMessage(text);
     setText('');
-    atBottom.current = true;
   };
-  let lastDay = '';
-  let lastRider = '';
-  let lastT = 0;
   return (
-    <section class="chat glass" aria-label="Chat">
-      <header class="chat-head">
-        <h2>Chat</h2>
-        <button class="icon-btn" aria-label="Close chat" onClick={() => update({ panel: null })}><IconClose size={18} /></button>
-      </header>
-      <div class="chat-list" ref={list} onScroll={(e) => {
-        const el = e.currentTarget as HTMLDivElement;
-        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-      }}>
-        {s.olderMessages && (
-          <button class="link older" disabled={loadingOlder} onClick={async () => { setLoadingOlder(true); atBottom.current = false; await loadOlderMessages(); setLoadingOlder(false); }}>
-            {loadingOlder ? 'Loading' : 'Show earlier messages'}
-          </button>
-        )}
-        {!shown.length && <p class="chat-empty">{s.me ? 'No messages yet. Say hi.' : 'No messages yet.'}</p>}
-        {shown.map((m) => {
-          const day = localDate(m.t, tz);
-          const sep = day !== lastDay;
-          const first = sep || m.rider_id !== lastRider || m.t - lastT > 5 * 60_000;
-          lastDay = day; lastRider = m.rider_id; lastT = m.t;
-          return (
-            <div key={m.id}>
-              {sep && <div class="chat-day">{dayName(day, s.today, 'long')}</div>}
-              <Bubble m={m} mine={m.rider_id === me} first={first} />
-            </div>
-          );
-        })}
-        {hiddenLater > 0 && (
-          <div class="chat-later">
-            {hiddenLater === 1 ? '1 later message' : `${hiddenLater} later messages`} after {fmt.clock(T)}.{' '}
-            <button class="link" onClick={goLive}>Go live</button>
-          </div>
-        )}
+    <>
+      <div class="chat-close" aria-label="Close chat" role="button" onClick={close} />
+      <div class="chat-float open" ref={list} aria-label="Chat">
+        {!lines.length && <p class="chat-empty glass">{s.me ? 'No messages yet. Say hi.' : 'No messages yet.'}</p>}
+        {lines.map((l) => <Bubble key={l.kind === 'msg' ? l.m.id : l.p.id} line={l} />)}
       </div>
       {s.me ? (
-        <form class="composer" onSubmit={submit}>
-          <textarea
-            rows={1}
-            value={text}
-            placeholder="Message"
-            aria-label="Message"
-            maxLength={2000}
-            onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) submit(e); }}
-          />
+        <form class="composer glass" onSubmit={submit}>
+          {canSharePhotos() && (
+            <>
+              <button type="button" class="round" aria-label="Add a photo" onClick={() => file.current?.click()}><IconCamera size={20} /></button>
+              <input ref={file} type="file" accept="image/*" hidden onChange={(e) => {
+                const f = (e.currentTarget as HTMLInputElement).files?.[0];
+                (e.currentTarget as HTMLInputElement).value = '';
+                if (f) void sharePhoto(f);
+              }} />
+            </>
+          )}
+          <input ref={input} class="composer-input" value={text} placeholder="Say something" aria-label="Message" maxLength={2000} enterKeyHint="send"
+            onInput={(e) => setText((e.currentTarget as HTMLInputElement).value)} />
           <button class="send" type="submit" disabled={!text.trim()} aria-label="Send"><IconSend size={18} /></button>
         </form>
       ) : (
-        <div class="composer composer-join">
-          <button class="btn primary" onClick={() => update({ panel: 'join' })}>Join to chat</button>
+        <div class="composer glass composer-join">
+          <button class="btn primary wide" onClick={() => update({ panel: 'join' })}>Join to chat</button>
         </div>
       )}
-    </section>
+    </>
   );
 }

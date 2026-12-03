@@ -6,7 +6,9 @@ import { focusOn } from '../map/map';
 import { isLive, update } from '../store';
 import { Avatar, useStore } from './common';
 import { fmt } from './format';
-import { IconChevron, IconClose, IconDownload, IconPin } from './icons';
+import { IconChat, IconChevron, IconClose, IconDownload, IconPin } from './icons';
+import { segmentAt } from '../derive';
+import { dayName } from '../time';
 
 function Photo({ m }: { m: Media }) {
   // Show the preview at once, then the original over it when it loads.
@@ -60,6 +62,9 @@ export function MediaViewer() {
 
   if (!m) return null;
   const r = s.riders.get(m.rider_id);
+  // The run or lift they were on when they took it.
+  const place = segmentAt(m.rider_id, m.taken_at, 30_000)?.name ?? null;
+  const dayWord = s.date ? dayName(s.date, s.today, 'long').toLowerCase() : '';
   const showOnMap = () => {
     update({ viewer: null, ...(isLive() && s.date === s.today ? {} : { viewTime: m.taken_at }) });
     if (m.lon != null && m.lat != null) focusOn(m.lon, m.lat, 15.5);
@@ -78,7 +83,7 @@ export function MediaViewer() {
         {r && <Avatar r={r} size={34} />}
         <div class="viewer-who">
           <b>{r?.name ?? 'Someone'}</b>
-          <small>{fmt.clock(m.taken_at)}{items.length > 1 ? ` · ${i + 1} of ${items.length}` : ''}</small>
+          <small>{fmt.clock(m.taken_at)}{place ? ` · ${place}` : ''}</small>
         </div>
         <button class="icon-btn dark" aria-label="Close" onClick={() => update({ viewer: null })}><IconClose size={20} /></button>
       </header>
@@ -86,13 +91,14 @@ export function MediaViewer() {
       {i > 0 && <button class="viewer-nav prev" aria-label="Previous" onClick={() => go(-1)}><IconChevron size={26} dir="left" /></button>}
       {i < items.length - 1 && <button class="viewer-nav next" aria-label="Next" onClick={() => go(1)}><IconChevron size={26} dir="right" /></button>}
       <footer class="viewer-foot">
-        {m.lat != null && <button class="vbtn" onClick={showOnMap}><IconPin size={18} /> On the map</button>}
-        {m.original_url && (
-          <a class="vbtn" href={downloadUrl(m.original_url)} download={m.file_name ?? true}><IconDownload size={18} /> Save</a>
-        )}
-        {s.mediaZipUrl && items.length > 1 && (
-          <a class="vbtn" href={s.mediaZipUrl} download><IconDownload size={18} /> Save the whole day</a>
-        )}
+        {items.length > 1 && <p class="viewer-count">{i + 1} of {items.length}{dayWord === 'today' ? ' today' : ''}</p>}
+        <div class="viewer-btns">
+          {m.original_url && (
+            <a class="vbtn" href={downloadUrl(m.original_url)} download={m.file_name ?? true}><IconDownload size={18} /> Save</a>
+          )}
+          {m.lat != null && <button class="vbtn" onClick={showOnMap}><IconPin size={18} /> On the map</button>}
+          <button class="vbtn" onClick={() => update({ viewer: null, panel: 'chat' })}><IconChat size={18} /> Reply</button>
+        </div>
       </footer>
     </div>
   );

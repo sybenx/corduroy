@@ -2,9 +2,11 @@
 import { render } from 'preact';
 import { createMap } from './map/map';
 import { drawTail, drawTracks, updateTrackTime } from './map/tracks';
-import { drawRiders } from './map/riders';
+import { drawRiders, watchCamera } from './map/riders';
+import { applyFollow } from './map/follow';
+import { setHideClosed } from './map/status';
 import { drawMedia } from './map/media';
-import { state, subscribe } from './store';
+import { state, subscribe, update } from './store';
 import { startLive } from './live';
 import { App } from './ui/App';
 
@@ -25,11 +27,16 @@ export function startMap() {
     updateTrackTime();
     drawRiders();
     drawMedia();
+    applyFollow();
     measure();
   });
   map.on('load', () => { lastRev = -1; drawTracks(); });
+  watchCamera();
+  setHideClosed(map, state.hideClosed);
 
   render(<App />, document.getElementById('ui')!);
+  // Handy for debugging and the headless checks.
+  (window as unknown as { corduroyStore: unknown }).corduroyStore = { state, update };
 
   // Tell the map how much room the floating UI takes, for fitting.
   const root = document.documentElement;
