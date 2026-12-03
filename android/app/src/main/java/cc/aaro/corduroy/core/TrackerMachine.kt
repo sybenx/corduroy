@@ -23,6 +23,17 @@ interface TrackerPorts {
     fun record(fix: Fix)
 
     fun live(ping: LivePing)
+
+    /**
+     * Send [ping] after every earlier one, then call [then] on the machine's
+     * thread once the server answered it or it could not be sent. A ping that
+     * can't be sent is dropped, never sent after a later one (contract 0.8.5).
+     */
+    fun liveThen(ping: LivePing, then: () -> Unit) {
+        live(ping)
+        then()
+    }
+
     fun event(e: StateEvent)
 
     /** Local notification that tracking ended (boundary, day over, battery). */
@@ -97,7 +108,10 @@ data class Session(
     val faultSince: Long = 0,
     /** While Waiting: when waiting gives up with day_over (every resort's day over), UTC ms. */
     val waitEndsAt: Long = 0,
-    /** Drive-by (contract 0.8.1): this session began from Waiting, so leaving before a lift ride waits again. */
+    /**
+     * Drive-by (contract 0.8.1): this session began from Waiting (or from a
+     * rough-fix START, 0.8.5), so leaving before it counts as real waits again.
+     */
     val fromWaiting: Boolean = false,
     /** Drive-by: a good inside fix climbed drive_by_climb_m above the session's lowest one. */
     val rodeLift: Boolean = false,
@@ -105,7 +119,23 @@ data class Session(
     val lowBaroM: Double? = null,
     /** Drive-by: lowest GPS altitude of a good inside fix, used until the phone shows a barometer reading, m. */
     val lowGpsM: Double? = null,
-    /** Start anyway (contract 0.8.1): the rider's local date, YYYY-MM-DD, on which battery_stop_pct is off. Carried from session to session. */
+    /**
+     * Drive-by dwell (contract 0.8.5): time this session spent Riding or
+     * Paused while the outside timer was not running, counted up to [dwellAt], ms.
+     */
+    val dwellMs: Long = 0,
+    val dwellAt: Long = 0,
+    /**
+     * A rough-fix START (contract 0.8.5) still waiting for the answer to its
+     * `waiting` ping: a token for that wait, empty otherwise. Until the
+     * answer, no `state` event or live ping goes out.
+     */
+    val heldStart: String = "",
+    /**
+     * Start anyway (contract 0.8.1): the rider's local date, YYYY-MM-DD, on
+     * which battery_stop_pct is off (the session resort's date while
+     * tracking, the phone's otherwise). Carried from session to session.
+     */
     val batteryOkDate: String = "",
 )
 
@@ -206,15 +236,41 @@ class TrackerMachine(
 
     private fun phoneDate(now: Long): String = DayRules.localDate(now, clock.zone()).toString()
 
-    /** The rider's local day (contract 0.8.1): the session resort's ski day while recording, else the phone's own date. */
-    private fun riderDate(now: Long): String =
-        session.skiDate.takeIf { session.state.active && it.isNotEmpty() } ?: phoneDate(now)
+    /** A resort's calendar date at [now] on its own clock; null when its zone can't be read. */
+    private fun resortDate(r: ResortInfo?, now: Long): String? =
+        r?.let { DayRules.zone(it.timezone) }?.let { DayRules.localDate(now, it).toString() }
+
+    /**
+     * The rider's local date (contract 0.8.1): on the session resort's clock
+     * while tracking, on the phone's own otherwise (Waiting, before a
+     * session, after one).
+     */
+    private fun riderDate(now: Long): String {
+        if (session.state.active) {
+            resortDate(resort, now)?.let { return it }
+            // Restored without a readable session resort: its ski day stands in.
+            session.skiDate.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return phoneDate(now)
+    }
 
     /** Start anyway is on: chosen on the rider's local day that is still going. */
-    private fun batteryOk(now: Long): Boolean {
-        val d = session.batteryOkDate
-        return d.isNotEmpty() && (d == phoneDate(now) || (session.state.active && d == session.skiDate))
-    }
+    private fun batteryOk(now: Long): Boolean = session.batteryOkDate.let { it.isNotEmpty() && it == riderDate(now) }
+
+    /**
+     * Start anyway across a change of clock (arriving, leaving, stopping):
+     * chosen for the day going on now ([before]), it stays on for that day on
+     * the new clock ([after]), even where the two dates differ.
+     */
+    private fun batteryOkAcross(date: String, before: String, after: String): String =
+        if (date.isNotEmpty() && date == before) after else date
+
+    /**
+     * Drive-by (contract 0.8.1, 0.8.5): a session counts as real when it began
+     * inside a resort, or after its first lift ride, or once it has spent
+     * drive_by_dwell_s inside the session resort's boundary plus buffer.
+     */
+    private fun real(s: Session): Boolean = !s.fromWaiting || s.rodeLift || s.dwellMs >= t.driveByDwellS * 1000
 
     /** The reading when battery_stop_pct applies: at or below it, not charging, and no Start anyway today. */
     private fun batteryStop(now: Long, tun: Tunables = t): Battery? {
@@ -284,7 +340,9 @@ class TrackerMachine(
         for (r in here) {
             val plan = dayPlan(r, now, cfg.tunables) ?: continue
             if (now < plan.dayOverAt) {
-                beginRiding(r, plan, fix, now, fromWaiting = false)
+                // 0.8.5: inside only thanks to a rough fix's slack (its center is outside) counts as begun from Waiting.
+                val rough = !isGood(fix, cfg.tunables) && (r.pastEdgeM(fix.lat, fix.lon) ?: Double.MAX_VALUE) > 0
+                beginRiding(r, plan, fix, now, arrived = false, roughStart = rough)
                 return StartResult.Started
             }
         }
@@ -300,9 +358,14 @@ class TrackerMachine(
         return r
     }
 
-    /** Riding at [r]: START inside it, or arriving there while Waiting ([fromWaiting]). */
-    private fun beginRiding(r: ResortInfo, plan: DayPlan, fix: Fix, now: Long, fromWaiting: Boolean) {
+    /**
+     * Riding at [r]: START inside it, or arriving there while Waiting
+     * ([arrived]). A [roughStart] (0.8.5) counts as begun from Waiting too,
+     * and the server hears of it as a `waiting` ping first (see [holdStart]).
+     */
+    private fun beginRiding(r: ResortInfo, plan: DayPlan, fix: Fix, now: Long, arrived: Boolean, roughStart: Boolean = false) {
         val prev = session
+        val okDate = batteryOkAcross(prev.batteryOkDate, riderDate(now), resortDate(r, now) ?: plan.skiDay.toString())
         resort = r
         ports.saveResort(r)
         val good = isGood(fix)
@@ -311,7 +374,7 @@ class TrackerMachine(
         val keepIt = past <= 0 && recordable(fix)
         session = Session(
             state = TrackerState.RIDING,
-            reason = if (fromWaiting) "Arrived at ${r.name}" else "Started",
+            reason = if (arrived) "Arrived at ${r.name}" else "Started",
             since = now,
             startedAt = now,
             resortId = r.id,
@@ -326,19 +389,64 @@ class TrackerMachine(
             lastFixAt = if (keepIt) now else 0,
             lastBattery = b?.percent ?: prev.lastBattery,
             // A fault seen while waiting still stands; a fresh START has none yet.
-            fault = if (fromWaiting) prev.fault else null,
-            faultSince = if (fromWaiting) prev.faultSince else 0,
-            fromWaiting = fromWaiting,
-            batteryOkDate = prev.batteryOkDate,
+            fault = if (arrived) prev.fault else null,
+            faultSince = if (arrived) prev.faultSince else 0,
+            fromWaiting = arrived || roughStart,
+            dwellAt = now,
+            heldStart = if (roughStart) ports.newId() else "",
+            batteryOkDate = okDate,
         )
         if (good && past <= 0) trackClimb(fix)
         val over = DayRules.clockText(plan.dayOverAt, plan.zone)
-        ports.log(if (fromWaiting) "Reached ${r.name} while waiting; day over at $over" else "START at ${r.name}; day over at $over")
+        ports.log(
+            when {
+                arrived -> "Reached ${r.name} while waiting; day over at $over"
+                roughStart -> "START at ${r.name} on a rough fix (${fix.acc?.toInt()} m), counted as from waiting; day over at $over"
+                else -> "START at ${r.name}; day over at $over"
+            },
+        )
         if (keepIt) ports.record(fix)
         ports.motion(false)
         ports.gps(true, interval())
+        if (roughStart) {
+            holdStart(now)
+            return
+        }
         announce()
         sendLive(now, force = true)
+        persist()
+    }
+
+    /**
+     * A rough-fix START (contract 0.8.5) goes on the wire as Waiting first:
+     * a `waiting` ping (no fix, no resort, no `state` event). The usual start
+     * of riding (its `state` event, then its ping) goes out only once that
+     * ping is answered, or dropped because it couldn't be sent ([releaseStart]).
+     */
+    private fun holdStart(now: Long) {
+        val token = session.heldStart
+        persist()
+        val ping = livePing(now, asState = TrackerState.WAITING)
+        if (ping == null) {
+            ports.log("Waiting ping skipped: battery level unknown")
+            releaseStart(token)
+            return
+        }
+        ports.liveThen(ping) { releaseStart(token) }
+    }
+
+    /** The waiting ping of a held START was answered or dropped: the start of riding goes out now. */
+    private fun releaseStart(token: String) {
+        val s = session
+        // Stopped or driven past meanwhile (that cleared it), or a later session's.
+        if (token.isEmpty() || s.heldStart != token) return
+        session = s.copy(heldStart = "")
+        if (s.state.active) {
+            ports.log("Waiting ping done: riding at ${s.resortName}")
+            // A fault that began meanwhile goes with it, as it would have on its own.
+            announce(fault = s.fault)
+            sendLive(clock.now(), force = true)
+        }
         persist()
     }
 
@@ -352,6 +460,7 @@ class TrackerMachine(
         val prev = session
         val b = battery.read()
         val keepFault = prev.state.running && prev.fault != null
+        val okDate = batteryOkAcross(prev.batteryOkDate, riderDate(now), phoneDate(now))
         session = Session(
             state = TrackerState.WAITING,
             reason = why,
@@ -362,7 +471,7 @@ class TrackerMachine(
             lastBattery = b?.percent ?: prev.lastBattery,
             fault = if (keepFault) prev.fault else null,
             faultSince = if (keepFault) prev.faultSince else 0,
-            batteryOkDate = prev.batteryOkDate,
+            batteryOkDate = okDate,
         )
         // The saved session resort stays on disk for photos still to upload; a new one replaces it on arrival.
         resort = null
@@ -386,14 +495,17 @@ class TrackerMachine(
     }
 
     fun onFix(fix: Fix) {
-        val s = session
-        if (s.state == TrackerState.WAITING) {
+        val s0 = session
+        if (s0.state == TrackerState.WAITING) {
             waitingFix(fix)
             return
         }
-        if (!s.state.active) return
-        if (s.state == TrackerState.PAUSED && !s.checking) return
+        if (!s0.state.active) return
+        if (s0.state == TrackerState.PAUSED && !s0.checking) return
         val now = clock.now()
+        // Up to this fix the outside timer is as it was: count that time first.
+        addDwell(now)
+        val s = session
         fix.p?.let { pressureNow = it }
         val past = pastEdgeM(fix)
         val inside = past != null && past <= 0
@@ -629,19 +741,21 @@ class TrackerMachine(
         when (saved.state) {
             TrackerState.RIDING -> {
                 // Give GPS a full window to see movement before pausing.
-                session = saved.copy(lastMoveAt = now, beyond = 0, reason = "Back after a restart")
+                session = session.copy(lastMoveAt = now, beyond = 0, reason = "Back after a restart")
                 ports.motion(false)
                 ports.gps(true, interval())
             }
             TrackerState.PAUSED -> {
                 // Look right away: the rider may have moved while the phone was down.
-                session = saved.copy(checking = false, beyond = 0, nextCheckAt = now)
+                session = session.copy(checking = false, beyond = 0, nextCheckAt = now)
                 ports.gps(false, 0)
                 ports.motion(true)
             }
             else -> Unit
         }
         persist()
+        // A START held for its waiting ping (0.8.5): that ping went out or was dropped with the old process.
+        if (session.heldStart.isNotEmpty()) releaseStart(session.heldStart)
     }
 
     // ------------------------------------------------------------------ waiting checks
@@ -654,13 +768,13 @@ class TrackerMachine(
     }
 
     /**
-     * A fix during a waiting check. A good fix inside an open resort's
-     * boundary plus buffer makes it the session resort and starts riding;
-     * a sharp fix anywhere else ends the check.
+     * A fix while Waiting. A good fix (no worse than outside_min_accuracy_m)
+     * inside an open resort's boundary plus buffer makes it the session
+     * resort and starts riding, in a check or between checks (0.8.5). In a
+     * check, a sharp fix anywhere else ends it.
      */
     private fun waitingFix(fix: Fix) {
         val s = session
-        if (!s.checking) return
         val now = clock.now()
         if (checkStops(now)) return
         val good = isGood(fix)
@@ -669,11 +783,12 @@ class TrackerMachine(
             for (r in resortsAt(cfg, fix, strict = true)) {
                 val plan = dayPlan(r, now, cfg.tunables) ?: continue
                 if (now < plan.dayOverAt) {
-                    beginRiding(r, plan, fix, now, fromWaiting = true)
+                    beginRiding(r, plan, fix, now, arrived = true)
                     return
                 }
             }
         }
+        if (!s.checking) return
         if (good) session = s.copy(checkSawGood = true, checkGoodFixes = s.checkGoodFixes + 1)
         val sharp = fix.acc != null && fix.acc <= t.goodFixAccuracyM
         if (sharp) endWaitingCheck(now, "not at an open resort yet") else persistThrottled(now)
@@ -717,6 +832,24 @@ class TrackerMachine(
             session = session.copy(rodeLift = true)
             ports.log("Climbed ${climb.toInt()} m at ${s.resortName}: a lift ride, so leaving ends the day as usual")
             persist()
+        }
+    }
+
+    /**
+     * Drive-by dwell (contract 0.8.5): a session begun from Waiting adds up
+     * its time Riding and Paused while the outside timer is not running. Time
+     * the phone was down counts too, unless the outside timer was running:
+     * a real day lost to a wrong drive-by is worse than a drive-by that ends
+     * with a boundary stop.
+     */
+    private fun addDwell(now: Long) {
+        val s = session
+        if (!s.state.active || !s.fromWaiting || s.rodeLift) return
+        val add = if (s.outsideSince == null && s.dwellAt > 0) max(0L, now - s.dwellAt) else 0L
+        val limit = t.driveByDwellS * 1000
+        session = s.copy(dwellMs = s.dwellMs + add, dwellAt = now)
+        if (s.dwellMs < limit && s.dwellMs + add >= limit) {
+            ports.log("${spanText(t.driveByDwellS)} at ${s.resortName}: leaving ends the day as usual")
         }
     }
 
@@ -845,7 +978,7 @@ class TrackerMachine(
     private fun enterPaused(now: Long) {
         val s = session
         val noFix = now - s.lastGoodFixAt >= t.pauseAfterStillS * 1000
-        val span = if (t.pauseAfterStillS % 60 == 0L) "${t.pauseAfterStillS / 60} min" else "${t.pauseAfterStillS} s"
+        val span = spanText(t.pauseAfterStillS)
         val reason = if (noFix) {
             "Lost your location for $span. Picks up again when you move."
         } else {
@@ -906,6 +1039,8 @@ class TrackerMachine(
                 "So you still have enough battery to call or text. Charge up and tap Start, or keep going anyway.",
             )
         }
+        // A rough-fix START still waiting for its ping's answer (0.8.5): the server knows only that waiting ping.
+        val held = s.heldStart.isNotEmpty()
         session = s.copy(
             state = TrackerState.STOPPED,
             stopReason = reason,
@@ -916,11 +1051,13 @@ class TrackerMachine(
             outsideConfirmed = false,
             fault = null,
             faultSince = 0,
+            heldStart = "",
+            batteryOkDate = batteryOkAcross(s.batteryOkDate, riderDate(now), phoneDate(now)),
         )
         ports.log("Stopped: ${reason.wire}")
         ports.gps(false, 0)
         ports.motion(false)
-        announce(at = endedAt)
+        if (!held) announce(at = endedAt)
         sendLive(now, force = true)
         if (reason != StopReason.USER) ports.notifyStopped(reason, title, text)
         ports.save(session)
@@ -972,6 +1109,7 @@ class TrackerMachine(
 
     /** True when a stop rule fired: the machine is now Stopped, or back to Waiting after a drive-by. */
     private fun checkStops(now: Long): Boolean {
+        addDwell(now)
         val s = session
         if (s.state == TrackerState.WAITING) {
             if (s.waitEndsAt > 0 && now >= s.waitEndsAt) {
@@ -989,7 +1127,7 @@ class TrackerMachine(
         val out = s.outsideSince
         if (out != null && s.outsideConfirmed && now - out >= t.outsideStopS * 1000) {
             when {
-                !s.fromWaiting || s.rodeLift -> stop(StopReason.BOUNDARY)
+                real(s) -> stop(StopReason.BOUNDARY)
                 // Nothing to wait with: stop for the battery rather than wait for a moment.
                 batteryStop(now) != null -> stop(StopReason.LOW_BATTERY)
                 else -> driveBy(now)
@@ -1013,6 +1151,7 @@ class TrackerMachine(
 
     private fun announce(at: Long = clock.now(), fault: TrackerFault? = null, resortId: String? = session.resortId) {
         val s = session
+        if (s.heldStart.isNotEmpty()) return // 0.8.5: nothing before the held START's waiting ping is answered
         ports.event(
             StateEvent(
                 id = ports.newId(),
@@ -1028,33 +1167,43 @@ class TrackerMachine(
 
     private fun sendLive(now: Long, force: Boolean = false) {
         val s = session
+        if (s.heldStart.isNotEmpty()) return // 0.8.5: nothing before the held START's waiting ping is answered
         if (!force && (s.state != TrackerState.RIDING || now - s.lastLiveAt < t.liveIntervalS * 1000)) return
-        val waiting = s.state == TrackerState.WAITING
-        // Riding: the latest inside fix. Paused or stopped: only if younger than stale_after_s. Waiting: never one.
-        val fix = when {
-            waiting -> null
-            s.state == TrackerState.RIDING -> s.lastFix
-            else -> s.lastFix?.takeIf { now - s.lastFixAt <= t.staleAfterS * 1000 }
-        }
-        if (s.state == TrackerState.RIDING && fix == null) return // contract: riding needs a fix
-        val batt = (battery.read()?.percent ?: s.lastBattery)?.coerceIn(0, 100)
-        if (batt == null) {
+        if (s.state == TrackerState.RIDING && s.lastFix == null) return // contract: riding needs a fix
+        val ping = livePing(now)
+        if (ping == null) {
             ports.log("Live update skipped: battery level unknown")
             return
         }
-        ports.live(
-            LivePing(
-                t = now,
-                batt = batt,
-                state = s.state,
-                reason = if (s.state == TrackerState.STOPPED) s.stopReason else null,
-                lowPower = s.lowPower,
-                fix = fix,
-                fault = if (s.state.running) s.fault else null,
-                resortId = if (waiting) null else s.resortId,
-            ),
-        )
+        ports.live(ping)
         session = s.copy(lastLiveAt = now)
+    }
+
+    /**
+     * The live ping for the session now, as [asState] (a held START's
+     * waiting ping goes out while it rides); null without a battery level,
+     * which the contract requires.
+     */
+    private fun livePing(now: Long, asState: TrackerState = session.state): LivePing? {
+        val s = session
+        val waiting = asState == TrackerState.WAITING
+        // Riding: the latest inside fix. Paused or stopped: only if younger than stale_after_s. Waiting: never one.
+        val fix = when {
+            waiting -> null
+            asState == TrackerState.RIDING -> s.lastFix
+            else -> s.lastFix?.takeIf { now - s.lastFixAt <= t.staleAfterS * 1000 }
+        }
+        val batt = (battery.read()?.percent ?: s.lastBattery)?.coerceIn(0, 100) ?: return null
+        return LivePing(
+            t = now,
+            batt = batt,
+            state = asState,
+            reason = if (asState == TrackerState.STOPPED) s.stopReason else null,
+            lowPower = s.lowPower,
+            fix = fix,
+            fault = if (s.state.running) s.fault else null,
+            resortId = if (waiting) null else s.resortId,
+        )
     }
 
     private var lastSaveAt = 0L
@@ -1098,6 +1247,9 @@ class TrackerMachine(
     }
 
     companion object {
+        /** "2 min" for whole minutes, else "45 s". */
+        fun spanText(seconds: Long): String = if (seconds % 60 == 0L) "${seconds / 60} min" else "$seconds s"
+
         fun distanceText(m: Double): String =
             if (m < 1000) "${(m / 10).toInt() * 10 + 10} m" else String.format(java.util.Locale.US, "%.1f km", m / 1000)
 

@@ -116,6 +116,9 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
     private val main = Handler(Looper.getMainLooper())
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** One live ping at a time, in order (see [sendPing]). */
+    private val pingLane = Dispatchers.IO.limitedParallelism(1)
     private lateinit var prefs: Prefs
     private lateinit var machine: TrackerMachine
     private lateinit var location: LocationEngine
@@ -689,11 +692,27 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         Uploads.kickPoints(this)
     }
 
-    override fun live(ping: LivePing) {
-        val token = prefs.token ?: return
+    override fun live(ping: LivePing) = sendPing(ping, null)
+
+    override fun liveThen(ping: LivePing, then: () -> Unit) = sendPing(ping, then)
+
+    /**
+     * Live pings go out one at a time, in the order the tracker made them
+     * (contract 0.8.5: a rough-fix START's `waiting` ping before anything
+     * after it). [then] runs on the main thread, where the tracker runs, once
+     * the server answered or the ping couldn't be sent; a failed ping is
+     * dropped, never sent again later.
+     */
+    private fun sendPing(ping: LivePing, then: (() -> Unit)?) {
+        val token = prefs.token
+        if (token == null) {
+            then?.let(::afterPing)
+            return
+        }
         val body = Json.live(ping)
-        netLock.acquire(20_000)
-        io.launch {
+        // Two 15 s timeouts, plus any ping still ahead of it in the lane.
+        netLock.acquire(45_000)
+        io.launch(pingLane) {
             try {
                 val r = Api(prefs.server, token).live(body)
                 if (r.ok) {
@@ -709,8 +728,14 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 DebugLog.log("Live update failed: ${Api.problem(e)}")
             } finally {
                 if (netLock.isHeld) runCatching { netLock.release() }
+                then?.let(::afterPing)
             }
         }
+    }
+
+    /** Back on the tracker's thread, and only into the tracker of this service while it runs. */
+    private fun afterPing(then: () -> Unit) {
+        main.post { if (instance === this && ready) then() }
     }
 
     override fun event(e: StateEvent) {

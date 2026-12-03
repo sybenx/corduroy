@@ -143,16 +143,20 @@ the file the build stays green and the app simply gets no chat alerts.
 
 The state machine is pure Kotlin in `app/src/main/java/cc/aaro/corduroy/core`
 and follows the rules in the contract's `Tunables` description
-(`schema/openapi.yaml`, 0.8.3), so Android and iPhone behave the same. Every
+(`schema/openapi.yaml`, 0.8.5), so Android and iPhone behave the same. Every
 timing and threshold comes from `/api/tracker/config`; the few Android-only
 constants are in `core/Model.kt` (`Rules`) and listed in `CONTRACT-REQUESTS.md`.
 
 - Start never depends on a trip. Inside a resort whose lifts are open it
   records; anywhere else it waits (Waiting): GPS off but for a check every
   `waiting_check_s`, watching every resort the server knows, and recording
-  begins on arrival. Waiting ends when the last resort's day is over.
-- Leaving a resort before the first lift ride (a climb of
-  `drive_by_climb_m`) goes back to Waiting instead of stopping (a drive-by).
+  begins on arrival (a fix no worse than `outside_min_accuracy_m` inside a
+  resort, in a check or between checks). Waiting ends when the last resort's
+  day is over.
+- Leaving a resort before the day counts as real (a first lift ride, a climb
+  of `drive_by_climb_m`, or `drive_by_dwell_s` spent inside it) goes back to
+  Waiting instead of stopping (a drive-by). A Start that is inside a resort
+  only within its fix's accuracy counts as a start from Waiting.
 - A foreground service (type location) runs from the Start tap through the
   whole day, Paused and Waiting included.
 - While Paused, the significant-motion sensor triggers GPS checks (at most
@@ -160,7 +164,8 @@ constants are in `core/Model.kt` (`Rules`) and listed in `CONTRACT-REQUESTS.md`.
   `paused_check_max_s`.
 - Below `battery_low_pct` it saves power (fewer fixes); below
   `battery_stop_pct` it stops and says so. "Start anyway" keeps going below
-  the stop level for the rest of that day.
+  the stop level for the rest of that day (the resort's date while
+  recording, the phone's otherwise).
 - It stops by itself at day over (`day_over_after_min` after the lifts close)
   and after leaving the resort for `outside_stop_s`.
 - A wake-up alarm at the next deadline (never later than `watchdog_s`) plus a

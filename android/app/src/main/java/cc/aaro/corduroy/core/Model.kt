@@ -96,6 +96,8 @@ data class Tunables(
     val waitingCheckS: Long = 300,
     /** Contract 0.8.1: a climb this far above the session's lowest inside fix is its first lift ride. */
     val driveByClimbM: Double = 100.0,
+    /** Contract 0.8.5: this long inside the session resort (Riding and Paused added up) and a session begun from Waiting is no drive-by. */
+    val driveByDwellS: Long = 900,
     val watchdogS: Long = 600,
 )
 

@@ -1,8 +1,10 @@
 # Contract notes from the Android app
 
-The Android tracker follows contract 0.8.3 (Start never depends on a trip:
+The Android tracker follows contract 0.8.5 (Start never depends on a trip:
 inside an open resort it records, anywhere else it waits for one; drive-bys
-go back to waiting; Start anyway; resort picked at Start or on arrival;
+go back to waiting until a lift ride or `drive_by_dwell_s` inside; a
+rough-fix Start counts as from waiting and sends its waiting ping first;
+Start anyway; resort picked at Start or on arrival;
 track uploads as it goes on any network; jumps use `jump_freefall_g`,
 `jump_contact_g` and `jump_max_airtime_ms`). It still works against a 0.7.1
 server, except that such a server refuses the `waiting` pings (its map then
@@ -56,6 +58,22 @@ All live in `app/src/main/java/cc/aaro/corduroy/core/Model.kt` (`Rules`).
 - **Refused batches:** a points batch refused with 413 or 422 is kept on the
   phone, counted in the bridge's `appInfo().set_aside_points` for the map to
   show, and retried once a day with the same batch id.
+- **Dwell across a restart:** time the phone was down counts toward
+  `drive_by_dwell_s` unless the outside timer was running, so a day cut
+  short by Android still counts as real (a real day matters more than a
+  drive-by).
+- **Rough-fix Start:** live pings go out one at a time, in order. The
+  riding `state` event and ping wait for any answer to the `waiting` ping,
+  or for it to fail (then it is dropped). The riding ping still needs a fix
+  inside boundary plus buffer, so it waits for the first one (the Start fix
+  is outside). A Stop before the answer sends only the `stopped` ping. If
+  the app is killed before the answer, the riding event goes out when the
+  tracker picks up again; the `waiting` ping is not sent again.
+- **Start anyway across clocks:** when the rider's date switches clocks
+  (arriving, leaving, stopping), a Start anyway chosen for the day going on
+  stays on for that day on the new clock, even where the two dates differ.
+  Otherwise choosing it on the phone's date and starting where the resort's
+  date is already the next one would stop again at once.
 - **Low battery:** the fused location provider is asked for one fix every
   `battery_low_fix_interval_ms`; Android manages the GPS duty cycle itself.
 - **Photos and videos (0.3.4):** "this phone's camera" is the camera's own
