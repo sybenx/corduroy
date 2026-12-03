@@ -62,27 +62,32 @@ final class CodecTests: XCTestCase {
     #endif
 
     func testTrackerConfigDecodesContractExample() throws {
+        // Contract 0.5.1: every resort with a map, and the trip the rider is on today (for show).
         let json = """
         {"rider_id":"44444444-4444-4444-8444-444444444444","server_time":1765213200000,
+         "resorts":[{"resort":{"id":"33333333-3333-4333-8333-333333333333","name":"Test Peak","timezone":"America/Denver",
+             "lifts_close":"16:00","buffer_m":500,"package_version":"v1"},
+           "boundary":{"type":"Polygon","coordinates":[[[-140.01,29.99],[-139.99,29.99],[-139.99,30.01],[-140.01,30.01],[-140.01,29.99]]]}}],
          "trip":{"id":"11111111-1111-4111-8111-111111111111","group_id":"22222222-2222-4222-8222-222222222222",
            "resort":{"id":"33333333-3333-4333-8333-333333333333","name":"Test Peak","timezone":"America/Denver",
              "lifts_close":"16:00","buffer_m":500,"package_version":"v1"},
-           "start_date":"2026-12-07","end_date":"2026-12-12","status":"current"},
-         "boundary":{"type":"Polygon","coordinates":[[[-140.01,29.99],[-139.99,29.99],[-139.99,30.01],[-140.01,30.01],[-140.01,29.99]]]},
+           "start_date":"2026-12-07","end_date":"2026-12-08","days":["2026-12-07","2026-12-08"],"status":"current"},
          "tunables":{"fix_interval_ms":1000,"pause_after_still_s":120,"outside_stop_s":300,"outside_min_accuracy_m":50,
            "day_over_after_min":90,"live_interval_s":45,"stale_after_s":180,"battery_low_pct":20,
            "battery_low_fix_interval_ms":30000,"battery_stop_pct":10,"jump_min_airtime_ms":250,
            "batch_max_points":3600,"max_chunk_bytes":8388608,"some_future_field":true}}
         """
         let c = try JSONDecoder().decode(TrackerConfig.self, from: Data(json.utf8))
-        XCTAssertEqual(c.trip?.resort.liftsClose, "16:00")
+        XCTAssertEqual(c.resorts.first?.resort.liftsClose, "16:00")
+        XCTAssertEqual(c.resorts.first?.boundary.polygons.first?.first?.count, 5)
+        XCTAssertEqual(c.trip?.days, ["2026-12-07", "2026-12-08"])
         XCTAssertEqual(c.tunables.liveIntervalS, 45)
         XCTAssertNil(c.tunables.moveRadiusM)
         XCTAssertEqual(c.tunables.moveRadius, TunableDefaults.moveRadiusM)
-        let noTrip = #"{"rider_id":"x","server_time":1,"tunables":\#(String(json.split(separator: "\"tunables\":")[1].dropLast()))}"#
+        let noTrip = #"{"rider_id":"x","server_time":1,"resorts":[],"tunables":\#(String(json.split(separator: "\"tunables\":")[1].dropLast()))}"#
         let c2 = try JSONDecoder().decode(TrackerConfig.self, from: Data(noTrip.utf8))
-        XCTAssertNil(c2.trip)
-        XCTAssertNil(c2.boundary)
+        XCTAssertNil(c2.trip, "nobody rode today yet: no trip, START still works")
+        XCTAssertEqual(c2.resorts, [])
     }
 
     func testProposedTunablesAreReadWhenPresent() throws {
@@ -104,9 +109,11 @@ final class CodecTests: XCTestCase {
         XCTAssertTrue(s.contains("\"low_power\":false"))
         XCTAssertFalse(s.contains("reason"))
         XCTAssertFalse(s.contains("\"alt\""), "missing values are left out, never null")
-        let stopped = LivePing(t: 10, batt: 9, state: .stopped, reason: .lowBattery, lowPower: true, fix: nil)
+        let stopped = LivePing(t: 10, batt: 9, state: .stopped, reason: .lowBattery, lowPower: true,
+                               resortId: TestResort.resortID, fix: nil)
         let s2 = String(decoding: try APIClient.encoder().encode(stopped), as: UTF8.self)
         XCTAssertTrue(s2.contains("\"reason\":\"low_battery\""))
+        XCTAssertTrue(s2.contains("\"resort_id\":\"\(TestResort.resortID)\""))
         XCTAssertFalse(s2.contains("fix"))
     }
 

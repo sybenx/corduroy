@@ -50,16 +50,6 @@ struct ResortClock {
         return ResortClock.ms(close) + Int64(afterMin) * 60_000
     }
 
-    enum TripStatus: Equatable { case upcoming, current, past }
-
-    /// Status by the dates themselves, so a cached config from yesterday still answers correctly.
-    func status(of trip: Trip, at ms: Int64) -> TripStatus {
-        let today = localDate(ms)
-        if today < trip.startDate { return .upcoming }
-        if today > trip.endDate { return .past }
-        return .current
-    }
-
     /// "4:00 PM" style, in the resort's zone.
     func timeText(_ ms: Int64) -> String {
         let f = DateFormatter()

@@ -19,12 +19,33 @@ enum TestResort {
         (centerLat + north / mPerDegLat, centerLon + east / mPerDegLon)
     }
 
-    static var boundary: GeoJsonPolygon {
+    static var boundary: GeoJsonPolygon { square(north: 0, east: 0, half: halfSizeM) }
+
+    /// A square boundary centered `north`/`east` meters from Test Peak's center.
+    static func square(north: Double, east: Double, half: Double) -> GeoJsonPolygon {
         let ring = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map { n, e -> [Double] in
-            let c = coord(north: n * halfSizeM, east: e * halfSizeM)
+            let c = coord(north: north + n * half, east: east + e * half)
             return [c.lon, c.lat]
         }
         return GeoJsonPolygon(type: "Polygon", polygons: [[ring]])
+    }
+
+    static let resortID = "33333333-3333-4333-8333-333333333333"
+
+    static func resort(id: String = resortID, name: String = "Test Peak", liftsClose: String = "16:00",
+                       timezone: String = "America/Denver") -> ResortSummary {
+        ResortSummary(id: id, name: name, timezone: timezone, liftsClose: liftsClose, bufferM: bufferM,
+                      packageVersion: "test-1")
+    }
+
+    static func trackerResort(_ r: ResortSummary = resort(), boundary b: GeoJsonPolygon = boundary) -> TrackerResort {
+        TrackerResort(resort: r, boundary: b)
+    }
+
+    /// Another resort with a map, 20 km north of Test Peak, closing at 15:00.
+    static let farID = "55555555-5555-4555-8555-555555555555"
+    static var farResort: TrackerResort {
+        trackerResort(resort(id: farID, name: "Far Peak", liftsClose: "15:00"), boundary: square(north: 20_000, east: 0, half: 1000))
     }
 
     static func tunables(fixIntervalMs: Int = 1000, pauseAfterStillS: Int = 120, outsideStopS: Int = 300,
@@ -38,18 +59,16 @@ enum TestResort {
                  jumpMinAirtimeMs: 250, batchMaxPoints: 3600, maxChunkBytes: 8_388_608)
     }
 
-    static func trip(start: String = "2026-12-07", end: String = "2026-12-12", liftsClose: String = "16:00",
-                     timezone: String = "America/Denver") -> Trip {
+    /// The trip the server built from ride days (informational for the tracker since 0.5.0).
+    static func trip(start: String = "2026-12-07", end: String = "2026-12-08") -> Trip {
         Trip(id: "11111111-1111-4111-8111-111111111111", groupId: "22222222-2222-4222-8222-222222222222",
-             resort: ResortSummary(id: "33333333-3333-4333-8333-333333333333", name: "Test Peak",
-                                   timezone: timezone, liftsClose: liftsClose, bufferM: bufferM,
-                                   packageVersion: "test-1"),
-             startDate: start, endDate: end, status: "current")
+             resort: resort(), startDate: start, endDate: end, days: [start, end], status: "current")
     }
 
-    static func config(tunables: Tunables = tunables(), trip: Trip? = trip()) -> TrackerConfig {
-        TrackerConfig(riderId: "44444444-4444-4444-8444-444444444444", serverTime: 0, trip: trip,
-                      boundary: trip == nil ? nil : boundary, tunables: tunables)
+    static func config(tunables: Tunables = tunables(), resorts: [TrackerResort] = [trackerResort()],
+                       trip: Trip? = nil) -> TrackerConfig {
+        TrackerConfig(riderId: "44444444-4444-4444-8444-444444444444", serverTime: 0, resorts: resorts,
+                      trip: trip, tunables: tunables)
     }
 }
 
@@ -68,7 +87,7 @@ final class Harness {
     var out: [TrackerOutput] = []
     private var ids = 0
 
-    /// Default clock: 2026-12-08 09:00 at the resort (trip runs Dec 7-12, lifts close 16:00).
+    /// Default clock: 2026-12-08 09:00 at the resort (lifts close 16:00).
     init(config: TrackerConfig? = TestResort.config(), now: Int64 = ms(2026, 12, 8, 9, 0),
          state: MachineState = MachineState()) {
         self.now = now

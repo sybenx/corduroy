@@ -34,8 +34,9 @@ final class TrackerMachineTests: XCTestCase {
     func testStartRefusedWhenOutside() {
         let h = Harness()
         let r = h.start(east: 2500)
-        guard case .outside(let meters)? = r else { return XCTFail("expected outside, got \(String(describing: r))") }
-        XCTAssertEqual(meters, 1000, accuracy: 5)
+        guard case .outside(let nearest, let meters)? = r else { return XCTFail("expected outside, got \(String(describing: r))") }
+        XCTAssertEqual(nearest, "Test Peak")
+        XCTAssertEqual(meters ?? 0, 1000, accuracy: 5)
         XCTAssertEqual(h.m.state, .off)
         XCTAssertTrue(h.out.isEmpty, "a refused START sends and records nothing")
     }
@@ -66,19 +67,107 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.start(), .noConfig)
     }
 
-    func testStartRefusedWithoutTrip() {
-        let h = Harness(config: TestResort.config(trip: nil))
-        XCTAssertEqual(h.start(), .noTrip)
+    func testStartRefusedWhenTheServerHasNoResorts() {
+        let h = Harness(config: TestResort.config(resorts: []))
+        XCTAssertEqual(h.start(), .outside(nearest: nil, meters: nil))
+        XCTAssertTrue(h.out.isEmpty)
     }
 
-    func testStartRefusedBeforeTrip() {
-        let h = Harness(now: ms(2026, 12, 5, 9, 0))
-        XCTAssertEqual(h.start(), .tripNotStarted(startDate: "2026-12-07"))
+    func testNoTripToSetUpFirst() {
+        // 0.5.0: trips build themselves; any day at any resort with a map works.
+        let someday = Harness(now: ms(2027, 2, 3, 9, 0))
+        XCTAssertNil(someday.start())
+        XCTAssertEqual(someday.m.s.sessionResort?.resort.id, TestResort.resortID)
     }
 
-    func testStartRefusedAfterTrip() {
-        let h = Harness(now: ms(2026, 12, 13, 9, 0))
-        XCTAssertEqual(h.start(), .tripOver)
+    func testStartPicksTheResortTheRiderIsIn() {
+        let h = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(), TestResort.farResort]))
+        XCTAssertNil(h.start(north: 20_000))
+        XCTAssertEqual(h.m.s.sessionResort?.resort.name, "Far Peak")
+        XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 16, 30), "Far Peak's lifts close at 15:00")
+        // Its boundary rules the session: Test Peak's ground is outside now.
+        XCTAssertNotNil(h.m.boundary)
+        XCTAssertFalse(h.m.boundary!.contains(h.fix(north: 0)))
+    }
+
+    func testStartOutsideEveryResortNamesTheNearest() {
+        let h = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(), TestResort.farResort]))
+        guard case .outside(let nearest, let meters)? = h.start(north: 15_000) else { return XCTFail() }
+        XCTAssertEqual(nearest, "Far Peak", "4 km from Far Peak's edge, 14 km from Test Peak's")
+        XCTAssertEqual(meters ?? 0, 3_500, accuracy: 20, "past its 500 m buffer")
+        XCTAssertNil(h.m.s.sessionResort)
+    }
+
+    func testOverlappingResortsPickTheNearestBoundary() {
+        // Next door: a resort whose square starts 1.2 km east of Test Peak's edge, so the gap is
+        // inside both buffers. Inside the neighbour's own boundary wins.
+        let next = TestResort.trackerResort(TestResort.resort(id: TestResort.farID, name: "Next Door"),
+                                            boundary: TestResort.square(north: 0, east: 3_200, half: 1000))
+        let h = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(), next]))
+        XCTAssertNil(h.start(east: 2_300))
+        XCTAssertEqual(h.m.s.sessionResort?.resort.name, "Next Door")
+        let g = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(), next]))
+        XCTAssertNil(g.start(east: 1_150))
+        XCTAssertEqual(g.m.s.sessionResort?.resort.name, "Test Peak", "150 m past Test Peak, 1 km from Next Door")
+    }
+
+    func testResortIdOnEveryPingAndEvent() {
+        let h = Harness()
+        h.start()
+        h.run(seconds: 50) { i in (Double(i) * 5, 0) }
+        h.stop()
+        XCTAssertFalse(h.pings.isEmpty)
+        XCTAssertTrue(h.pings.allSatisfy { $0.resortId == TestResort.resortID })
+        XCTAssertFalse(h.events.isEmpty)
+        XCTAssertTrue(h.events.allSatisfy { $0.resortId == TestResort.resortID })
+        let jump = h.m.jumpEvent(takeoff: h.now, airtimeMs: 600)
+        XCTAssertEqual(jump.resortId, TestResort.resortID)
+        XCTAssertEqual(jump.type, "jump")
+        XCTAssertEqual(jump.airtimeMs, 600)
+    }
+
+    func testSessionResortSurvivesARelaunchAndAConfigWithoutIt() throws {
+        let h = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(), TestResort.farResort]))
+        h.start(north: 20_000)
+        let saved = try JSONDecoder().decode(MachineState.self, from: JSONEncoder().encode(h.m.s))
+        // Relaunch with a config that lists only Test Peak: the session keeps Far Peak.
+        var m = TrackerMachine(state: saved, config: TestResort.config())
+        m.restore(now: h.now)
+        XCTAssertEqual(m.s.sessionResort?.resort.name, "Far Peak")
+        XCTAssertTrue(m.boundary?.contains(h.fix(north: 20_000)) ?? false)
+        XCTAssertEqual(m.s.dayOverAt, ms(2026, 12, 8, 16, 30))
+    }
+
+    func testFresherCopyOfTheSessionResortApplies() {
+        let h = Harness()
+        h.start()
+        XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 17, 30))
+        h.m.setConfig(TestResort.config(resorts: [TestResort.trackerResort(TestResort.resort(liftsClose: "16:30"))]), now: h.now)
+        XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 18, 0), "lifts-close retuned on the server")
+    }
+
+    func testSessionFromAnOlderBuildFindsItsResort() throws {
+        // A session saved before 0.5.0 has no resort: the one around its last fix is used.
+        let h = Harness()
+        h.start()
+        h.run(seconds: 3) { _ in (0, 0) }
+        var old = h.m.s
+        old.sessionResort = nil
+        let m = TrackerMachine(state: old, config: TestResort.config(resorts: [TestResort.farResort, TestResort.trackerResort()]))
+        XCTAssertEqual(m.s.sessionResort?.resort.id, TestResort.resortID)
+        XCTAssertNotNil(m.boundary)
+    }
+
+    func testOldConfigShapeStillReads() throws {
+        // A config cached by an older build: trip plus boundary, no resorts.
+        let tun = try JSONSerialization.jsonObject(with: JSONEncoder().encode(TestResort.tunables()))
+        let trip = try JSONSerialization.jsonObject(with: JSONEncoder().encode(TestResort.trip()))
+        let boundary = try JSONSerialization.jsonObject(with: JSONEncoder().encode(TestResort.boundary))
+        let old: [String: Any] = ["rider_id": "r", "server_time": 1, "trip": trip, "boundary": boundary, "tunables": tun]
+        let c = try JSONDecoder().decode(TrackerConfig.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertEqual(c.resorts.map(\.resort.id), [TestResort.resortID])
+        let back = try JSONDecoder().decode(TrackerConfig.self, from: JSONEncoder().encode(c))
+        XCTAssertEqual(back, c)
     }
 
     func testStartRefusedAfterDayOver() {
@@ -98,10 +187,10 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertNil(h.start())
     }
 
-    func testStartRefusedWhenTheTripCannotBeRead() {
-        let badZone = Harness(config: TestResort.config(trip: TestResort.trip(timezone: "Mars/Olympus")))
+    func testStartRefusedWhenTheResortCannotBeRead() {
+        let badZone = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(TestResort.resort(timezone: "Mars/Olympus"))]))
         XCTAssertEqual(badZone.start(), .badConfig)
-        let badClose = Harness(config: TestResort.config(trip: TestResort.trip(liftsClose: "4pm")))
+        let badClose = Harness(config: TestResort.config(resorts: [TestResort.trackerResort(TestResort.resort(liftsClose: "4pm"))]))
         XCTAssertEqual(badClose.start(), .badConfig)
         XCTAssertTrue(badClose.out.isEmpty)
     }
@@ -507,18 +596,17 @@ final class TrackerMachineTests: XCTestCase {
 
     func testDayOverUsesResortTimezoneNotPhone() {
         // A resort in Tokyo: lifts close 16:00 JST, day over 17:30 JST, whatever zone this machine is in.
-        let trip = TestResort.trip(timezone: "Asia/Tokyo")
-        let h = Harness(config: TestResort.config(trip: trip), now: ms(2026, 12, 8, 10, 0, tz: "Asia/Tokyo"))
+        let tokyo = TestResort.trackerResort(TestResort.resort(timezone: "Asia/Tokyo"))
+        let h = Harness(config: TestResort.config(resorts: [tokyo]), now: ms(2026, 12, 8, 10, 0, tz: "Asia/Tokyo"))
         XCTAssertNil(h.start())
         XCTAssertEqual(h.m.s.dayOverAt, ms(2026, 12, 8, 17, 30, tz: "Asia/Tokyo"))
     }
 
     func testDayOverAcrossDaylightSaving() {
         // America/Denver springs forward 2027-03-14. Lifts close 16:00 local on both days.
-        let trip = TestResort.trip(start: "2027-03-13", end: "2027-03-15")
-        let sat = Harness(config: TestResort.config(trip: trip), now: ms(2027, 3, 13, 9, 0))
+        let sat = Harness(now: ms(2027, 3, 13, 9, 0))
         sat.start()
-        let sun = Harness(config: TestResort.config(trip: trip), now: ms(2027, 3, 14, 9, 0))
+        let sun = Harness(now: ms(2027, 3, 14, 9, 0))
         sun.start()
         XCTAssertEqual(sat.m.s.dayOverAt, ms(2027, 3, 14, 0, 30, tz: "UTC"), "17:30 MST")
         XCTAssertEqual(sun.m.s.dayOverAt, ms(2027, 3, 14, 23, 30, tz: "UTC"), "17:30 MDT")
@@ -775,10 +863,10 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.state, .paused)
     }
 
-    func testConfigWithoutTripKeepsRunningSessionBoundary() {
+    func testConfigWithoutTheSessionResortKeepsItsBoundary() {
         let h = Harness()
         h.start()
-        h.m.setConfig(TestResort.config(trip: nil), now: h.now)
+        h.m.setConfig(TestResort.config(resorts: []), now: h.now)
         XCTAssertNotNil(h.m.boundary)
         h.run(seconds: 5) { i in (Double(i) * 5, 0) }
         XCTAssertEqual(h.records.count, 6)

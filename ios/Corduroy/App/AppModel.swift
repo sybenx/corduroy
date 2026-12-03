@@ -112,8 +112,9 @@ final class AppModel: ObservableObject {
             configProblem = nil
             needsRejoin = false
             try? JSONFile.save(CachedConfig(config: r.config, fetchedAt: r.receivedAt, clockOffsetS: offset), to: paths.config)
-            let trip = r.config.trip.map { "\($0.resort.name) \($0.startDate) to \($0.endDate)" } ?? "no trip"
-            log.add("config", "fetched (\(reason)): \(trip), clock offset \(Int(offset)) s")
+            let resorts = r.config.resorts.map(\.resort.name).joined(separator: ", ")
+            let trip = r.config.trip.map { "on a trip at \($0.resort.name) since \($0.startDate)" } ?? "no ride today yet"
+            log.add("config", "fetched (\(reason)): resorts \(resorts.isEmpty ? "none" : resorts); \(trip); clock offset \(Int(offset)) s")
             onConfig?(r.config)
             return true
         } catch let e as APIClient.Failure {

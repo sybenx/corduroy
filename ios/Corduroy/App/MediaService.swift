@@ -291,7 +291,7 @@ final class MediaService: NSObject, ObservableObject {
     private func makePreview(_ job: MediaJob) async -> StepResult {
         var j = job
         guard let a = asset(j.asset) else { return drop(j, "gone", "the photo was deleted before it went up") }
-        if let lat = j.lat, let lon = j.lon, let b = boundary(), !b.contains(lat: lat, lon: lon) {
+        if let lat = j.lat, let lon = j.lon, insideAnyResort(lat: lat, lon: lon) == false {
             return drop(j, "outside", "taken outside the resort")
         }
         let allowDownload = network.allowsBulk(cell: model.cellUpload)
@@ -353,10 +353,11 @@ final class MediaService: NSObject, ObservableObject {
         return .skip
     }
 
-    /// The trip's boundary plus buffer, from the cached config.
-    private func boundary() -> Boundary? {
-        guard let c = model.config, let geo = c.boundary, let trip = c.trip else { return nil }
-        return Boundary(geoJSON: geo, bufferM: trip.resort.bufferM)
+    /// Whether a position is inside some resort's boundary plus buffer (nil: no resorts to judge by).
+    private func insideAnyResort(lat: Double, lon: Double) -> Bool? {
+        let bounds = (model.config?.resorts ?? []).compactMap { Boundary(geoJSON: $0.boundary, bufferM: $0.resort.bufferM) }
+        guard !bounds.isEmpty else { return nil }
+        return bounds.contains { $0.contains(lat: lat, lon: lon) }
     }
 
     /// The photo file as taken (for its camera details and the preview). Downloads from iCloud only

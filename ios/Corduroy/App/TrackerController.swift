@@ -320,7 +320,7 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func refuse(_ r: StartRefusal) {
-        refusal = Texts.refusal(r, resort: machine.config?.trip?.resort.name, clock: machine.clock)
+        refusal = Texts.refusal(r, clock: machine.clock)
         log.add("tracker", "START refused: \(r)")
     }
 
@@ -386,7 +386,8 @@ final class TrackerController: NSObject, ObservableObject {
             case .event(let e):
                 uploader.queue(event: e)
             case .notifyStop(let r, let at):
-                notifier.trackingEnded(r, body: Texts.stopNotice(r, at: at, config: machine.config, clock: machine.clock))
+                notifier.trackingEnded(r, body: Texts.stopNotice(r, at: at, resort: machine.s.sessionResort?.resort,
+                                                                  config: machine.config, clock: machine.clock))
             case .transition(let from, let to, let note):
                 transitioned = true
                 log.add("state", "\(from.rawValue) -> \(to.rawValue): \(Texts.noteLog(note))")
@@ -585,7 +586,7 @@ final class TrackerController: NSObject, ObservableObject {
             log.add("jump", String(format: "%.2f s free fall while not moving: not a jump", Double(j.airtimeMs) / 1000))
             return
         }
-        uploader.queue(event: EventIn(id: UUID().uuidString.lowercased(), t: j.takeoff, type: "jump", airtimeMs: j.airtimeMs))
+        uploader.queue(event: machine.jumpEvent(takeoff: j.takeoff, airtimeMs: j.airtimeMs))
         log.add("jump", String(format: "%.2f s in the air", Double(j.airtimeMs) / 1000))
     }
 
