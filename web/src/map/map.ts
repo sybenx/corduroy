@@ -9,6 +9,9 @@ import { addContours, applyLook, remember3d, resetContours } from './snow';
 
 let protocolAdded = false;
 export let map: MLMap;
+// Set once at the first 'load'. map.loaded() and isStyleLoaded() go false again
+// whenever tiles are loading (contours, say), and 'load' never fires twice.
+let styleReady: Promise<void> | null = null;
 
 export function createMap(container: HTMLElement): MLMap {
   if (!protocolAdded) {
@@ -28,6 +31,8 @@ export function createMap(container: HTMLElement): MLMap {
     pitchWithRotate: true,
     fadeDuration: 150,
   });
+  const m = map;
+  styleReady = new Promise((r) => (m.loaded() ? r() : m.once('load', () => r())));
   map.touchZoomRotate.enableRotation();
   map.on('movestart', (e) => { if ((e as { originalEvent?: Event }).originalEvent) userMoved = true; });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
@@ -36,7 +41,7 @@ export function createMap(container: HTMLElement): MLMap {
 }
 
 export function whenLoaded(): Promise<void> {
-  return new Promise((r) => (map.loaded() || map.isStyleLoaded() ? r() : map.once('load', () => r())));
+  return styleReady ?? Promise.resolve();
 }
 
 type FC = GeoJSON.FeatureCollection;
