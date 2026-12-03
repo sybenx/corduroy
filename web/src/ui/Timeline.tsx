@@ -165,6 +165,26 @@ export function Timeline() {
   );
 }
 
+/**
+ * The timeline folded into one row, under Start skiing and the stopped cards:
+ * back 15 minutes and the day's slider with its chat and photo marks.
+ * Touching either goes back in time, and the bottom card opens the full
+ * timeline; LIVE brings the card back.
+ */
+export function TimelineMini() {
+  const s = useStore();
+  const [lo, hi] = dayRange();
+  if (s.phase !== 'ready' || !s.date || !(hi > lo)) return null;
+  return (
+    <div class="tl-mini">
+      <button class="round small" aria-label="Rewind 15 minutes" onClick={rewind}><IconRewind /></button>
+      <div class="tl-mini-track" aria-label="Today so far">
+        <Slider lo={lo} hi={hi} live />
+      </div>
+    </div>
+  );
+}
+
 /** Under the timeline while looking back: the day so far, and its photos. */
 export function ReplayActions() {
   const s = state;

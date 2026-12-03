@@ -737,3 +737,10 @@ html.page #ui { position: static; pointer-events: auto; }
   .chat-float.open, .composer { right: auto; width: 380px; }
   .top-card { width: 400px; }
 }
+
+/* the timeline folded under Start skiing and the stopped cards */
+.tl-mini { display: flex; align-items: center; gap: 10px; padding: 4px 14px 4px 12px; border-bottom: 1px solid var(--line); }
+.tl-mini .round.small { width: 32px; height: 32px; }
+.tl-mini .round.small svg { width: 16px; height: 16px; }
+.tl-mini-track { flex: 1; min-width: 0; }
+.tl-mini .slider { margin: 0; }

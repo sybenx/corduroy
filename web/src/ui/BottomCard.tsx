@@ -8,7 +8,7 @@ import { useStore } from './common';
 import { IconDownload } from './icons';
 import { AutoStoppedCard, recordingBottom, StartCard, WaitingCard } from './RecordCards';
 import { RiderStrip } from './RiderStrip';
-import { ReplayActions, Timeline } from './Timeline';
+import { ReplayActions, Timeline, TimelineMini } from './Timeline';
 
 function SaveMapButton() {
   const s = state;
@@ -76,6 +76,7 @@ export function BottomCard() {
         <div class="rec-top">
           {rec === 'start' ? <StartCard /> : rec === 'waiting' ? <WaitingCard /> : <AutoStoppedCard />}
         </div>
+        <TimelineMini />
         <RiderStrip />
       </section>
     );

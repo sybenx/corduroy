@@ -95,6 +95,15 @@ async function main() {
 
   if (want('start')) await session('app-start', { app: {} }, async (page, shot) => {
     await shot('');
+    // Today stays reachable under Start skiing: rewind opens the full timeline, LIVE brings Start back.
+    ok(await page.locator('.rec-card .tl-mini .slider').count() === 1, 'Start card: the slider for today is under it');
+    await page.locator('.tl-mini button[aria-label="Rewind 15 minutes"]').click();
+    await page.waitForSelector('button[aria-label="Back 15 minutes"]', { timeout: 5000 }).catch(() => {});
+    ok(await page.locator('.start-btn').count() === 0 && await page.locator('button[aria-label="Play the replay"]').count() === 1, 'rewinding from the Start card opens the full timeline');
+    await shot('rewound');
+    await page.locator('.live-btn').click();
+    await page.waitForSelector('.start-btn', { timeout: 5000 }).catch(() => {});
+    ok(await page.locator('.start-btn').count() === 1, 'LIVE brings Start skiing back');
     await page.locator('.start-btn').click();
     ok((await page.evaluate(() => window.__calls)).includes('start'), 'Start skiing calls CorduroyApp.start');
     await tracker(page, { state: 'waiting', since_ms: Date.now() });
@@ -118,6 +127,7 @@ async function main() {
     ok((await firstChip())?.includes('location off'), 'strip: my chip says location off');
     await tracker(page, { state: 'stopped', stop_reason: 'day_over', stopped_at_ms: Date.now() - 5 * 60_000, battery_pct: 40 });
     await shot('auto-stopped');
+    ok(await page.locator('.rec-card .tl-mini .slider').count() === 1, 'stopped card: the slider for today is under it');
     await tracker(page, { state: 'recording', stop_reason: null, stopped_at_ms: null, low_power: false });
     await setState(page, { panel: 'stop' });
     await shot('stop-confirm');
