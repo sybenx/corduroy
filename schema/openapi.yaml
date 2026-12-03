@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.4.0
+  version: 0.5.0
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -20,12 +20,18 @@ info:
       with `200`.
     - **Points are keyed by rider, source and `t`.** The same fix sent as a live
       ping and again in a batch, or twice by OwnTracks, is stored once.
-    - **Trips are never sent by clients.** The server assigns everything to the
-      rider's trip that covers its time. Points and events outside every trip
-      are accepted and counted as `dropped`. Media outside every trip is
-      refused at registration (`outside_trip`). Messages are always kept;
-      outside a trip they have no `trip_id` and are read with
-      `GET /api/messages`.
+    - **Trips build themselves; nobody enters dates.** A trip is one group's
+      ride days at one resort. The server files each point under the resort
+      whose boundary plus buffer contains it, on that resort's local date. A
+      ride day joins the group's latest trip at that resort when that trip's
+      last day is at most `trip_gap_days` earlier; otherwise it starts a new
+      trip. A trip's `start_date` and `end_date` are its first and last ride
+      day. Events and media are filed under the trip the rider is on that
+      day (phones send the session's `resort_id` so this works even before
+      any point arrives). Points outside every resort are accepted and
+      counted as `dropped`; media taken on no ride day is refused at
+      registration (`outside_trip`). Messages are always kept; outside a ride
+      day they have no `trip_id` and are read with `GET /api/messages`.
     - **One bad item never blocks the rest.** Batch endpoints store what they
       can, count the rest as `rejected`, and answer `200`. `422` is only for a
       body that cannot be read at all. Clients omit values they do not have or
@@ -227,9 +233,11 @@ paths:
       summary: Everything a tracker needs to run the day, in one call.
       description: |
         Trackers fetch this when START is tapped and whenever they come online,
-        and cache the last copy so START works with no signal. It carries the
-        active trip, the resort boundary and every tunable. Nothing in it is
-        specific to one resort.
+        and cache the last copy so START works with no signal. It carries every
+        resort this server has a map for (with boundary, timezone and
+        lifts-close) and every tunable. At START the tracker picks the resort
+        whose boundary plus buffer contains it; that resort governs the
+        session (outside rule, day over) and its id goes on pings and events.
       security: [{ riderToken: [] }]
       responses:
         "200":
@@ -628,89 +636,12 @@ paths:
                   trips:
                     type: array
                     items: { $ref: "#/components/schemas/Trip" }
-    post:
-      tags: [read]
-      operationId: createTrip
-      summary: Start a new trip from the app. Anyone who has joined the group can.
-      description: |
-        Pick a resort and dates. Idempotent on `id` (client-generated). A
-        group's trips may not overlap, since everything is filed under the
-        trip that covers its date: an overlap returns `409` `trip_overlap`
-        naming the other trip.
-      security: [{ riderToken: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/TripIn" }
-      responses:
-        "200":
-          description: Created (or already created).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Trip" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: Overlaps another trip of the group (`trip_overlap`).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "422": { $ref: "#/components/responses/Invalid" }
-
-  /api/trips/{id}:
-    parameters:
-      - $ref: "#/components/parameters/TripId"
-    patch:
-      tags: [read]
-      operationId: updateTrip
-      summary: Change a trip's resort or dates. Anyone in the group can.
-      description: |
-        Same overlap rule as create. Data already recorded stays filed under
-        this trip. The resort can only change while the trip has no data
-        (`409` `trip_has_data`); dates can always change.
-      security: [{ riderToken: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/TripUpdate" }
-      responses:
-        "200":
-          description: Updated.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Trip" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: Overlap (`trip_overlap`) or resort change on a trip with data (`trip_has_data`).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
-        "422": { $ref: "#/components/responses/Invalid" }
-    delete:
-      tags: [read]
-      operationId: deleteTrip
-      summary: Remove a trip that has no data yet (a typo, plans changed).
-      security: [{ riderToken: [] }]
-      responses:
-        "204": { description: "Removed." }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409":
-          description: The trip already has data (`trip_has_data`).
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Error" }
 
   /api/resorts:
     get:
       tags: [read]
       operationId: listResorts
-      summary: Resorts this server has maps for, to pick from when starting a trip.
+      summary: Resorts this server has maps for. Tracking works inside any of them.
       responses:
         "200":
           description: OK.
@@ -1048,8 +979,6 @@ components:
             - name_taken
             - color_taken
             - outside_trip
-            - trip_overlap
-            - trip_has_data
             - spec_conflict
             - offset_mismatch
             - checksum_mismatch
@@ -1178,29 +1107,12 @@ components:
         id: { $ref: "#/components/schemas/Id" }
         group_id: { $ref: "#/components/schemas/Id" }
         resort: { $ref: "#/components/schemas/ResortSummary" }
-        start_date: { type: string, format: date }
-        end_date: { type: string, format: date, description: "Inclusive." }
+        start_date: { type: string, format: date, description: "First ride day." }
+        end_date: { type: string, format: date, description: "Latest ride day, inclusive; grows as the trip goes on." }
         status:
           type: string
-          enum: [upcoming, current, past]
-          description: Relative to today in the resort's timezone.
-
-    TripIn:
-      type: object
-      required: [id, resort_id, start_date, end_date]
-      properties:
-        id: { $ref: "#/components/schemas/Id" }
-        resort_id: { $ref: "#/components/schemas/Id" }
-        start_date: { type: string, format: date, description: "First ski day, resort-local." }
-        end_date: { type: string, format: date, description: "Last ski day, inclusive. Not before start_date; at most 60 days after it." }
-
-    TripUpdate:
-      type: object
-      minProperties: 1
-      properties:
-        resort_id: { $ref: "#/components/schemas/Id" }
-        start_date: { type: string, format: date }
-        end_date: { type: string, format: date }
+          enum: [current, past]
+          description: "`current` when someone in the group rode there today (resort-local)."
 
     GeoJsonPolygon:
       type: object
@@ -1284,17 +1196,25 @@ components:
 
     TrackerConfig:
       type: object
-      required: [rider_id, tunables, server_time]
+      required: [rider_id, resorts, tunables, server_time]
       properties:
         rider_id: { $ref: "#/components/schemas/Id" }
         server_time: { $ref: "#/components/schemas/TimeMs" }
+        resorts:
+          type: array
+          description: Every resort this server has a map for. START works inside any of them.
+          items: { $ref: "#/components/schemas/TrackerResort" }
         trip:
           $ref: "#/components/schemas/Trip"
-          description: The current trip, else the next upcoming one. Absent when there is none (START then does nothing and says so).
-        boundary:
-          $ref: "#/components/schemas/GeoJsonPolygon"
-          description: The trip resort's boundary, so the tracker needs no second fetch. Absent when `trip` is.
+          description: The trip the rider is on today, if they already rode today. Informational.
         tunables: { $ref: "#/components/schemas/Tunables" }
+
+    TrackerResort:
+      type: object
+      required: [resort, boundary]
+      properties:
+        resort: { $ref: "#/components/schemas/ResortSummary" }
+        boundary: { $ref: "#/components/schemas/GeoJsonPolygon" }
 
     Tunables:
       type: object
@@ -1329,14 +1249,21 @@ components:
           worse than `good_fix_accuracy_m`) and resumes Riding if it sees
           movement against the pause spot. After each check the tracker sends
           a live ping (state `paused`), so the map knows the phone is alive.
-        - **Day over:** lifts-close plus `day_over_after_min` on the
-          resort-local date, in the resort's timezone. START after that is
+        - **Session resort:** at START the tracker picks the resort (from
+          `resorts`) whose boundary plus buffer contains the rider; if several
+          do, the nearest boundary. That resort governs the whole session:
+          the outside rule, day over, and the `resort_id` sent on live pings
+          and `state`/`jump` events.
+        - **Day over:** the session resort's lifts-close plus
+          `day_over_after_min` on its local date, in its timezone. START after that is
           refused. If a phone only notices later, the `state` event's `t` is
           the day-over moment; the ping's `t` is when it is sent.
-        - **START:** refused outside boundary plus buffer (a rough fix refuses
-          only if it is outside by more than its own accuracy), with no
-          current trip, after day over, at or below `battery_stop_pct`, or
-          when the config's timezone or `lifts_close` cannot be read. START
+        - **START:** refused outside every resort's boundary plus buffer ("You're
+          not at a resort Corduroy has a map for"; a rough fix refuses only if
+          it is outside by more than its own accuracy), after the session
+          resort's day over, at or below `battery_stop_pct`, or when that
+          resort's timezone or `lifts_close` cannot be read. There is no trip
+          to set up first. START
           waits up to `start_fix_timeout_s` for a fix.
         - **Battery:** a rule applies at or below its percent (phones may
           report battery in 5% steps). While the phone is charging, neither
@@ -1379,6 +1306,10 @@ components:
             Server side. A riding rider with no ping for this long is
             `stale`: not counted as riding now, and their held chat pushes
             are released.
+        trip_gap_days:
+          type: integer
+          default: 3
+          description: Server side. Ride days at the same resort at most this many days apart belong to one trip.
         paused_stale_after_s:
           type: integer
           default: 900
@@ -1438,6 +1369,9 @@ components:
           type: boolean
           description: True while the battery guardrail has dropped the fix rate.
         fault: { $ref: "#/components/schemas/TrackerFault" }
+        resort_id:
+          $ref: "#/components/schemas/Id"
+          description: The session resort. Lets the server file the ride day before any point arrives.
         fix:
           $ref: "#/components/schemas/Point"
           description: |
@@ -1474,6 +1408,7 @@ components:
         reason: { $ref: "#/components/schemas/StopReason" }
         low_power: { type: boolean }
         fault: { $ref: "#/components/schemas/TrackerFault" }
+        resort_id: { $ref: "#/components/schemas/Id", description: "The session resort." }
 
     TrackerFault:
       type: string
@@ -1743,8 +1678,9 @@ components:
       description: |
         One SSE `data` payload. `type` says which other fields are present:
 
-        - `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (absent
-          when there is no current trip). Sent once on connect.
+        - `snapshot`: `server_time`, `riders`, `last_seen`, and `trip` (the
+          group's current trip with the latest data; absent when nobody rode
+          today). Sent once on connect.
         - `ping`: `ping`. A rider's new live ping, or a change in `stale`.
         - `event`: `event`. A jump or state change.
         - `media`: `media`. Sent when a preview completes, again when the
