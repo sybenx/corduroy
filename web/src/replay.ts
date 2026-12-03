@@ -50,6 +50,8 @@ export interface RiderNow {
 export function lookOfLive(ls: LastSeen | undefined): Look {
   if (!ls) return 'none';
   if (ls.stale) return 'stale';
+  // Waiting for a mountain (contract 0.8): not on the map yet.
+  if (ls.state === 'waiting') return 'none';
   return ls.state;
 }
 
