@@ -207,8 +207,8 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit, o
     }
     val reason = when {
         starting -> "Finding where you are..."
-        interrupted && !check.location -> "Corduroy can't see your location. Tap your name, then Set up."
-        interrupted -> "Your phone paused Corduroy. It picks up again in a moment."
+        interrupted && !check.location -> "Hesh can't see your location. Tap your name, then Set up."
+        interrupted -> "Your phone paused Hesh. It picks up again in a moment."
         s.state == TrackerState.OFF -> "Tap START at the mountain. It records all day on its own."
         else -> s.reason
     }
@@ -253,7 +253,7 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit, o
                 val uploaded = "Track uploaded ${timeText(lastUpload)}" + if (pending > 0 && tracking) ", more on the way" else ""
                 Text(uploaded, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (setAside > 0) {
-                    Text("$setAside points couldn't upload. Corduroy tries again tomorrow.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("$setAside points couldn't upload. Hesh tries again tomorrow.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -318,7 +318,7 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit, o
         AlertDialog(
             onDismissRequest = { confirmStop = false },
             title = { Text("Stop recording?") },
-            text = { Text("Corduroy stops on its own when you leave or when the lifts close. Only stop if you're done for the day.") },
+            text = { Text("Hesh stops on its own when you leave or when the lifts close. Only stop if you're done for the day.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmStop = false

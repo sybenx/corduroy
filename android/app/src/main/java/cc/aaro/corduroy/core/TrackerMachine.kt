@@ -175,7 +175,7 @@ class TrackerMachine(
     /** Checks that need no location. Null when START may go ahead. */
     fun startBlocker(cfg: TrackerConfig?, now: Long = clock.now()): String? {
         if (cfg == null) return "Can't reach the server yet. Connect once to get the resort maps."
-        if (cfg.resorts.none { it.area != null }) return "Corduroy has no resort maps yet."
+        if (cfg.resorts.none { it.area != null }) return "Hesh has no resort maps yet."
         val b = battery.read()
         if (b != null && !b.charging && b.percent <= cfg.tunables.batteryStopPct) {
             return "Battery is at ${b.percent}%. Charge it a bit, then tap START."
@@ -190,9 +190,9 @@ class TrackerMachine(
         startBlocker(cfg, now)?.let { return refuse(it) }
         cfg!!
         if (fix == null) return refuse("Couldn't find your location. Try again outside.")
-        val r = pickResort(cfg, fix) ?: return refuse("You're not at a resort Corduroy has a map for.")
+        val r = pickResort(cfg, fix) ?: return refuse("You're not at a resort Hesh has a map for.")
         val plan = dayPlan(r, now, cfg.tunables)
-            ?: return refuse("Can't read when ${r.name} closes. Ask whoever runs Corduroy to check it.")
+            ?: return refuse("Can't read when ${r.name} closes. Ask whoever runs Hesh to check it.")
         if (now >= plan.dayOverAt) return refuse("Lifts are closed for today at ${r.name}. START works again tomorrow.")
         config = cfg
         resort = r
@@ -618,7 +618,7 @@ class TrackerMachine(
             StopReason.BOUNDARY -> Triple(
                 "You left $place",
                 "Tracking ended: you left $place",
-                "Still skiing? Open Corduroy and tap START.",
+                "Still skiing? Open Hesh and tap START.",
             )
             StopReason.DAY_OVER -> Triple(
                 "Lifts are closed for today",

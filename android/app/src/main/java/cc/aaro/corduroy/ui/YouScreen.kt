@@ -425,7 +425,7 @@ fun leaveGroup(context: Context, prefs: Prefs) {
 fun shareLog(context: Context, prefs: Prefs) {
     val s = prefs.session()
     val header = buildString {
-        appendLine("Corduroy ${BuildConfig.VERSION_NAME} (${if (BuildConfig.DEBUG) "debug" else "release"})")
+        appendLine("Hesh ${BuildConfig.VERSION_NAME} (${if (BuildConfig.DEBUG) "debug" else "release"})")
         appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         appendLine("Server: ${prefs.server}")
         appendLine("State: ${s.state} since ${Date(s.since)}; resort: ${s.resortName}; reason: ${s.reason}; low power ${s.lowPower}")
@@ -439,13 +439,13 @@ fun shareLog(context: Context, prefs: Prefs) {
         appendLine("----")
     }
     val dir = File(context.cacheDir, "share").apply { mkdirs() }
-    val f = File(dir, "corduroy-log.txt")
+    val f = File(dir, "hesh-log.txt")
     f.writeText(header + cc.aaro.corduroy.log.DebugLog.text())
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", f)
     val send = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(Intent.EXTRA_STREAM, uri)
-        .putExtra(Intent.EXTRA_SUBJECT, "Corduroy log")
+        .putExtra(Intent.EXTRA_SUBJECT, "Hesh log")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     context.startActivity(Intent.createChooser(send, "Share log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

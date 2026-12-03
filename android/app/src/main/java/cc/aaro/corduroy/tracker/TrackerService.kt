@@ -671,13 +671,13 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
     private fun notificationText(): Pair<String, String> {
         if (starting) return "Starting" to "Finding where you are..."
-        if (!ready) return "Corduroy" to "Getting ready"
+        if (!ready) return "Hesh" to "Getting ready"
         val s = machine.session
         s.fault?.let { return faultText(it) }
         return when (s.state) {
             TrackerState.RIDING -> "Recording" to (if (s.lowPower) "Battery saver on. " else "") + s.reason
             TrackerState.PAUSED -> "Paused" to s.reason
-            else -> "Corduroy" to s.reason
+            else -> "Hesh" to s.reason
         }
     }
 

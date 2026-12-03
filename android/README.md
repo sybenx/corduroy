@@ -1,8 +1,14 @@
-# Corduroy for Android
+# Hesh for Android
 
-The tracker app: tap START in the morning and it records the day on its own,
-sends live updates to the group map, uploads the detailed track and the photos
-and videos taken while tracking, and shows the map behind MAPS.
+Hesh Ski Tracker ("Hesh" on the home screen): tap START in the morning and it
+records the day on its own, sends live updates to the group map, uploads the
+detailed track and the photos and videos taken while tracking, and shows the
+map behind MAPS.
+
+The app was called Corduroy until 0.3.7. Only what people see changed: the
+package stays `cc.aaro.corduroy` (so installed phones keep updating in
+place), as do the code, the signing key and file names below, and the web
+map's bridge `window.CorduroyApp`.
 
 ## Build
 
@@ -49,7 +55,7 @@ switch and carry on. After that, on Android 12+, updates install silently
 (`UPDATE_PACKAGES_WITHOUT_USER_ACTION`, the app updating itself). It never
 installs while recording: it waits for the stop (plus two minutes for the
 last uploads) or for a charger while paused. The gear screen shows
-"Corduroy 0.3.2 · Up to date" or "Updating…".
+"Hesh 0.3.7 · Up to date" or "Updating…".
 
 To publish, copy the signed release APK as `corduroy.apk` into the server's
 apk folder next to `android.json` (`{"version_code": 5, "version_name":

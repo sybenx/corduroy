@@ -48,11 +48,11 @@ def main():
     assert os.path.isfile(NEWER), NEWER
     step("the server has 0.3.3; this phone gets 0.3.2 and joins")
     announce(NEWER, 6, "0.3.3")
-    # The first-time path: Corduroy may not install apps yet (set before the join's check runs).
+    # The first-time path: the app may not install apps yet (set before the join's check runs).
     adb("shell", "appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "default", check=False)
     prepare(fresh=True)
     assert installed_version() == "0.3.2", installed_version()
-    # The first-time path: Corduroy may not install apps yet.
+    # The first-time path: the app may not install apps yet.
     adb("shell", "appops", "set", PKG, "REQUEST_INSTALL_PACKAGES", "default", check=False)
 
     step("the check after joining finds the update and asks for one tap")
@@ -87,7 +87,7 @@ def main():
     step("the new version opens and says it is up to date")
     adb("shell", "am", "start", "-n", f"{PKG}/.ui.MainActivity")
     tap(find(contains="Settings", timeout=30))
-    find(contains="Corduroy 0.3.3", timeout=30)
+    find(contains="Hesh 0.3.3", timeout=30)
     wait_for("up to date", lambda: any("Up to date" in (n.get("text") or "") for n in ui_nodes()), 60)
     shot("update-done")
     for line in app_log().splitlines():

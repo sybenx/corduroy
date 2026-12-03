@@ -29,7 +29,7 @@ object Notifications {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CH_TRACKING, "Recording your day", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shows while Corduroy records your runs."
+                description = "Shows while Hesh records your runs."
                 setShowBadge(false)
             },
         )

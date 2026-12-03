@@ -30,12 +30,12 @@ import java.util.concurrent.TimeUnit
 
 /** Plain words for each fault, for the notification. */
 fun faultText(f: TrackerFault): Pair<String, String> = when (f) {
-    TrackerFault.LOCATION_OFF -> "Location is off" to "Corduroy can't record your runs. Tap to turn it back on."
-    TrackerFault.NO_PERMISSION -> "Corduroy can't see your location" to "Tap to turn location back on for Corduroy."
-    TrackerFault.APPROXIMATE_LOCATION -> "Corduroy needs your precise location" to "Tap to turn on Precise location for Corduroy."
-    TrackerFault.BACKGROUND_RESTRICTED -> "Corduroy can't run in the background" to "Tap to let it keep recording when the screen is off."
-    TrackerFault.RESTART_BLOCKED -> "Tracking is on hold" to "Your phone paused Corduroy. Tap to keep recording."
-    TrackerFault.APP_CLOSED -> "Tracking stopped" to "Open Corduroy to keep recording."
+    TrackerFault.LOCATION_OFF -> "Location is off" to "Hesh can't record your runs. Tap to turn it back on."
+    TrackerFault.NO_PERMISSION -> "Hesh can't see your location" to "Tap to turn location back on for Hesh."
+    TrackerFault.APPROXIMATE_LOCATION -> "Hesh needs your precise location" to "Tap to turn on Precise location for Hesh."
+    TrackerFault.BACKGROUND_RESTRICTED -> "Hesh can't run in the background" to "Tap to let it keep recording when the screen is off."
+    TrackerFault.RESTART_BLOCKED -> "Tracking is on hold" to "Your phone paused Hesh. Tap to keep recording."
+    TrackerFault.APP_CLOSED -> "Tracking stopped" to "Open Hesh to keep recording."
 }
 
 /** Permission and settings checks against the real phone. */
