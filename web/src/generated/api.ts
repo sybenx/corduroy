@@ -1485,6 +1485,19 @@ export interface components {
              */
             on_snow_ms: number;
         };
+        /** @description One source's own result for a rider-day (0.8.4), from that source's fixes only, with the same processing as the merged day. */
+        SourceDay: {
+            stats: components["schemas"]["DayStats"];
+            segments: components["schemas"]["Segment"][];
+        };
+        /** @description A rider's day as the phone saw it and as the watch saw it (0.8.4). */
+        DayCompare: {
+            rider_id: components["schemas"]["Id"];
+            /** @description Phone fixes only (source 0). */
+            phone: components["schemas"]["SourceDay"];
+            /** @description Garmin fixes only (source 1). */
+            watch: components["schemas"]["SourceDay"];
+        };
         /**
          * @description What a riding rider is on right now (0.8.0), worked out by the server
          *     from the live fixes and the resort map: "Riding Riva Ridge", "On
@@ -1564,6 +1577,16 @@ export interface components {
             removed_media?: components["schemas"]["Id"][];
             messages: components["schemas"]["Message"][];
             stats: components["schemas"]["DayStats"][];
+            /**
+             * @description Phone vs watch (0.8.4). One entry per rider who has both phone
+             *     and Garmin fixes that day, each source processed on its own, so
+             *     the two can be compared side by side. `segments` and `stats`
+             *     above stay the merged result (the watch wins where both cover the
+             *     same time) and remain the default everywhere. Empty or absent
+             *     when no rider has both sources. With `since`, covers the same
+             *     riders as `stats`.
+             */
+            compare?: components["schemas"]["DayCompare"][];
             /** @description Latest ping per rider. Only for today. */
             last_seen?: components["schemas"]["LastSeen"][];
             /** @description Segments and stats cover data up to here; later points are raw only. */
