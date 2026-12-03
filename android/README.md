@@ -57,6 +57,18 @@ apk folder next to `android.json` (`{"version_code": 5, "version_name":
 release-signed APK can update a release install. For a "newer" test build:
 `./gradlew assembleDebug -PcorduroyVersionCode=6 -PcorduroyVersionName=0.3.3`.
 
+## Runs and lifts
+
+A small "Runs and lifts" button under MAPS (shown when a resort has a
+`status_url`) opens the resort's own status page in the app: the session
+resort while tracking, else the one nearest the last recorded spot, else
+the first with a page. The web map opens the same screen with
+`window.CorduroyApp.openStatus(resortId)`. After the page has loaded and
+shown for a moment, the app reads `FR.TerrainStatusFeed` (Vail Resorts
+pages set it twice: numbers, then words) and posts it to
+`/api/resorts/{id}/status` once per visit and again on refresh. Only the
+status page itself is read; a page without the feed is just a page.
+
 ## Chat push (Firebase)
 
 Push is compiled in but only turns on when `app/google-services.json` exists
@@ -97,6 +109,7 @@ python3 android/tools/fake_server.py                          # fake API on :749
 python3 android/tools/emulator_route_test.py --fresh          # join, ride, pause, leave, stop
 python3 android/tools/emulator_faults_test.py                 # battery, kill, location, network, permission, reboot
 python3 android/tools/emulator_update_test.py NEWER.apk       # the first self-update, from the fake server
+python3 android/tools/emulator_status_test.py                 # Runs and lifts: home button, refresh, map bridge
 adb -s emulator-5582 emu kill
 ```
 

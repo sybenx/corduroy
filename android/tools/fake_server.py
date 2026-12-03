@@ -14,6 +14,8 @@ otherwise. The server binds 0.0.0.0.
     GET  /               test page: riders, last ping, WebView bridge check
     GET  /debug/state    JSON for test assertions
     POST /debug/reset    clear pings, points, events, batches, media, push
+    GET  /status-page    a resort status page carrying FR.TerrainStatusFeed (the test fixtures);
+                         the first resort's status_url points here
     POST /debug/release?path=APK&code=N&name=X
                          serve that APK as the newest app (GET /api/app/android,
                          GET /corduroy.apk); no path = no app (404)
@@ -250,6 +252,7 @@ class State:
         self.failures = {}              # path -> {"count": n, "status": s}
         self.media = {}                 # media id -> item (see h_media_create), in registration order
         self.push_targets = {}          # device id -> stored PushTarget
+        self.resort_status = []         # every POST /api/resorts/{id}/status, oldest first
         self.drop_media_files()
 
     def media_path(self, media_id, variant):
@@ -574,9 +577,16 @@ def h_me(req):
     })
 
 
+def with_status_url(req):
+    """S.resorts, the first one with a status_url on this server (contract 0.7.0) as the caller reaches it."""
+    host = req.headers.get("Host") or "127.0.0.1:7490"
+    return [dict(r, resort=dict(r["resort"], status_url=f"http://{host}/status-page")) if i == 0 else r
+            for i, r in enumerate(S.resorts)]
+
+
 def h_config(req):
     # Contract 0.5.1: every resort with its boundary; `trip` only informational (the trip ridden today).
-    out = {"rider_id": req.dev["rider_id"], "server_time": now_ms(), "resorts": S.resorts}
+    out = {"rider_id": req.dev["rider_id"], "server_time": now_ms(), "resorts": with_status_url(req)}
     trip = S.trip()
     if trip["status"] == "current":
         out["trip"] = dict(trip, days=[datetime.now(S.tz).date().isoformat()])
@@ -922,6 +932,61 @@ def h_avatar_delete(req):
     return no_content()
 
 
+STATUS_FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "src", "test", "resources", "status")
+
+
+def h_resorts(req):
+    return jr({"resorts": [r["resort"] for r in with_status_url(req)]})
+
+
+def h_status_page(req):
+    """A resort status page like the real ones: the feed set twice (numbers, then words), and a list to look at."""
+    with open(os.path.join(STATUS_FIXTURES, "feed-numeric.json")) as f:
+        numbers = json.load(f)
+    with open(os.path.join(STATUS_FIXTURES, "feed-strings.json")) as f:
+        words = json.load(f)
+    rows = "".join(f"<li>{html.escape(t['Name'])}: {'open' if t['IsOpen'] else 'closed'}</li>"
+                   for g in words["GroomingAreas"] for t in g["Trails"])
+    page = ("<!doctype html><html><head><meta name=viewport content='width=device-width'><title>Terrain status</title></head>"
+            "<body style='font-family:sans-serif'><h1>Terrain and lift status</h1><ul>" + rows + "</ul>"
+            "<script>window.FR = window.FR || {}; FR.TerrainStatusFeed = " + json.dumps(numbers) + ";</script>"
+            "<script type='module'>FR.TerrainStatusFeed = " + json.dumps(words) + ";</script></body></html>")
+    return 200, "text/html; charset=utf-8", page.encode("utf-8"), {}
+
+
+def h_resort_status(req):
+    """POST /api/resorts/{id}/status: keep what the app read from the status page."""
+    rid = req.args[0]
+    if rid not in {r["resort"]["id"] for r in S.resorts}:
+        raise ApiError(404, "not_found", "no such resort")
+    b = req.json_object()
+    d = {}
+    if not is_time(b.get("source_time")):
+        d["source_time"] = "required integer >= 0, UTC milliseconds"
+    lifts, runs = b.get("lifts"), b.get("runs")
+    if not isinstance(lifts, list) or len(lifts) > 500:
+        d["lifts"] = "required array, at most 500"
+    if not isinstance(runs, list) or len(runs) > 2000:
+        d["runs"] = "required array, at most 2000"
+    lift_ok = {"open", "closed", "hold", "scheduled", "unknown"}
+    run_ok = {"green", "blue", "black", "double_black", "park", "unknown"}
+    if isinstance(lifts, list) and any(not isinstance(x, dict) or not isinstance(x.get("name"), str) or x.get("status") not in lift_ok
+                                       for x in lifts):
+        d["lifts[]"] = "each needs name and status (open, closed, hold, scheduled, unknown)"
+    if isinstance(runs, list) and any(not isinstance(x, dict) or not isinstance(x.get("name"), str) or not isinstance(x.get("open"), bool)
+                                      or ("difficulty" in x and x["difficulty"] not in run_ok) for x in runs):
+        d["runs[]"] = "each needs name and open; difficulty from the contract's list"
+    if d:
+        raise invalid(d)
+    received = now_ms()
+    S.resort_status.append({"resort_id": rid, "rider_id": req.dev["rider_id"], "source_time": b["source_time"],
+                            "source_url": b.get("source_url"), "received_at": received, "lifts": len(lifts), "runs": len(runs),
+                            "open_runs": sum(1 for x in runs if x["open"])})
+    req.log = f"{len(lifts)} lifts, {len(runs)} runs"
+    return jr({"resort_id": rid, "source_time": b["source_time"], "received_at": received, "shared_by": req.dev["rider_id"],
+               "lifts": [dict(x, osm_ids=[]) for x in lifts], "runs": [dict(x, osm_ids=[]) for x in runs]})
+
+
 RELEASE = {}  # the APK /api/app/android announces; set with POST /debug/release, kept across /debug/reset
 
 
@@ -993,6 +1058,7 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ccc; }
 <p>@SUMMARY@ This page reloads every 5 s.</p>
 <p>App bridge: <strong id="app">checking</strong></p>
 <p><label>Test picture: <input id="pic" type="file" accept="image/*"></label> <span id="picked"></span></p>
+<p><button id="status" style="min-height:48px" onclick="window.CorduroyApp && window.CorduroyApp.openStatus('@RESORT_ID@')">Lift status</button></p>
 <script>document.getElementById("pic").addEventListener("change", function (e) {
   document.getElementById("picked").textContent = e.target.files.length ? "picked " + e.target.files[0].name : "none";
 });</script>
@@ -1040,7 +1106,7 @@ def h_index(req):
     trip = S.trip()
     summary = (f"{esc(S.cfg['group_name'])} at {esc(S.resort['name'])}, trip {trip['start_date']} to "
                f"{trip['end_date']} ({trip['status']}).")
-    page = PAGE.replace("@SUMMARY@", summary).replace("@ROWS@", "\n".join(rows))
+    page = PAGE.replace("@SUMMARY@", summary).replace("@ROWS@", "\n".join(rows)).replace("@RESORT_ID@", S.resort["id"])
     return 200, "text/html; charset=utf-8", page.encode("utf-8"), {}
 
 
@@ -1091,6 +1157,7 @@ def h_debug_state(req):
         "push_targets": [{"device_id": dev_id, "kind": t["kind"]}  # the kind only, never the token itself
                          for dev_id, t in S.push_targets.items()],
         "failing": S.failures,
+        "resort_status": S.resort_status,
     }, indent=2)
 
 
@@ -1145,6 +1212,8 @@ ROUTES = {  # (method, path) -> (handler, needs a rider token)
     ("DELETE", "/api/device/push"): (h_push_clear, True),
     ("GET", "/"): (h_index, False),
     ("GET", "/api/app/android"): (h_app_android, False),
+    ("GET", "/api/resorts"): (h_resorts, False),
+    ("GET", "/status-page"): (h_status_page, False),
     ("GET", "/corduroy.apk"): (h_apk, False),
     ("POST", "/debug/release"): (h_debug_release, False),
     ("GET", "/debug/state"): (h_debug_state, False),
@@ -1153,12 +1222,14 @@ ROUTES = {  # (method, path) -> (handler, needs a rider token)
 }
 
 AVATAR_RE = re.compile(r"/api/avatars/([0-9a-f-]{36})")
+RESORT_STATUS_RE = re.compile(r"/api/resorts/([0-9a-f-]{36})/status")
 
 PATTERN_ROUTES = (  # (method, path pattern, handler, needs a rider token); the pattern's groups become req.args
     ("HEAD", MEDIA_FILE_RE, h_media_head, True),
     ("PATCH", MEDIA_FILE_RE, h_media_patch, True),
     ("GET", MEDIA_FILE_RE, h_media_file, False),
     ("GET", AVATAR_RE, h_avatar_file, False),
+    ("POST", RESORT_STATUS_RE, h_resort_status, True),
 )
 
 

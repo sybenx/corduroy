@@ -78,12 +78,20 @@ class MainActivity : ComponentActivity() {
             TrackerService.send(this, TrackerService.ACTION_RESUME)
         }
         if (StatusHub.session.value == null) StatusHub.session.value = s
-        refreshConfig(prefs)
+        ConfigHub.refresh(prefs)
     }
+}
 
-    private fun refreshConfig(prefs: Prefs) {
+object ConfigHub {
+    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** Where a tapped chat alert wants the map to open. */
+    val mapPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** Fetch the tracker settings (resorts, their pages, tunables); at most once a minute unless [now]. */
+    fun refresh(prefs: Prefs, now: Boolean = false) {
         val token = prefs.token ?: return
-        if (System.currentTimeMillis() - prefs.configAt < 60_000) return
+        if (!now && System.currentTimeMillis() - prefs.configAt < 60_000) return
         thread(name = "config") {
             try {
                 val r = Api(prefs.server, token).trackerConfig(10_000)
@@ -107,13 +115,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-object ConfigHub {
-    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
-
-    /** Where a tapped chat alert wants the map to open. */
-    val mapPath = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-}
-
 @Composable
 fun App() {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -133,7 +134,10 @@ fun App() {
     }
     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) {
         when (screen) {
-            "join" -> JoinScreen(onJoined = { screen = "home" })
+            "join" -> JoinScreen(onJoined = {
+                screen = "home"
+                ConfigHub.refresh(prefs, now = true) // the resorts and their pages, right away
+            })
             "map" -> {
                 BackHandler { screen = "home" }
                 key(mapPath) {
