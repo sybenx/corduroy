@@ -42,6 +42,7 @@ export async function setup(over: Partial<Config> = {}): Promise<T> {
     processMaxWaitMs: 60_000,
     staleCheckMs: 60_000,
     keepaliveMs: 60_000,
+    minFreeBytes: 0,
     ...over,
   });
   const pushes: T['pushes'] = [];

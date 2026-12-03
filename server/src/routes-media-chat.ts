@@ -78,7 +78,10 @@ export async function registerMediaChatRoutes(app: FastifyInstance, ctx: Ctx, h:
       const body = h.check<MediaCreate>('MediaCreate', req.body);
       try {
         return media.create(a.rider.id, a.group.id, body);
-      } catch (err) { apiError(err); }
+      } catch (err) {
+        if (err instanceof MediaError && err.status === 507) req.log.warn({ rider: a.rider.id }, err.message);
+        apiError(err);
+      }
     });
 
     api.patch('/api/media/:id', async (req) => {

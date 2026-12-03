@@ -33,6 +33,12 @@ export interface Config {
   vapidSubject: string;
   /** Firebase service account JSON; default: the first .json in <data>/secrets. */
   fcmServiceAccount: string | null;
+  /** Daily backups kept in <data>/backups. 0 turns backups off. */
+  backupKeep: number;
+  /** Local hour of the daily backup. */
+  backupHour: number;
+  /** New photos and videos are refused below this much free space in <data>. */
+  minFreeBytes: number;
 }
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
@@ -60,6 +66,9 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     logLevel: process.env.LOG_LEVEL ?? 'info',
     vapidSubject: process.env.VAPID_SUBJECT || 'https://ski.aaro.cc',
     fcmServiceAccount: process.env.FCM_SERVICE_ACCOUNT || null,
+    backupKeep: num('BACKUP_KEEP', 14),
+    backupHour: num('BACKUP_HOUR', 3),
+    minFreeBytes: num('MIN_FREE_BYTES', 5 * 1024 ** 3),
   };
   const cfg = { ...base, ...overrides };
   if (overrides.dataDir) {

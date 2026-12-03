@@ -139,6 +139,7 @@ export function createContext(cfg: Config, log: { error: (o: object, m: string) 
     }
   };
   const media = new MediaService(db, store, seq, hub, secret, join(cfg.dataDir, 'media'), filing);
+  media.minFreeBytes = cfg.minFreeBytes;
   const messages = new Messages(db, store, seq, hub, filing);
   return { cfg, db, store, seq, hub, processor, ingest, secret, media, messages, filing, push: undefined as unknown as Push };
 }

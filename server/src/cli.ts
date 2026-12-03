@@ -8,6 +8,8 @@ import { createResort, importPackage } from './packages.js';
 import { Store, type GroupRow, type ResortRow } from './store.js';
 import { isDate } from './time.js';
 import { createTrip, removeTrip, TripError } from './trips.js';
+import { removeResort } from './admin.js';
+import { backupNow } from './backup.js';
 import { join } from 'node:path';
 
 const dataDirOf = () => loadConfig().dataDir;
@@ -25,6 +27,8 @@ const HELP = `Corduroy admin
   resort import --dir PACKAGE_DIR [--id RESORT_ID] [--name NAME] [--timezone TZ]
                 [--lifts-close HH:MM] [--buffer-m M]
   resort list
+  resort remove --id RESORT_ID
+                (repair: removes the resort, its trips with their data, and its map)
 
   trip create --group GROUP --resort RESORT --start YYYY-MM-DD --end YYYY-MM-DD
                 (repair only: trips build themselves from what riders record)
@@ -35,15 +39,27 @@ const HELP = `Corduroy admin
 
   rider list [--group GROUP]
 
+  backup now    (also runs on start and daily; keeps the newest 14 in $DATA_DIR/backups)
+
 GROUP and RESORT take an id or an exact name. Data lives in $DATA_DIR (default ./data).
 `;
 
 class UsageError extends Error {}
 
-function main(argv: string[]): void {
+async function main(argv: string[]): Promise<void> {
   const [noun, verb, ...rest] = argv;
   if (!noun || noun === 'help' || noun === '--help' || noun === '-h') {
     process.stdout.write(HELP);
+    return;
+  }
+  if (noun === 'backup' && verb === 'now') {
+    const cfg = loadConfig();
+    const db = openDb(cfg.dbPath);
+    try {
+      process.stdout.write(`backup written to ${await backupNow(db, cfg.dataDir, cfg.backupKeep || 14)}\n`);
+    } finally {
+      db.close();
+    }
     return;
   }
   const { values } = parseArgs({
@@ -174,6 +190,13 @@ function run(store: Store, packagesDir: string, cmd: string, v: Values): void {
       out(`resort ${r.id} "${r.name}" imported, package ${r.package_version}`);
       return;
     }
+    case 'resort remove': {
+      const id = need(v, 'id');
+      if (!store.getResort(id)) throw new UsageError(`no resort ${id}`);
+      const counts = removeResort(store.db, dataDirOf(), packagesDir, id);
+      out(`resort ${id} removed with ${counts.trips} trip(s)`);
+      return;
+    }
     case 'resort list': {
       for (const r of store.listResorts()) out(`${r.id}  ${r.name}  ${r.timezone}  lifts close ${r.lifts_close}  buffer ${r.buffer_m} m  package ${r.package_version}`);
       return;
@@ -221,13 +244,11 @@ function run(store: Store, packagesDir: string, cmd: string, v: Values): void {
   }
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (err) {
+main(process.argv.slice(2)).catch((err) => {
   if (err instanceof UsageError || (err as { code?: string }).code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
     process.stderr.write(`${(err as Error).message}\n\n${HELP}`);
   } else {
     process.stderr.write(`${(err as Error).message}\n`);
   }
   process.exit(1);
-}
+});
