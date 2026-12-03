@@ -74,7 +74,8 @@ export function RiderStrip() {
     if (r.id === meId) { update({ panel: 'you' }); return; }
     const p = riderNow(r.id).pos;
     update({ selected: r.id, panel: null, trail: null });
-    if (p) focusOn(p.lon, p.lat, 14.5);
+    // After their card is up, so the dot lands above it.
+    if (p) requestAnimationFrame(() => requestAnimationFrame(() => focusOn(p.lon, p.lat, 14.5)));
   };
   const followed = new Set(s.following ? s.followIds : []);
   // A new rider at the front (fastest now, or my own news) scrolls into view;

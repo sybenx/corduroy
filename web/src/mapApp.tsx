@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { createMap } from './map/map';
 import { drawTail, drawTracks, updateTrackTime } from './map/tracks';
 import { drawRiders, watchCamera } from './map/riders';
-import { applyFollow } from './map/follow';
+import { applyFollow, keepSelectedInView } from './map/follow';
 import { setHideClosed } from './map/status';
 import { drawMedia } from './map/media';
 import { state, subscribe, update } from './store';
@@ -45,6 +45,7 @@ export function startMap() {
     const card = document.querySelector('.bottom')?.getBoundingClientRect();
     if (top) root.style.setProperty('--ui-top', `${top.bottom}px`);
     if (card) root.style.setProperty('--ui-bottom', `${Math.max(0, window.innerHeight - card.top)}px`);
+    keepSelectedInView();
   }
   const ro = new ResizeObserver(measure);
   ro.observe(document.querySelector('.topbar')!);

@@ -36,12 +36,25 @@ export function applyFollow(first = false) {
   }
   const b = new maplibregl.LngLatBounds();
   pts.forEach((p) => b.extend(p));
-  // Close together: keep the zoom and center them. Spread out: fit them.
+  // Close together: keep the zoom and center them (a tapped bubble stays one
+  // bubble). Spread out: fit them.
   const c = b.getCenter();
   const sw = map.project(b.getSouthWest()), ne = map.project(b.getNorthEast());
   const pad = uiPadding();
   const fits = Math.abs(ne.x - sw.x) < map.getContainer().clientWidth - pad.left - pad.right - 60
     && Math.abs(sw.y - ne.y) < map.getContainer().clientHeight - pad.top - pad.bottom - 60;
-  if (fits && !first) focusOn(c.lng, c.lat, undefined, 900);
+  if (fits) focusOn(c.lng, c.lat, undefined, first ? 800 : 900);
   else map.fitBounds(b, { padding: pad, maxZoom: 15.5, duration: 900, freezeElevation: true });
+}
+
+/** A selected rider hidden behind the cards (their card just opened, say) slides into view. */
+export function keepSelectedInView() {
+  const id = state.selected;
+  if (!id || !map || state.following) return;
+  const p = riderNow(id).pos;
+  if (!p) return;
+  const pt = map.project([p.lon, p.lat]);
+  const pad = uiPadding();
+  const h = map.getContainer().clientHeight;
+  if (pt.y > h - pad.bottom - 28 || pt.y < pad.top + 28) focusOn(p.lon, p.lat);
 }
