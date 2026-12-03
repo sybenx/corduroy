@@ -1,0 +1,34 @@
+// Every entry screen that sits over the map, mounted once by App.tsx. Each
+// shows itself when state.panel names it:
+//   'join'       JoinOverlay (group code, then name, color and picture)
+//   'you'        You
+//   'garmin'     Garmin (from You)
+//   'invite'     Invite (Share the mountain)
+//   'watch-menu' WatchMenu (a watcher's More menu)
+//   'days'       DayPicker
+//   'summary'    DaySummary (from the day picker)
+// `onStop` is You's Stop button; the map builder's StopConfirm answers it.
+import { DayPicker } from './DayPicker';
+import { DaySummary } from './DaySummary';
+import { Garmin } from './Garmin';
+import { Invite } from './Invite';
+import { JoinOverlay } from './JoinFlow';
+import { WatchMenu } from './WatchMenu';
+import { You } from './You';
+import './entry.css';
+
+export function EntryScreens({ onStop }: { onStop?: () => void }) {
+  return (
+    <>
+      <DayPicker />
+      <WatchMenu />
+      <Invite />
+      <DaySummary />
+      <You onStop={onStop} />
+      <Garmin />
+      <JoinOverlay />
+    </>
+  );
+}
+
+export { TopBarActions } from './WatchMenu';

@@ -11,7 +11,9 @@ export interface RiderTrack {
 }
 
 export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
-export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group' | 'status';
+export type Panel = null | 'chat' | 'join' | 'days' | 'you' | 'group' | 'status'
+  // entry screens (ui/EntryScreens.tsx)
+  | 'invite' | 'watch-menu' | 'garmin' | 'summary';
 
 export interface ChatItem extends Message {
   /** sent from here and not confirmed yet */

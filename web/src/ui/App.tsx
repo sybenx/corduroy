@@ -6,15 +6,14 @@ import { state, update } from '../store';
 import { Chat, unreadCount } from './Chat';
 import { useEscape, useStore } from './common';
 import { IconChat, IconCompass, IconMountain, IconPeople } from './icons';
-import { Join } from './Join';
-import { YouSheet } from './YouSheet';
+import { EntryScreens } from './EntryScreens';
 import { GroupSheet } from './GroupSheet';
 import { StatusChip, StatusSheet, statusUrl } from './StatusSheet';
 import { openStatusPage } from '../live';
 import { MediaViewer } from './MediaViewer';
 import { RiderSheet } from './RiderSheet';
 import { BottomCard, RidingNow, SaveOffer } from './Timeline';
-import { DayPicker, TopBar } from './TopBar';
+import { TopBar } from './TopBar';
 
 /** The mountain button's chooser: Snow or Satellite, 3D, and the whole mountain. */
 function MapMenu({ close }: { close: () => void }) {
@@ -136,10 +135,8 @@ export function App() {
         <RiderSheet />
         <BottomCard />
       </div>
-      <DayPicker />
       <Chat />
-      <Join />
-      <YouSheet />
+      <EntryScreens />
       <GroupSheet />
       <StatusSheet />
       <MediaViewer />
