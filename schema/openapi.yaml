@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hesh API
-  version: 0.8.0
+  version: 0.8.1
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1504,6 +1504,16 @@ components:
           Stop with `boundary` when the timer reaches `outside_stop_s`, also
           while Paused. Points and the live ping `fix` are only ever positions
           inside boundary plus buffer.
+        - **Drive-by (0.8.1):** a session that began from Waiting and meets
+          the outside rule before its first lift ride goes back to `waiting`
+          instead of stopping, so driving past one resort on the way to
+          another does not end the day. The tracker counts a first lift ride
+          once a good fix is at least `drive_by_climb_m` above the session's
+          lowest good fix (barometer altitude where the phone has one, else
+          GPS). It sends a `state` event (`waiting`) and a live ping, as for
+          any state change; the session resort is chosen again on arrival.
+          A session started inside a resort, or one with a lift ride, stops
+          with `boundary` as before.
         - **Movement:** a good fix farther than max(`move_radius_m`, reference
           accuracy + fix accuracy) from the reference fix, or a reported speed
           of at least `move_speed_mps` with speed accuracy no worse than half
@@ -1550,13 +1560,23 @@ components:
           every one (a rough fix counts as outside only if it is outside by
           more than its own accuracy), or with no fix after
           `start_fix_timeout_s`, it goes to `waiting`. Refused only at or
-          below `battery_stop_pct`, after every resort's day over, or inside
-          a resort whose timezone or `lifts_close` cannot be read. Inside a
-          resort whose day is over, it waits for another resort.
+          below `battery_stop_pct` (unless the rider chooses Start anyway,
+          see Battery), after every resort's day over, or inside a resort
+          whose timezone or `lifts_close` cannot be read. Inside a resort
+          whose day is over, it waits for another resort.
         - **Battery:** a rule applies at or below its percent (phones may
           report battery in 5% steps). While the phone is charging, neither
           battery rule applies. When `low_power` turns on or off the tracker sends a `state`
           event with the same state and a live ping.
+        - **Start anyway (0.8.1):** after a `low_battery` stop, or when START
+          is refused for battery, the rider may choose Start anyway. The
+          stop rule (`battery_stop_pct`) then no longer applies until the
+          rider's local day ends (the session resort's date, or the phone's
+          own date while Waiting): later STARTs that day do not ask again.
+          The saver (`battery_low_pct`, `low_power`) still applies. Nothing
+          new goes on the wire: the phone sends the usual `state` event and
+          live ping for the new state; the map sees the low `batt` and
+          `low_power` as always.
         - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
           tells the rider tracking stopped. A waiting tracker counts as quiet
           when a waiting check is more than `watchdog_s` late.
@@ -1621,6 +1641,7 @@ components:
         gps_window_s: { type: integer, default: 30, description: "Longest one paused check or low-battery sample keeps GPS on." }
         start_fix_timeout_s: { type: integer, default: 20 }
         waiting_check_s: { type: integer, default: 300, description: "While Waiting, one location check this often (see Waiting above)." }
+        drive_by_climb_m: { type: number, default: 100, description: "Climb above the session's lowest point that counts as a first lift ride (see Drive-by above)." }
         watchdog_s: { type: integer, default: 600 }
         battery_low_pct: { type: integer, default: 20 }
         battery_low_fix_interval_ms: { type: integer, default: 30000 }
