@@ -225,6 +225,13 @@ the saved copy winning over a 502 or a hanging network, a reload with no
 signal after "Map saved", and reconnecting. It
 closes the browser and the mock on exit, also on failure.
 
+`node dev/map-shots.mjs [out-dir] [watch start cards live together trail replay]`
+checks the map side of the Hesh redesign the same way, at phone size, with a
+fake `window.CorduroyApp`: Start skiing, Waiting and Cancel, the battery,
+location and stopped cards, Done for the day, a rider's card, floating chat,
+the map menu, runs and lifts, merged riders and following them, tapping a run
+or lift, and replay play/pause. Pictures go to `docs/screenshots/redesign/`.
+
 `node dev/probe.mjs <scenario> <width> <height> [rider | js:<code>]` opens one
 headless page, runs one step and prints the camera state; handy for map bugs.
 Icons come from `brand/` at the repo root, copied into `public/`. `node dev/make-clip.mjs`
@@ -268,6 +275,11 @@ What the page relies on from the app:
 - Optional `window.CorduroyApp.openStatus(resortId)`: "Runs and lifts" calls
   it to open the resort's status page in the app (which can read and share
   it). Without it the page opens `status_url` in a new tab.
+- `window.CorduroyApp` recording calls and `window.Corduroy.onTrackerState(json)`:
+  every name, argument and the state's fields are listed at the top of
+  `src/nativeApp.ts`. Start skiing always calls `start()`; the app opens Setup
+  itself when it needs to. Without `CorduroyApp` (a plain browser) there is no
+  Start card and the map is for watching.
 
 ## Resort packages
 

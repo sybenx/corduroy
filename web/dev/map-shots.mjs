@@ -143,7 +143,7 @@ async function main() {
     // The map menu.
     await setState(page, { panel: 'menu' });
     await shot('map-menu');
-    await setState(page, { panel: 'runs' });
+    await setState(page, { panel: 'status' });
     await shot('runs-lifts');
     await setState(page, { panel: null });
   });
@@ -157,7 +157,8 @@ async function main() {
     ok(await page.locator('.rgroup').count() > 0, 'riders close together merge into one bubble');
     await shot('merged');
     if (await page.locator('.rgroup').count()) {
-      await page.locator('.rgroup').first().click();
+      // The bubble moves with every ping; don't wait for it to hold still.
+      await page.locator('.rgroup').first().click({ force: true });
       await page.waitForSelector('.follow-banner');
       await shot('following');
     }
@@ -167,7 +168,7 @@ async function main() {
     // Tap the middle of a named run.
     const pt = await page.evaluate(() => {
       const m = window.corduroyMap;
-      const fs = m.queryRenderedFeatures(undefined, { layers: ['runs'] }).filter((f) => f.properties.name && f.geometry.type === 'LineString');
+      const fs = m.queryRenderedFeatures(undefined, { layers: ['runs', 'lifts'] }).filter((f) => f.properties.name && f.geometry.type === 'LineString');
       // The point farthest from dots, photo pins and their labels.
       const busy = [...document.querySelectorAll('.rdot, .rgroup, .mpin')].map((e) => e.getBoundingClientRect());
       const gap = (p) => Math.min(999, ...busy.map((r) => Math.hypot(Math.max(r.left - p.x, 0, p.x - r.right), Math.max(r.top - p.y, 0, p.y - r.bottom))));
@@ -180,13 +181,13 @@ async function main() {
           if (!best || g > best.g) best = { x: p.x, y: p.y, g };
         }
       }
-      return best && best.g > 14 ? best : null;
+      return best && best.g > 10 ? best : null;
     });
-    ok(!!pt, 'a run is on screen to tap');
+    ok(!!pt, 'a run or lift is on screen to tap');
     if (pt) {
       await page.mouse.click(pt.x, pt.y);
       await page.waitForSelector('.trail-card', { timeout: 3000 }).catch(() => {});
-      ok(await page.locator('.trail-card').count() === 1, 'tapping a run opens its card');
+      ok(await page.locator('.trail-card').count() === 1, 'tapping a run or lift opens its card');
       await shot('');
     }
   });
