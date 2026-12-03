@@ -6,6 +6,7 @@ import { Chat, unreadCount } from './Chat';
 import { useStore } from './common';
 import { IconChat, IconCompass, IconMountain, IconPeople } from './icons';
 import { Join } from './Join';
+import { YouSheet } from './YouSheet';
 import { MediaViewer } from './MediaViewer';
 import { RiderSheet } from './RiderSheet';
 import { BottomCard, RidingNow } from './Timeline';
@@ -98,6 +99,7 @@ export function App() {
       <DayPicker />
       <Chat />
       <Join />
+      <YouSheet />
       <MediaViewer />
       <Toast />
     </>

@@ -33,7 +33,7 @@ export function TopBar() {
       </button>
       {pill && <span class={pill.cls}><i />{pill.text}</span>}
       {s.me ? (
-        <span class="me" title={`You are ${s.me.rider.name}`}><Avatar r={s.me.rider} size={30} /></span>
+        <button class="me" aria-label={`You (${s.me.rider.name})`} onClick={() => update({ panel: 'you' })}><Avatar r={s.me.rider} size={30} /></button>
       ) : s.phase === 'ready' || s.phase === 'no-trip' ? (
         <button class="join-btn" onClick={() => update({ panel: 'join' })}>Join</button>
       ) : null}

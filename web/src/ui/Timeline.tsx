@@ -89,6 +89,8 @@ function RiderStrip() {
     .sort((a, b) => ORDER[a.now.look] - ORDER[b.now.look] || a.r.name.localeCompare(b.r.name));
   if (!riders.length) return s.phase === 'ready' ? <div class="strip strip-empty">Nobody has joined yet</div> : null;
   const select = (r: Rider) => {
+    // Your own chip opens your settings.
+    if (s.me && r.id === s.me.rider.id) { update({ panel: 'you' }); return; }
     const p = riderNow(r.id).pos;
     update({ selected: r.id, following: false });
     if (p) focusOn(p.lon, p.lat, 14.5);

@@ -504,6 +504,26 @@ html.page #ui { position: static; pointer-events: auto; }
 .trip-head b { font-size: 14px; font-weight: 700; }
 .trip-head small { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 
+/* You */
+.me { border-radius: 50%; padding: 2px; }
+.me:active { opacity: 0.8; }
+.you-pic { display: flex; align-items: center; gap: 16px; }
+.you-pic-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.you-pic-actions .btn { flex: none; padding: 0 16px; }
+.inline { display: flex; gap: 8px; }
+.inline input { flex: 1; min-width: 0; }
+.inline .btn { flex: none; padding: 0 16px; height: auto; }
+.you .palette { grid-template-columns: repeat(6, 1fr); }
+.toggle { display: flex; align-items: center; gap: 14px; font-size: 15px; line-height: 1.35; cursor: pointer; }
+.toggle span { flex: 1; }
+.toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.toggle i { flex: none; width: 50px; height: 30px; border-radius: 15px; background: rgba(20, 26, 36, 0.18); position: relative; transition: background 0.2s; }
+.toggle i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.2s; }
+.toggle input:checked + i { background: var(--green); }
+.toggle input:checked + i::after { transform: translateX(20px); }
+.toggle input:focus-visible + i { box-shadow: 0 0 0 3px rgba(35, 104, 225, 0.45); }
+.watch .btn { margin-top: 2px; }
+
 @media (min-width: 900px) {
   .chat { left: auto; right: calc(var(--safe-r) + 76px); top: var(--gap); bottom: var(--gap); width: 380px; height: auto; }
   .dialog { left: 50%; right: auto; bottom: auto; top: 50%; transform: translate(-50%, -50%); width: 420px; animation: fade 0.18s; }

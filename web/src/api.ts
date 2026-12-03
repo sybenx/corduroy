@@ -32,15 +32,16 @@ export function withGroup(path: string): string {
 }
 
 export class HttpError extends Error {
-  constructor(public status: number, public code?: string, public retryAfter?: number) {
+  constructor(public status: number, public code?: string, public retryAfter?: number, public serverMessage?: string) {
     super(`HTTP ${status}${code ? ' ' + code : ''}`);
   }
 }
 
 async function fail(res: Response): Promise<never> {
   let code: string | undefined;
-  try { code = (await res.json()).error; } catch { /* not json */ }
-  throw new HttpError(res.status, code, Number(res.headers.get('Retry-After')) || undefined);
+  let message: string | undefined;
+  try { const b = await res.json(); code = b.error; message = typeof b.message === 'string' ? b.message : undefined; } catch { /* not json */ }
+  throw new HttpError(res.status, code, Number(res.headers.get('Retry-After')) || undefined, message);
 }
 
 export async function getJson<T>(path: string, opts: { auth?: boolean } = {}): Promise<T> {
@@ -63,7 +64,17 @@ export async function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', p
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) return fail(res);
-  if (res.status === 204) return undefined as T;
+  if (res.status === 204 || res.headers.get('Content-Length') === '0') return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+/** Send raw bytes (a picture, a watch file) with the rider's token. */
+export async function sendBytes<T>(method: 'POST' | 'PUT', path: string, body: Blob, type: string): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': type };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(path, { method, headers, body });
+  if (!res.ok) return fail(res);
   return res.json() as Promise<T>;
 }
 
@@ -72,6 +83,10 @@ export const api = {
   resorts: () => getJson<{ resorts: ResortSummary[] }>('/api/resorts'),
   group: () => getJson<Group>(withGroup('/api/group')),
   me: () => getJson<Me>('/api/me'),
+  updateMe: (u: S['RiderUpdate']) => sendJson<Rider>('PATCH', '/api/me', u),
+  putAvatar: (img: Blob) => sendBytes<Rider>('PUT', '/api/me/avatar', img, img.type || 'image/jpeg'),
+  deleteAvatar: () => sendJson<void>('DELETE', '/api/me/avatar'),
+  importFit: (file: Blob) => sendBytes<S['FitImportResult']>('POST', '/api/import/fit', file, 'application/vnd.ant.fit'),
   trackerConfig: () => getJson<S['TrackerConfig']>('/api/tracker/config'),
   pkg: (resortId: string) => getJson<ResortPackage>(`/api/resorts/${encodeURIComponent(resortId)}/package`),
   day: (tripId: string, date: string, since?: string) =>

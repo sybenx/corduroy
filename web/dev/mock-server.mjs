@@ -442,6 +442,19 @@ function joinScreen() {
 const VAPID = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({ format: 'jwk' });
 const vapidRaw = Buffer.concat([Buffer.from([4]), Buffer.from(VAPID.x, 'base64url'), Buffer.from(VAPID.y, 'base64url')]).toString('base64url');
 
+function readRaw(req) {
+  return new Promise((resolve) => {
+    const parts = [];
+    req.on('data', (d) => parts.push(d));
+    req.on('end', () => resolve(Buffer.concat(parts)));
+  });
+}
+
+// Pictures riders set (PUT /api/me/avatar) and watch files already added.
+const AVATARS = new Map();
+let avatarN = 0;
+const FIT_SEEN = new Map();
+
 function readBody(req) {
   return new Promise((resolve) => {
     let b = '';
@@ -527,7 +540,63 @@ const server = createServer(async (req, res) => {
   if (CONTROL.slowMs && p.startsWith('/api/') && p !== '/api/stream') await new Promise((r) => setTimeout(r, CONTROL.slowMs));
   try {
     if (p === '/api/health') return json(res, 200, { ok: true, version: '0.5.1' });
-    if (p === '/api/group') return json(res, 200, group);
+    // The group's palette rides along (requested for the contract), so the
+    // "You" sheet can offer the right colors.
+    if (p === '/api/group') return json(res, 200, { ...group, palette: PALETTE });
+    if (p === '/api/me' && req.method === 'PATCH') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const b = (await readBody(req)) || {};
+      const me = RIDERS.find((r) => r.id === who);
+      if (b.name !== undefined) {
+        const name = String(b.name).trim();
+        if (!name || name.length > 32) return err(res, 422, 'invalid', 'name');
+        if (RIDERS.some((r) => r.id !== who && r.name.toLowerCase() === name.toLowerCase())) return err(res, 409, 'name_taken', 'name taken');
+      }
+      if (b.color !== undefined) {
+        if (!PALETTE.includes(b.color)) return err(res, 422, 'invalid', 'Pick one of the group colors.');
+        if (RIDERS.some((r) => r.id !== who && r.color === b.color)) return err(res, 409, 'color_taken', 'color taken');
+      }
+      if (b.name !== undefined) me.name = String(b.name).trim();
+      if (b.color !== undefined) me.color = b.color;
+      if (b.media_public !== undefined) me.media_public = !!b.media_public;
+      for (const c of clients) send(c, 'rider', { rider: me });
+      return json(res, 200, me);
+    }
+    if (p === '/api/me/avatar' && (req.method === 'PUT' || req.method === 'DELETE')) {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const me = RIDERS.find((r) => r.id === who);
+      if (req.method === 'DELETE') {
+        AVATARS.delete(who);
+        me.avatar_url = null;
+        for (const c of clients) send(c, 'rider', { rider: me });
+        res.writeHead(204); return res.end();
+      }
+      const buf = await readRaw(req);
+      if (buf.length > 10 * 1024 * 1024) return err(res, 413, 'too_large', 'too big');
+      if (!/^image\/(jpeg|png|webp)$/.test(req.headers['content-type'] || '')) return err(res, 422, 'invalid', 'not a picture');
+      AVATARS.set(who, { buf, type: req.headers['content-type'] });
+      me.avatar_url = `/dev/avatars/${who}?v=${++avatarN}`;
+      for (const c of clients) send(c, 'rider', { rider: me });
+      return json(res, 200, me);
+    }
+    if (p === '/api/import/fit' && req.method === 'POST') {
+      const who = riderFor(req);
+      if (!who) return err(res, 401, 'unauthorized', 'no token');
+      const buf = await readRaw(req);
+      if (buf.length < 14 || buf.subarray(8, 12).toString('latin1') !== '.FIT') return err(res, 422, 'invalid', 'not a FIT file');
+      const key = createHash('sha256').update(buf).digest('hex');
+      if (FIT_SEEN.has(key)) return json(res, 200, { ...FIT_SEEN.get(key), duplicate: true });
+      const now = Date.now();
+      const outside = buf.includes('NORESORT');
+      const result = {
+        import_id: randomUUID(), points: outside ? 0 : 21_600, dropped: outside ? 9_000 : 120,
+        start: now - 6 * 3600_000 - 10 * 60_000, end: now - 10 * 60_000, duplicate: false,
+      };
+      FIT_SEEN.set(key, result);
+      return json(res, 200, result);
+    }
     if (p === '/api/trips') return json(res, 200, { trips: TRIPS.map(tripOut).sort((a, b) => b.end_date.localeCompare(a.end_date)) });
     if (p === '/api/resorts') return json(res, 200, { resorts: RESORTS });
     if (p === '/api/me') {
@@ -673,6 +742,12 @@ const server = createServer(async (req, res) => {
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return;
+    }
+    const av = p.match(/^\/dev\/avatars\/([0-9a-f-]{36})$/);
+    if (av && AVATARS.has(av[1])) {
+      const a = AVATARS.get(av[1]);
+      res.writeHead(200, { 'content-type': a.type, 'cache-control': 'no-cache' });
+      return res.end(a.buf);
     }
     if (p === '/dev/avatars/theo.svg') {
       res.writeHead(200, { 'content-type': 'image/svg+xml' });
