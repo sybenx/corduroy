@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Corduroy API
-  version: 0.5.0
+  version: 0.5.1
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1102,13 +1102,17 @@ components:
 
     Trip:
       type: object
-      required: [id, group_id, resort, start_date, end_date, status]
+      required: [id, group_id, resort, start_date, end_date, days, status]
       properties:
         id: { $ref: "#/components/schemas/Id" }
         group_id: { $ref: "#/components/schemas/Id" }
         resort: { $ref: "#/components/schemas/ResortSummary" }
         start_date: { type: string, format: date, description: "First ride day." }
         end_date: { type: string, format: date, description: "Latest ride day, inclusive; grows as the trip goes on." }
+        days:
+          type: array
+          description: The days someone in the group rode, ascending (rest days in between are left out).
+          items: { type: string, format: date }
         status:
           type: string
           enum: [current, past]
