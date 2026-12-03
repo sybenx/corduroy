@@ -33,6 +33,9 @@ describe('admin CLI', () => {
     expect(manifest).toMatchObject({ name: 'Example Peak', timezone: 'America/Denver', lifts_close: '16:00', buffer_m: 150 });
     expect(cli('trip', 'create', '--group', 'Family', '--resort', 'Example Peak', '--start', '2026-12-07', '--end', '2026-12-12')).toMatch(/2026-12-07 to 2026-12-12/);
     expect(cli('trip', 'list')).toMatch(/Family\s+Example Peak\s+2026-12-07\.\.2026-12-12/);
+    // Same rules as the app: no overlap, at most 60 days.
+    expect(() => cli('trip', 'create', '--group', 'Family', '--resort', 'Example Peak', '--start', '2026-12-10', '--end', '2026-12-14')).toThrow(/overlap the trip to Example Peak, Dec 7 to 12, 2026/);
+    expect(() => cli('trip', 'create', '--group', 'Family', '--resort', 'Example Peak', '--start', '2027-01-01', '--end', '2027-04-01')).toThrow(/at most 60 days/);
     expect(cli('group', 'tunables', '--group', 'Family', '--set', 'live_interval_s=30')).toMatch(/"live_interval_s": 30/);
     const tun = cli('group', 'tunables', '--group', 'Family', '--set', 'paused_stale_after_s=600', '--set', 'record_max_accuracy_m=80');
     expect(tun).toMatch(/"paused_stale_after_s": 600/);

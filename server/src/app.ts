@@ -21,6 +21,8 @@ import { MediaService } from './media.js';
 import { Messages } from './messages.js';
 import { defaultTransport, findServiceAccount, loadVapid, Push, type Transport } from './push.js';
 import { registerMediaChatRoutes } from './routes-media-chat.js';
+import { registerTripRoutes } from './routes-trips.js';
+import { isTripDay } from './trips.js';
 
 export interface Ctx {
   cfg: Config;
@@ -380,7 +382,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
       const { id, date } = req.params as { id: string; date: string };
       const q = req.query as { since?: string; rider?: string };
       const trip = UUID.test(id) ? store.getTrip(id.toLowerCase()) : undefined;
-      if (!trip || !isDate(date) || date < trip.start_date || date > trip.end_date) throw new ApiError(404, 'not_found', 'No such day.');
+      // A day inside the trip's dates, or outside them with data filed there (dates changed later).
+      if (!trip || !isTripDay(db, trip, date)) throw new ApiError(404, 'not_found', 'No such day.');
       const since = q.since !== undefined && /^\d+$/.test(q.since) ? Number(q.since) : null;
       const rider = q.rider && UUID.test(q.rider) ? q.rider.toLowerCase() : null;
       const a = optionalAuth(req);
@@ -484,6 +487,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
 
   // Media, avatars, chat, push targets, FIT import.
   await registerMediaChatRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
+  // Trips from the app, and the resorts to pick from.
+  await registerTripRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
 
   // ---------------------------------------------------------------- static
 
