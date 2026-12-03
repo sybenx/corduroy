@@ -1,6 +1,6 @@
 # Contract requests from the iPhone tracker
 
-`schema/openapi.yaml` is unchanged by the iPhone work. The app is built against contract 0.6.1.
+`schema/openapi.yaml` is unchanged by the iPhone work. The app is built against contract 0.7.0.
 
 Settled and retired: the movement and paused-check tunables (0.3.0), battery rules while charging
 and at-or-below, START after day over or with an unreadable trip, paused riders going stale (a ping
@@ -30,3 +30,16 @@ more than 10 minutes after it was taken means synced or saved), and this phone's
 learned from items that reached the library within 10 seconds of being taken (another model is
 then skipped). Someone else's phone of the same model, shared within 10 minutes, can still slip
 through. Android may want the same signals so both behave alike.
+
+## 4. Notes on reading `FR.TerrainStatusFeed` (0.7.0)
+
+Vail Resorts pages set `FR.TerrainStatusFeed` twice, and the page is left holding the second copy.
+The first copy has the numbers the contract describes and `Date` as "/Date(ms)/". The second has the
+same values as names (`Status` "Closed", "Open", "Scheduled", ...; `Difficulty` "Green", "Blue",
+"Black", "DoubleBlack", "TerrainPark", "Extreme", "Unknown"; `TrailType` "Skiing", "Unknown") and
+`Date` as ISO 8601 with an offset and seven decimals ("2026-12-02T20:15:07.8024702-07:00"). The
+iPhone reads both. Two values the contract does not list: `Difficulty` 7 "Extreme" (Breckenridge,
+Beaver Creek: chutes and other extreme terrain), sent as `double_black`, and 0 "Unknown" (access
+gates such as "Lake Chutes Gate", `TrailType` "Unknown"), sent as `unknown`. Consider `extreme` in
+the difficulty enum. `IsGroomed` is often null (most of Park City); it goes as false. Android
+will want the same reading.

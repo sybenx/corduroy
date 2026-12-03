@@ -150,6 +150,16 @@ struct APIClient {
         return URL(string: reference, relativeTo: base.hasDirectoryPath ? base : base.appendingPathComponent(""))?.absoluteURL
     }
 
+    // MARK: - Runs and lifts
+
+    /// Shares what the resort's status page says (0.7.0). The server keeps the newest by
+    /// `source_time`; an older report is accepted and ignored.
+    func shareResortStatus(resortId: String, _ status: ResortStatusIn) async throws {
+        let r = request("api/resorts/\(resortId)/status", method: "POST",
+                        json: try APIClient.encoder().encode(status), timeout: 20)
+        _ = try await send(r)
+    }
+
     // MARK: - Media
 
     func createMedia(_ body: MediaCreate) async throws -> MediaUpload {

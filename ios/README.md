@@ -3,7 +3,8 @@
 The iPhone tracker. Tap START at the bottom of the mountain and put the phone away: it records every
 run and every jump, shows you on the group map, puts the photos and videos you take on the map,
 pauses when you stop, picks up again when you move, and ends by itself when you leave the resort or
-the day is over. MAPS opens the group map.
+the day is over. MAPS opens the group map. Runs and lifts opens the resort's own status page, and
+what it says shows up on the group map too.
 
 Everything it does follows `schema/openapi.yaml`. All timings and thresholds come from the server
 (`/api/tracker/config`), so the build never needs changing to retune the day.
@@ -69,11 +70,20 @@ Check once in **Settings > Corduroy**: Location is **Always** with **Precise Loc
 ## What the rider sees
 
 Two huge buttons fill most of the screen, near-black **START** on top and light grey **MAPS** below,
-with a small status above them:
+with a small status above them and, when the resort has a status page, a small **Runs and lifts**
+button below:
 
 - **START** becomes **STOP** while tracking, with a live dot (pulsing while Riding) and "Recording at
   Test Peak". One tap on STOP only asks ("Stop tracking?"), so a tap in a pocket can't end the day.
 - **MAPS** opens the group map in the browser (add it to the Home Screen from there).
+- **Runs and lifts**, a small button under MAPS, opens the resort's own run and lift status page
+  inside the app, when an organizer has set one (`status_url`, contract 0.7.0). Which resort: while
+  tracking, the one you are at; otherwise the one nearest where the phone last was, then the one
+  you last rode. Once the page is up and you are looking at it, the app reads the run and lift
+  lists on it and sends them to the group map ("Shared with the group", for a few seconds), once
+  per visit and again after the refresh button. It is an ordinary visit to the page: the phone's
+  own browser, nothing changed. Today this reads Vail Resorts pages (`FR.TerrainStatusFeed`); any
+  other page still opens, there is just nothing to share from it.
 - The status: the state (Off, Riding, Paused, Stopped) and why ("No movement since 12:03 PM. Picks
   up again when you move.", "You left Test Peak at 4:40 PM."), then battery, last upload and the
   live spot in one short line, and when this install stops working. Before START there is nothing
@@ -296,7 +306,20 @@ in the group), screenshots the main and You screens, and checks what the server 
 python3 Tools/sim_you_test.py --out /tmp/corduroy-you
 ```
 
-Plain `test` without `-only-testing` runs the UI tests too (the account ones need the mock server).
+`RunsAndLiftsUITests` opens Runs and lifts, wanders to another page on the site, refreshes, closes
+and opens it again; `Tools/sim_status_test.py` runs it against the mock server (which serves a
+made-up Test Peak status page built like a Vail Resorts one), screenshots the main screen and the
+page, and checks that exactly three reports came in, each saying what the page says, as of the
+page's own time, with nothing from the other page and the browser's own user agent. With
+`--real-page <url>` it skips the UI test and makes one ordinary visit to that page instead,
+printing what was read from it.
+
+```bash
+python3 Tools/sim_status_test.py --out /tmp/corduroy-status
+```
+
+Plain `test` without `-only-testing` runs the UI tests too (the account and Runs and lifts ones
+need the mock server).
 
 **A ski day in the simulator.** `Tools/sim_route_test.py` boots a simulator headless (or reuses a
 booted one), starts `Tools/mock_server.py` (a stand-in server for the tracker endpoints, with fast
@@ -337,7 +360,8 @@ Debug builds accept launch arguments for this test (`-CorduroyTestServer`, `-Cor
 `-CorduroyTestQuiet YES` to skip the questions after START, for screenshots,
 `-CorduroyTestInstallHours 30` to pretend the install ends in 30 hours,
 `-CorduroyTestAskPhotos YES` to ask the Photos question at launch, `-CorduroyTestAvatar YES` to
-send a made-up picture after joining, and `-CorduroyTestShowYou YES` to open the You screen). Release builds, which is
+send a made-up picture after joining, `-CorduroyTestShowYou YES` to open the You screen, and
+`-CorduroyTestShowStatus YES` to open Runs and lifts as soon as there is a page). Release builds, which is
 what Run installs on a phone, leave them out.
 
 Layout: `Corduroy/Core` (rules, boundary math, jump detector, media plan, store, codecs; plain

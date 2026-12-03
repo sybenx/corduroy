@@ -33,6 +33,8 @@ final class TrackerController: NSObject, ObservableObject {
     var isTracking: Bool { machine.isTracking }
     var config: TrackerConfig? { machine.config }
     var clock: ResortClock? { machine.clock }
+    /// Where the phone last knew it was, however old (nil without location access). Asks for no fix.
+    var lastKnownFix: Fix? { manager.location.flatMap(makeFix) }
 
     private var machine: TrackerMachine
     private let manager = CLLocationManager()

@@ -2,8 +2,9 @@ import CoreLocation
 import CoreMotion
 import SwiftUI
 
-/// Two huge buttons, START (STOP while tracking) and MAPS, with a small status above. You and the
-/// gear hold everything else.
+/// Two huge buttons, START (STOP while tracking) and MAPS, with a small status above and a small
+/// Runs and lifts button below when the resort has a status page. You and the gear hold
+/// everything else.
 struct MainView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var tracker: TrackerController
@@ -14,6 +15,7 @@ struct MainView: View {
     @State private var showSettings = false
     @State private var showYou = false
     @State private var confirmStop = false
+    @State private var openStatus: StatusPage.Target?
 
     var body: some View {
         GeometryReader { geo in
@@ -27,6 +29,9 @@ struct MainView: View {
                 mapsButton
                     .frame(maxWidth: .infinity)
                     .frame(height: max(110, geo.size.height * 0.27))
+                if let page = statusPage {
+                    statusButton(page)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
@@ -39,6 +44,11 @@ struct MainView: View {
         .sheet(isPresented: $showYou) {
             YouView(model: model, account: account)
         }
+        .sheet(item: $openStatus) { page in
+            RunsAndLiftsView(target: page) { status in
+                await model.shareResortStatus(resortId: page.resort.id, status)
+            }
+        }
         .confirmationDialog("Stop tracking?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { tracker.stopTapped() }
                 .accessibilityIdentifier("confirm-stop")
@@ -50,6 +60,22 @@ struct MainView: View {
             if UserDefaults.standard.bool(forKey: "CorduroyTestShowYou") { showYou = true }
             #endif
         }
+        .task {
+            #if DEBUG
+            // `-CorduroyTestShowStatus YES`: open Runs and lifts as soon as there is a page (screenshots).
+            guard UserDefaults.standard.bool(forKey: "CorduroyTestShowStatus") else { return }
+            for _ in 0..<60 {
+                if let page = statusPage { openStatus = page; return }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            #endif
+        }
+    }
+
+    /// The resort whose run and lift page the small button opens, if it has one (0.7.0).
+    private var statusPage: StatusPage.Target? {
+        StatusPage.pick(resorts: model.config?.resorts ?? [], session: tracker.snapshot.sessionResort,
+                        tracking: tracker.isTracking, near: tracker.lastKnownFix)
     }
 
     // MARK: - Top
@@ -226,6 +252,26 @@ struct MainView: View {
         .accessibilityIdentifier("maps")
         .accessibilityLabel("Maps")
         .accessibilityHint("Opens the group map")
+    }
+
+    private func statusButton(_ page: StatusPage.Target) -> some View {
+        Button {
+            openStatus = page
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "cablecar")
+                Text("Runs and lifts")
+            }
+            .font(.headline)
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(.secondarySystemBackground)))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("runs-and-lifts")
+        .accessibilityLabel("Runs and lifts")
+        .accessibilityHint("Shows which runs and lifts are open at \(page.resort.name)")
     }
 
     // MARK: - Warnings
