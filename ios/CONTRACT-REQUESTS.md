@@ -1,6 +1,6 @@
 # Contract requests from the iPhone tracker
 
-`schema/openapi.yaml` is unchanged by the iPhone work. The app is built against contract 0.3.4.
+`schema/openapi.yaml` is unchanged by the iPhone work. The app is built against contract 0.5.1.
 
 Settled and retired: the movement and paused-check tunables (0.3.0), battery rules while charging
 and at-or-below, START after day over or with an unreadable trip, paused riders going stale (a ping
