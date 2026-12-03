@@ -86,7 +86,7 @@ export function TrailCard() {
           </div>
         </div>
       )}
-      <button class="btn wide" onClick={() => update({ panel: 'runs' })}><IconLift size={18} /> All runs and lifts</button>
+      <button class="btn wide" onClick={() => update({ panel: 'status' })}><IconLift size={18} /> All runs and lifts</button>
     </section>
   );
 }

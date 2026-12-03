@@ -45,7 +45,7 @@ export function statusUrl(): string | null {
 export function RunsLifts() {
   const s = useStore();
   const [tab, setTab] = useState<'lifts' | 'runs'>('lifts');
-  const open = s.panel === 'runs';
+  const open = s.panel === 'status';
   const close = () => update({ panel: null });
   useEscape(close, open);
   if (!open) return null;

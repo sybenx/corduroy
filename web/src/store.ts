@@ -17,11 +17,14 @@ export interface RiderTrack {
 export type Phase = 'loading' | 'ready' | 'no-trip' | 'error';
 /**
  * What is open over the map. Map side: 'chat' (typing in the floating chat),
- * 'menu' (map menu), 'runs' (runs and lifts list), 'trail' (a tapped run or
- * lift), 'stop' (Done for the day?). Entry side: 'join', 'you', 'group',
- * 'days', 'invite', 'watchmenu', 'summary', and any other name its screens use.
+ * 'menu' (map menu), 'status' (runs and lifts), 'trail' (a tapped run or
+ * lift), 'stop' (Done for the day?). Entry side (ui/EntryScreens.tsx):
+ * 'join', 'you', 'group', 'days', 'invite', 'watch-menu', 'garmin', 'summary'.
  */
-export type Panel = null | 'chat' | 'menu' | 'runs' | 'trail' | 'stop' | 'join' | 'you' | 'group' | 'days' | 'invite' | 'watchmenu' | 'summary' | (string & {});
+export type Panel = null | 'chat' | 'menu' | 'status' | 'trail' | 'stop'
+  | 'join' | 'you' | 'group' | 'days'
+  // entry screens (ui/EntryScreens.tsx)
+  | 'invite' | 'watch-menu' | 'garmin' | 'summary';
 
 /** A run or lift tapped on the map (TrailCard). */
 export interface TrailPick {

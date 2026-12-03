@@ -13,12 +13,15 @@
 //   CorduroyApp.joined(token, riderId)     after joining on the web screens
 //   CorduroyApp.signOut()
 //   CorduroyApp.appInfo(): string          JSON AppInfo (below), for the app's rows in You
-//   CorduroyApp.setCellUpload(on)          "true" / "false"
+//   CorduroyApp.setCellUpload(on)          "true" / "false" (every argument is a string)
 //   CorduroyApp.allowPhotos(), shareLog(), installUpdate()
+//   CorduroyApp.deviceId(), deviceName()   optional: a join from the app is the app's device
+//   CorduroyApp.share(text)                optional: the system share sheet
+//   CorduroyApp.changeServer()             optional: the app's server address screen
 // The app calls `window.Corduroy.onTrackerState(json)` whenever the state
 // changes and once after the page loads, and `window.Corduroy.setToken(token)`
 // or `window.Corduroy.clearToken()` (auth.ts) on load and after a 401.
-import { state, update } from './store';
+import { update } from './store';
 
 export type TrackerPhase = 'idle' | 'waiting' | 'recording' | 'paused' | 'stopped';
 export type TrackerStopReason = 'boundary' | 'day_over' | 'user' | 'low_battery' | 'location_off';
@@ -39,21 +42,28 @@ export interface TrackerUiState {
 
 /** The Android app's own details, for its rows in You. */
 export interface AppInfo {
-  v: 1;
-  version_name: string;
-  version_code: number;
-  update_line: string | null;
-  update_needs_tap: boolean;
-  photos_allowed: boolean;
-  cell_upload: boolean;
-  server: string;
-  unsent_points: number;
-  set_aside_points: number;
+  v: number;
+  version_name?: string;
+  version_code?: number;
+  /** "Up to date", "Update ready", ... as the app words it. */
+  update_line?: string | null;
+  /** The update waits for a tap (installUpdate). */
+  update_needs_tap?: boolean;
+  photos_allowed?: boolean;
+  /** Full-size photos and videos may go over cell data. */
+  cell_upload?: boolean;
+  server?: string;
+  unsent_points?: number;
+  set_aside_points?: number;
 }
 
 interface NativeApp {
   appInfo?(): string;
   setCellUpload?(on: string): void;
+  deviceId?(): string;
+  deviceName?(): string;
+  share?(text: string): void;
+  changeServer?(): void;
   allowPhotos?(): void;
   shareLog?(): void;
   installUpdate?(): void;
@@ -101,15 +111,37 @@ export function parseTrackerState(json: unknown): TrackerUiState | null {
   };
 }
 
+// Everyone following the app's recording state (the map's store, You, ...).
+const listeners = new Set<(t: TrackerUiState | null) => void>();
+let last: TrackerUiState | null = null;
+
 function setTracker(t: TrackerUiState | null) {
   if (!t) return;
-  update({ tracker: t });
+  last = t;
+  listeners.forEach((f) => { try { f(t); } catch (e) { console.warn('onTrackerState', e); } });
 }
 
+/** Follow the app's recording state; called now with the latest (null in a plain browser). Returns the unsubscribe. */
+export function onTrackerState(f: (t: TrackerUiState | null) => void): () => void {
+  listeners.add(f);
+  f(last);
+  return () => { listeners.delete(f); };
+}
+
+let installed = false;
 /** Hook `window.Corduroy.onTrackerState` up and read the state once. Call after initToken(). */
 export function installNativeBridge() {
+  if (installed) return;
+  installed = true;
+  listeners.add((t) => update({ tracker: t }));
   const w = window as unknown as { Corduroy?: Record<string, unknown> };
-  w.Corduroy = { ...(w.Corduroy ?? {}), onTrackerState: (json: string) => setTracker(parseTrackerState(json)) };
+  const c = (w.Corduroy ??= {});
+  // Chain whatever was there before, so another page part can listen too.
+  const prev = typeof c.onTrackerState === 'function' ? (c.onTrackerState as (j: unknown) => void) : null;
+  c.onTrackerState = (json: unknown) => {
+    try { prev?.(json); } catch (e) { console.warn('onTrackerState', e); }
+    setTracker(parseTrackerState(json));
+  };
   const app = native();
   if (app?.trackerState) {
     try { setTracker(parseTrackerState(app.trackerState())); } catch (e) { console.warn('trackerState', e); }
@@ -123,18 +155,33 @@ function call(name: keyof NativeApp, ...args: string[]): boolean {
   try { f.apply(app, args); return true; } catch (e) { console.warn(name, e); return false; }
 }
 
-/** Start skiing. A phone that still needs its one-time permissions goes to that screen first. */
-export function startSkiing() {
-  if (state.tracker?.setup_needed && call('openSetup')) return;
-  call('start');
-}
+/**
+ * Start skiing. Always the app's start(): it opens Setup itself when location
+ * access is missing and starts once granted. setup_needed only drives You's
+ * "Finish setting up" row (opening Setup here would loop a rider who skips a row).
+ */
+export const startSkiing = () => call('start');
 export const stopSkiing = () => call('stop');
 export const startAnyway = () => call('startAnyway');
 export const openLocationSettings = () => call('openLocationSettings');
 export const openSetup = () => call('openSetup');
 export const openStatusInApp = (resortId: string) => call('openStatus', resortId);
-export const tellJoined = (token: string, riderId: string) => call('joined', token, riderId);
-export const tellSignedOut = () => call('signOut');
+/** Tell the app a join on the web screens worked; it keeps the token and carries on (Setup). */
+export const joined = (token: string, riderId: string) => call('joined', token, riderId);
+/** "Join as someone else": the app asks about anything unsent, signs out and reloads. */
+export const signOut = () => call('signOut');
+
+function read(name: 'deviceId' | 'deviceName'): string | null {
+  const app = native();
+  try { return app?.[name]?.() || null; } catch { return null; }
+}
+/** The app's own device id, so a join from the app is the app's device (null in a browser). */
+export const deviceId = () => read('deviceId');
+export const deviceName = () => read('deviceName');
+/** The system share sheet (a WebView has no navigator.share). False when the app can't. */
+export const share = (text: string) => call('share', text);
+export const canChangeServer = () => !!native()?.changeServer;
+export const changeServer = () => call('changeServer');
 
 /** The app's details (version, update, photo access, mobile data uploads, points not sent yet), or null outside the app. */
 export function appInfo(): AppInfo | null {
@@ -149,3 +196,20 @@ export const setCellUpload = (on: boolean) => call('setCellUpload', on ? 'true' 
 export const allowPhotos = () => call('allowPhotos');
 export const shareLog = () => call('shareLog');
 export const installUpdate = () => call('installUpdate');
+
+// The entry screens' names (ui/entryBridge.ts), so that file can become
+// `export * from '../nativeApp'` at merge.
+export type TrackerUiStateName = TrackerPhase;
+export const appJoined = joined;
+export const appSignOut = signOut;
+export const appOpenSetup = openSetup;
+export function appDevice(): { id: string; name: string } | null {
+  const id = deviceId();
+  return id ? { id, name: deviceName() || 'Android phone' } : null;
+}
+export const appShare = share;
+export const appChangeServer = changeServer;
+export const appSetCellUpload = setCellUpload;
+export const appAllowPhotos = allowPhotos;
+export const appShareLog = shareLog;
+export const appInstallUpdate = installUpdate;

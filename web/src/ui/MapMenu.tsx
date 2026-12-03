@@ -44,7 +44,7 @@ export function MapMenu() {
       <div class="scrim clear" onClick={close} />
       <div class="map-menu glass" role="dialog" aria-label="Map">
         {st ? (
-          <button class="menu-open" onClick={() => update({ panel: 'runs' })}>
+          <button class="menu-open" onClick={() => update({ panel: 'status' })}>
             <span class="menu-open-ico"><IconLift size={19} /></span>
             <span class="menu-open-text">
               <b>{st.runs.filter((r) => r.open).length} of {st.runs.length} runs open</b>

@@ -12,17 +12,16 @@ import { useStore } from './common';
 import { Controls } from './Controls';
 import { MapMenu } from './MapMenu';
 import { MediaViewer } from './MediaViewer';
-import { StopConfirm, TopRecordCard } from './RecordCards';
+import { askToStop, StopConfirm, TopRecordCard } from './RecordCards';
 import { RiderSheet } from './RiderSheet';
 import { RunsLifts } from './RunsLifts';
 import { RidingNow, SaveOffer } from './Timeline';
 import { FollowBanner } from './Together';
 import { TrailCard } from './TrailCard';
-import { DayPicker, TopBar } from './TopBar';
+import { TopBar } from './TopBar';
 // Entry screens (web entry builder):
 import { GroupSheet } from './GroupSheet';
-import { Join } from './Join';
-import { YouSheet } from './YouSheet';
+import { EntryScreens } from './EntryScreens';
 
 function Notice() {
   const s = useStore();
@@ -71,7 +70,7 @@ export function App() {
   }, []);
   const s = useStore();
   // The run's band goes when its card does.
-  useEffect(() => { if (s.panel !== 'trail' && s.panel !== 'runs' && s.trail) { highlightTrail(null); update({ trail: null }); } }, [s.panel]);
+  useEffect(() => { if (s.panel !== 'trail' && s.panel !== 'status' && s.trail) { highlightTrail(null); update({ trail: null }); } }, [s.panel]);
   return (
     <>
       <TopBar />
@@ -90,14 +89,10 @@ export function App() {
       <StopConfirm />
       <MediaViewer />
 
-      {/* ---- Entry screens (web entry builder): mount sheets and screens here. ----
-          Panels they own: 'days', 'join', 'you', 'group', 'invite', 'watchmenu', 'summary'.
-          Map-side hooks: askToStop() (RecordCards), tellJoined()/tellSignedOut() (nativeApp). */}
-      <DayPicker />
-      <Join />
-      <YouSheet />
+      {/* Entry screens (the web entry builder's): joining, You, the day picker,
+          sharing, the watcher's menu, a day's summary. You's Stop asks first. */}
+      <EntryScreens onStop={askToStop} />
       <GroupSheet />
-      {/* ---- end of entry screens ---- */}
 
       <Toast />
     </>

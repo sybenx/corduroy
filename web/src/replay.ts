@@ -67,6 +67,8 @@ export function riderNow(id: string): RiderNow {
     }
     // Live speed from the server (0.8), else the last fix's.
     const look = lookOfLive(ls);
+    // Waiting (0.8): away from every mountain, so no dot; the strip says so.
+    if (look === 'waiting') return { pos: null, look, t: ls?.t ?? null, spd: null, alt: null, ls };
     return { pos, look, t, spd: look === 'riding' ? (ls?.speed_mps ?? ls?.fix?.spd ?? null) : null, alt: ls?.fix?.alt ?? (tr?.alt[tr.alt.length - 1] ?? null), ls };
   }
   const T = viewT();
