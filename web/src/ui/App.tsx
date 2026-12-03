@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
-import { fitPoints, fitResort, hasTerrain, map } from '../map/map';
+import { fitPoints, fitResort, hasTerrain, map, set3d, terrainAvailable } from '../map/map';
+import { setLook } from '../map/snow';
 import { riderNow } from '../replay';
 import { state, update } from '../store';
 import { Chat, unreadCount } from './Chat';
-import { useStore } from './common';
+import { useEscape, useStore } from './common';
 import { IconChat, IconCompass, IconMountain, IconPeople } from './icons';
 import { Join } from './Join';
 import { YouSheet } from './YouSheet';
@@ -13,9 +14,42 @@ import { RiderSheet } from './RiderSheet';
 import { BottomCard, RidingNow, SaveOffer } from './Timeline';
 import { DayPicker, TopBar } from './TopBar';
 
+/** The mountain button's chooser: Snow or Satellite, 3D, and the whole mountain. */
+function MapMenu({ close }: { close: () => void }) {
+  const s = useStore();
+  useEscape(close, true);
+  const hasImagery = !!s.pkg?.files.imagery;
+  const pick = (look: 'snow' | 'satellite') => setLook(map, s.pkg, look);
+  return (
+    <>
+      <div class="scrim clear" onClick={close} />
+      <div class="map-menu glass" role="dialog" aria-label="Map">
+        <div class="looks" role="radiogroup" aria-label="Map look">
+          <button role="radio" aria-checked={s.lookShown === 'snow'} class={`look look-snow${s.lookShown === 'snow' ? ' on' : ''}`} onClick={() => pick('snow')}>
+            <i aria-hidden="true" /><span>Snow</span>
+          </button>
+          <button role="radio" aria-checked={s.lookShown === 'satellite'} disabled={!hasImagery} class={`look look-sat${s.lookShown === 'satellite' ? ' on' : ''}`} onClick={() => pick('satellite')}>
+            <i aria-hidden="true" /><span>Satellite</span>
+          </button>
+        </div>
+        {!hasImagery && <p class="hint pad">This map has no satellite photos.</p>}
+        {terrainAvailable && (
+          <label class="toggle menu-row">
+            <span>3D</span>
+            <input type="checkbox" role="switch" checked={s.want3d} onChange={(e) => set3d((e.currentTarget as HTMLInputElement).checked)} />
+            <i aria-hidden="true" />
+          </label>
+        )}
+        <button class="menu-row whole" onClick={() => { close(); update({ following: false }); fitResort(); }}>Show the whole mountain</button>
+      </div>
+    </>
+  );
+}
+
 function Controls() {
   const s = useStore();
   const [view, setView] = useState({ bearing: 0, pitch: 0 });
+  const [mapMenu, setMapMenu] = useState(false);
   useEffect(() => {
     const on = () => setView({ bearing: map.getBearing(), pitch: map.getPitch() });
     map.on('rotate', on);
@@ -37,7 +71,8 @@ function Controls() {
   return (
     <div class="controls">
       <div class="ctl-group glass">
-        <button class="ctl" title="Whole mountain" aria-label="Show the whole mountain" onClick={() => { update({ following: false }); fitResort(); }}><IconMountain /></button>
+        <button class={`ctl${mapMenu ? ' on' : ''}`} title="Map" aria-label="Map: Snow or Satellite, 3D, whole mountain" aria-expanded={mapMenu}
+          onClick={() => setMapMenu(!mapMenu)}><IconMountain /></button>
         <button class="ctl" title="Everyone" aria-label="Show everyone" onClick={everyone}><IconPeople /></button>
       </div>
       <div class="ctl-group glass">
@@ -46,12 +81,7 @@ function Controls() {
           {unread > 0 && s.panel !== 'chat' && <span class="badge">{unread > 9 ? '9+' : unread}</span>}
         </button>
       </div>
-      {hasTerrain && (
-        <div class="ctl-group glass">
-          <button class="ctl ctl-text" aria-label="Switch between 3D and flat"
-            onClick={() => map.easeTo({ pitch: view.pitch > 5 ? 0 : 55, duration: 600, freezeElevation: true })}>{view.pitch > 5 ? '2D' : '3D'}</button>
-        </div>
-      )}
+      {mapMenu && <MapMenu close={() => setMapMenu(false)} />}
       {tilted && (
         <div class="ctl-group glass">
           <button class="ctl" aria-label="Face north" onClick={() => map.easeTo({ bearing: 0, pitch: hasTerrain ? view.pitch : 0, duration: 500, freezeElevation: true })}>

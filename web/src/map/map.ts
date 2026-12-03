@@ -5,6 +5,7 @@ import type { ResortPackage } from '../api';
 import { absUrl } from '../api';
 import { changed, state } from '../store';
 import { baseStyle } from './style';
+import { addContours, applyLook, remember3d, resetContours } from './snow';
 
 let protocolAdded = false;
 export let map: MLMap;
@@ -56,7 +57,10 @@ async function fetchGeo(url: string): Promise<FC> {
 
 export let resortBounds: maplibregl.LngLatBounds | null = null;
 let overviewBounds: maplibregl.LngLatBounds | null = null;
+/** 3D terrain is on (the package has heights and 3D is wanted). */
 export let hasTerrain = false;
+/** The package has heights, so 3D and contours are possible. */
+export let terrainAvailable = false;
 let userMoved = false;
 
 function boundsOf(fc: FC): maplibregl.LngLatBounds | null {
@@ -89,9 +93,11 @@ export function clearResort() {
   showing++;
   if (onTerrainData) { map.off('sourcedata', onTerrainData); onTerrainData = null; }
   if (hasTerrain || map.getTerrain()) map.setTerrain(null);
-  for (const id of ['hillshade', 'imagery']) if (map.getLayer(id)) map.removeLayer(id);
-  for (const id of ['terrain', 'imagery']) if (map.getSource(id)) map.removeSource(id);
+  for (const id of ['contours-label', 'contours', 'hillshade', 'imagery']) if (map.getLayer(id)) map.removeLayer(id);
+  for (const id of ['contours', 'terrain', 'imagery']) if (map.getSource(id)) map.removeSource(id);
+  resetContours();
   hasTerrain = false;
+  terrainAvailable = false;
   map.setPaintProperty('boundary-fill', 'fill-opacity', 1);
   map.setPaintProperty('bg', 'background-color', '#e8eaed');
   const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
@@ -99,6 +105,29 @@ export function clearResort() {
   resortBounds = null;
   overviewBounds = null;
   changed();
+}
+
+function turnTerrainOn() {
+  map.setTerrain({ source: 'terrain', exaggeration: 1.25 });
+  map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
+  hasTerrain = true;
+  changed();
+}
+
+/** 3D on or off, remembered on this device. Off is a flat map (still shaded). */
+export function set3d(on: boolean) {
+  remember3d(on);
+  if (!terrainAvailable || !map.getSource('terrain')) return;
+  if (on && !hasTerrain) {
+    const go = () => { turnTerrainOn(); map.easeTo({ pitch: 55, duration: 700, freezeElevation: true }); };
+    if (map.isSourceLoaded('terrain')) go();
+    else map.once('idle', go);
+  } else if (!on && hasTerrain) {
+    map.setTerrain(null);
+    hasTerrain = false;
+    changed();
+    map.easeTo({ pitch: 0, duration: 600 });
+  }
 }
 
 export async function showResort(pkg: ResortPackage) {
@@ -147,15 +176,16 @@ export async function showResort(pkg: ResortPackage) {
         'hillshade-accent-color': '#8090a8',
       },
     }, 'boundary-glow');
+    // Contour lines for the Snow look, from the same elevation tiles.
+    addContours(map, absUrl(dem.url), dem.encoding ?? 'mapbox', dem.maxzoom ?? 14);
+    terrainAvailable = true;
     const enable3d = () => {
       if (gen !== showing) return;
       if (hasTerrain || !map.isSourceLoaded('terrain')) return;
       map.off('sourcedata', onData);
       onTerrainData = null;
-      map.setTerrain({ source: 'terrain', exaggeration: 1.25 });
-      map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
-      hasTerrain = true;
-      changed();
+      if (!state.want3d) { changed(); return; }
+      turnTerrainOn();
       // Tilt into 3D once the heights under the camera are in, unless the
       // viewer has already moved the map.
       map.once('idle', () => { if (!userMoved) fitResort(true); });
@@ -165,6 +195,7 @@ export async function showResort(pkg: ResortPackage) {
     map.on('sourcedata', onData);
   }
 
+  applyLook(map, pkg);
   resortBounds = boundsOf(boundary) ?? new maplibregl.LngLatBounds(pkg.bbox.slice(0, 2) as [number, number], pkg.bbox.slice(2, 4) as [number, number]);
   // The overview frames the runs and lifts (what people look at), not the
   // whole boundary with its empty edges.

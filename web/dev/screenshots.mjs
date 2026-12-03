@@ -639,6 +639,67 @@ try {
     });
   }
 
+  if (want('snow')) {
+    // Snow or Satellite, 3D on or off, remembered; Snow works with no signal.
+    stopMock();
+    await startMock('3d');
+    const mapState = (page) => page.evaluate(() => {
+      const m = window.corduroyMap;
+      return { imagery: m.getLayoutProperty('imagery', 'visibility'), contours: m.querySourceFeatures('contours', { sourceLayer: 'contours' }).length, pitch: m.getPitch(), terrain: !!m.getTerrain() };
+    });
+    await session('phone', PHONE, '/', async (page, shot, ctx) => {
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 75_000 }).catch(() => {});
+      await page.locator('.ctl[title="Map"]').click();
+      await shot('map-menu', 400);
+      await page.locator('.look-snow').click();
+      await page.waitForFunction(() => window.corduroyMap.querySourceFeatures('contours', { sourceLayer: 'contours' }).length > 0, null, { timeout: 30_000, polling: 500 }).catch(() => {});
+      let st = await mapState(page);
+      ok(st.imagery === 'none' && st.contours > 0, `Snow: no imagery, contour lines from the terrain (${st.contours})`);
+      await page.keyboard.press('Escape');
+      await shot('snow-3d', 2500);
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.map-menu .toggle').click();
+      await page.waitForFunction(() => window.corduroyMap.getPitch() < 1 && !window.corduroyMap.getTerrain(), null, { timeout: 10_000 }).catch(() => {});
+      st = await mapState(page);
+      ok(st.pitch < 1 && !st.terrain, '3D off: a flat map');
+      await page.keyboard.press('Escape');
+      await shot('snow-2d', 2000);
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.look-sat').click();
+      await page.waitForTimeout(500);
+      st = await mapState(page);
+      ok(st.imagery === 'visible', 'Satellite: the photos are back');
+      await page.locator('.look-snow').click();
+      await page.keyboard.press('Escape');
+      // Remembered on this device, and Snow keeps working with no signal.
+      await page.waitForSelector('.toast:has-text("Map saved")', { timeout: 60_000 }).catch(() => {});
+      await ctx.setOffline(true);
+      await page.reload({ waitUntil: 'load' }).catch(() => {});
+      const back = await page.waitForFunction(() => {
+        const m = window.corduroyMap;
+        return m && m.getLayer('imagery') && m.getLayoutProperty('imagery', 'visibility') === 'none' && !m.getTerrain()
+          && m.querySourceFeatures('contours', { sourceLayer: 'contours' }).length > 0;
+      }, null, { timeout: 45_000, polling: 500 }).then(() => true, () => false);
+      ok(back, 'Snow and 3D off are remembered, and contours draw with no signal from the saved terrain');
+      await ctx.setOffline(false);
+    });
+    await session('desktop', DESKTOP, '/', async (page, shot) => {
+      await page.waitForFunction(() => window.corduroyMap.getPitch() > 40 && !window.corduroyMap.isMoving(), null, { polling: 250, timeout: 75_000 }).catch(() => {});
+      await page.locator('.ctl[title="Map"]').click();
+      await page.locator('.look-snow').click();
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => window.corduroyMap.querySourceFeatures('contours', { sourceLayer: 'contours' }).length > 0, null, { timeout: 30_000, polling: 500 }).catch(() => {});
+      await shot('snow-3d', 2500);
+    });
+    // A test area with no photos opens in Snow.
+    stopMock();
+    await startMock('full');
+    await session('phone', PHONE, '/', async (page) => {
+      await page.locator('.ctl[title="Map"]').click();
+      ok(await page.locator('.look-sat[disabled]').count() === 1 && await page.locator('.look-snow.on').count() === 1, 'no photos in the package: Snow, Satellite unavailable');
+    });
+  }
+
   if (want('boundary')) {
     stopMock();
     await startMock('boundary-only');

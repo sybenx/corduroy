@@ -43,6 +43,15 @@ Pages:
   resort has "Save map for offline", since there is no trip yet to save it
   automatically.
 
+- **Snow or Satellite**: the mountain button opens a small chooser: Snow
+  (no photos; white snow, hillshade lit from the northwest, contour lines
+  made in a web worker from the package's own Terrain-RGB tiles with
+  maplibre-contour, 20 m / 100 m or 50 ft / 250 ft up close, labels on the
+  bigger ones), Satellite (the package's photos), 3D on or off, and "Show
+  the whole mountain". Remembered on this device. Packages with no photos
+  open in Snow. Contours come from the saved terrain, so they draw with no
+  signal. `node dev/look-snow.mjs <server> "Vail"` takes read-only
+  screenshots of a real resort in Snow (only GETs pass through).
 - **Live is the right-hand end of the timeline.** The bottom card holds the
   time, the day's slider (chat and photo marks on it) and LIVE. The slider only
   moves when dragged. LIVE lights up when the view is in the past and jumps

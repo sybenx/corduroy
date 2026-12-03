@@ -13,6 +13,7 @@
 //   MOCK_RESORTS=1                      # only Juniper Ridge (default: three resorts)
 //   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
 import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
@@ -520,7 +521,11 @@ function send(res, type, data) {
 
 const PROXY = process.env.MOCK_PROXY ? new URL(process.env.MOCK_PROXY) : null;
 function proxy(req, res) {
-  const up = httpRequest({ host: PROXY.hostname, port: PROXY.port || 80, path: req.url, method: req.method, headers: { ...req.headers, host: PROXY.host } }, (r) => {
+  // Read-only use against a real server: only GET and HEAD pass through.
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+  const send = PROXY.protocol === 'https:' ? httpsRequest : httpRequest;
+  const { authorization, cookie, ...headers } = req.headers;
+  const up = send({ host: PROXY.hostname, port: PROXY.port || (PROXY.protocol === 'https:' ? 443 : 80), path: req.url, method: req.method, headers: { ...headers, host: PROXY.host } }, (r) => {
     res.writeHead(r.statusCode, r.headers);
     r.pipe(res);
   });
