@@ -32,6 +32,7 @@ import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.log.DebugLog
 import cc.aaro.corduroy.tracker.Health
 import cc.aaro.corduroy.tracker.Notifications
+import cc.aaro.corduroy.tracker.TrackerService
 import cc.aaro.corduroy.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
@@ -247,6 +248,12 @@ object Updater {
         }
         val state = Prefs(context).session().state
         val charging = charging(context)
+        if (TrackerService.instance != null && !state.active) {
+            // START is still finding where you are, or the day is closing: look again in a bit.
+            DebugLog.log("Update $name waits: the tracker is starting or finishing")
+            installSoon(context, delayMin = 2, needsCharger = false)
+            return false
+        }
         if (!UpdateRules.mayInstallNow(state, charging)) {
             DebugLog.log("Update $name waits: the tracker is ${state.name.lowercase()}")
             set(context, Status.WAITING_FOR_STOP, name)
