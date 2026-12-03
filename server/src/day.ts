@@ -1,6 +1,6 @@
 // GET /api/trips/{id}/days/{date}: everything the timeline needs for one day.
 import type { DB } from './db.js';
-import type { Day, DayStats, Event, LastSeen, Segment, Track } from './contract.js';
+import type { Day, DayCompare, DayStats, Event, LastSeen, Segment, Track } from './contract.js';
 import { eventView, lastSeenView, type EventRow, type Ingest, type LastSeenRow } from './ingest.js';
 import type { Filing } from './filing.js';
 import type { Store, TripRow } from './store.js';
@@ -88,6 +88,22 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
     on_snow_ms: onSnowMs(segsOf.get(s.rider_id) ?? []),
   }));
 
+  // Phone vs watch, for riders with both sources (0.8.4); same riders as `stats`.
+  const srcRows = db.prepare(`SELECT rider_id, src, stats, segments FROM source_days WHERE trip_id = @trip AND day = @day${rf}`).all(params) as Array<{
+    rider_id: string; src: number; stats: string; segments: string;
+  }>;
+  const sourceDay = (riderId: string, row: { stats: string; segments: string }) => {
+    const segs: Segment[] = (JSON.parse(row.segments) as Array<Omit<Segment, 'rider_id'>>).map((s) => ({ rider_id: riderId, ...s }));
+    const st = JSON.parse(row.stats) as Omit<DayStats, 'rider_id' | 'on_snow_ms'>;
+    return { stats: { rider_id: riderId, ...st, on_snow_ms: onSnowMs(segs) }, segments: segs };
+  };
+  const compare: DayCompare[] = [];
+  for (const s of stats) {
+    const phone = srcRows.find((r) => r.rider_id === s.rider_id && r.src === 0);
+    const watch = srcRows.find((r) => r.rider_id === s.rider_id && r.src === 1);
+    if (phone && watch) compare.push({ rider_id: s.rider_id, phone: sourceDay(s.rider_id, phone), watch: sourceDay(s.rider_id, watch) });
+  }
+
   // Segments and stats cover data up to the least-processed rider of the day.
   const withPoints = db.prepare(`SELECT DISTINCT rider_id FROM points WHERE trip_id = @trip AND day = @day${rf}`).all(params) as Array<{ rider_id: string }>;
   const until = new Map(statRows.map((s) => [s.rider_id, s.processed_until]));
@@ -109,6 +125,7 @@ export function buildDay(db: DB, store: Store, trip: TripRow, date: string, curs
     media: media.media,
     messages,
     stats,
+    compare,
     processed_until: processedUntil === Infinity ? 0 : processedUntil,
     media_zip_url: media.zipUrl,
   };

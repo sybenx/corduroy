@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hesh API
-  version: 0.8.3
+  version: 0.8.4
   summary: The one contract the server, Android app, iPhone tracker and web map all speak.
   description: |
     JSON over HTTPS. This file is the source of truth: change it first, then the code.
@@ -1945,6 +1945,27 @@ components:
             them shorter than 15 minutes (lift lines, regrouping). Longer stops,
             such as lunch, are left out.
 
+    SourceDay:
+      type: object
+      description: One source's own result for a rider-day (0.8.4), from that source's fixes only, with the same processing as the merged day.
+      required: [stats, segments]
+      properties:
+        stats: { $ref: "#/components/schemas/DayStats" }
+        segments: { type: array, items: { $ref: "#/components/schemas/Segment" } }
+
+    DayCompare:
+      type: object
+      description: A rider's day as the phone saw it and as the watch saw it (0.8.4).
+      required: [rider_id, phone, watch]
+      properties:
+        rider_id: { $ref: "#/components/schemas/Id" }
+        phone:
+          $ref: "#/components/schemas/SourceDay"
+          description: Phone fixes only (source 0).
+        watch:
+          $ref: "#/components/schemas/SourceDay"
+          description: Garmin fixes only (source 1).
+
     LiveActivity:
       type: object
       description: |
@@ -2038,6 +2059,17 @@ components:
           items: { $ref: "#/components/schemas/Id" }
         messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
         stats: { type: array, items: { $ref: "#/components/schemas/DayStats" } }
+        compare:
+          type: array
+          description: |
+            Phone vs watch (0.8.4). One entry per rider who has both phone
+            and Garmin fixes that day, each source processed on its own, so
+            the two can be compared side by side. `segments` and `stats`
+            above stay the merged result (the watch wins where both cover the
+            same time) and remain the default everywhere. Empty or absent
+            when no rider has both sources. With `since`, covers the same
+            riders as `stats`.
+          items: { $ref: "#/components/schemas/DayCompare" }
         last_seen:
           type: array
           description: Latest ping per rider. Only for today.
