@@ -16,7 +16,7 @@ describe('android release info', () => {
       writeFileSync(join(dir, 'android.json'), JSON.stringify({ version_code: 5, version_name: '0.3.2' }));
       const r = await androidRelease(dir);
       expect(r).toEqual({
-        version_code: 5, version_name: '0.3.2', url: '/corduroy.apk', bytes: bytes.length,
+        version_code: 5, version_name: '0.3.2', url: '/corduroy.apk?v=5', bytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex'),
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -531,7 +531,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
 
     s.get('/corduroy.apk', async (_req, reply) => {
       const p = join(cfg.apkDir, 'corduroy.apk');
-      if (!existsSync(p)) return reply.code(404).type('text/plain').send('The Android app is not here yet.');
+      if (!existsSync(p)) return reply.code(404).header('Cache-Control', 'no-store').type('text/plain').send('The Android app is not here yet.');
       const st = statSync(p);
       reply.header('Content-Type', 'application/vnd.android.package-archive');
       reply.header('Content-Length', String(st.size));

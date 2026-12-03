@@ -1929,7 +1929,7 @@ components:
       properties:
         version_code: { type: integer }
         version_name: { type: string }
-        url: { type: string, format: uri-reference, description: "Usually /corduroy.apk." }
+        url: { type: string, format: uri-reference, description: "A per-version link such as /corduroy.apk?v=5, so caches never hand out an older build." }
         bytes: { type: integer, format: int64 }
         sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
 

@@ -33,5 +33,5 @@ export async function androidRelease(apkDir: string): Promise<AndroidRelease> {
   const st = statSync(apk);
   const key = `${st.size}:${st.mtimeMs}`;
   if (!cache || cache.key !== key) cache = { key, sha256: await sha256Of(apk) };
-  return { version_code: info.version_code, version_name: info.version_name, url: '/corduroy.apk', bytes: st.size, sha256: cache.sha256 };
+  return { version_code: info.version_code, version_name: info.version_name, url: `/corduroy.apk?v=${info.version_code}`, bytes: st.size, sha256: cache.sha256 };
 }
