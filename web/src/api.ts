@@ -21,6 +21,7 @@ export type JoinScreen = S['JoinScreen'];
 export type JoinRequest = S['JoinRequest'];
 export type JoinResponse = S['JoinResponse'];
 export type ApiErrorBody = S['Error'];
+export type ResortSummary = S['ResortSummary'];
 
 /** Optional `?group=<id>` on the page URL is passed through to group-scoped reads. */
 export const groupId: string | null = new URLSearchParams(location.search).get('group');
@@ -68,6 +69,7 @@ export async function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', p
 
 export const api = {
   trips: () => getJson<{ trips: Trip[] }>(withGroup('/api/trips')),
+  resorts: () => getJson<{ resorts: ResortSummary[] }>('/api/resorts'),
   group: () => getJson<Group>(withGroup('/api/group')),
   me: () => getJson<Me>('/api/me'),
   trackerConfig: () => getJson<S['TrackerConfig']>('/api/tracker/config'),

@@ -2,7 +2,7 @@
 // say "Map saved" only once a reload with no signal would really work.
 import type { ResortPackage } from './api';
 import { keepTrying } from './retry';
-import { toast, update } from './store';
+import { changed, state, toast, update } from './store';
 
 let registration: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null);
 let primer: (() => Promise<unknown>) | null = null;
@@ -60,19 +60,37 @@ function whenControlled(timeoutMs = 20_000): Promise<boolean> {
   });
 }
 
-let saving: string | null = null;
+const inFlight = new Map<string, Promise<boolean>>();
+export const pkgKey = (pkg: ResortPackage) => `${pkg.resort.id}:${pkg.version}`;
+
+export function canSaveOffline(): boolean {
+  return 'caches' in window && window.isSecureContext && import.meta.env.PROD;
+}
+
+/** Whether this package version is already kept for offline use. */
+export async function checkSaved(pkg: ResortPackage): Promise<boolean> {
+  if (!canSaveOffline()) return false;
+  const name = `corduroy-pkg-${pkg.resort.id}-${pkg.version}`;
+  if (!(await caches.keys()).includes(name)) return false;
+  const yes = !!(await (await caches.open(name)).match(new URL(pkg.files.boundary.url, location.href).href));
+  if (yes) { state.savedPackages.add(pkgKey(pkg)); changed(); }
+  return yes;
+}
 
 /**
  * Keep every file of this package (whole) in `corduroy-pkg-<resort>-<version>`,
  * fetched from the page (a long download inside a worker message can be cut
- * short). Older versions of the same resort are dropped.
+ * short). Older versions of the same resort are dropped. Says "Map saved"
+ * once a reload with no signal would really work. Used automatically for
+ * the shown trip's resort, and by "Save map for offline" before any trip.
  */
-export function cachePackage(pkg: ResortPackage) {
-  if (!('caches' in window) || !window.isSecureContext || !import.meta.env.PROD) return;
+export function cachePackage(pkg: ResortPackage, opts: { announce?: boolean } = {}): Promise<boolean> {
+  if (!canSaveOffline()) return Promise.resolve(false);
   const name = `corduroy-pkg-${pkg.resort.id}-${pkg.version}`;
-  if (saving === name) return;
-  saving = name;
-  void (async () => {
+  const running = inFlight.get(name);
+  if (running) return running;
+  const job = (async () => {
+    update({ saving: pkgKey(pkg) });
     const urls = Object.values(pkg.files).filter(Boolean).map((f) => new URL(f!.url, location.href).href);
     urls.push(new URL(`/api/resorts/${pkg.resort.id}/package`, location.href).href);
     let fetched = 0;
@@ -86,17 +104,29 @@ export function cachePackage(pkg: ResortPackage) {
         fetched++;
       }
       return true;
-    }, { label: 'save package', stillWanted: () => saving === name });
-    if (!done) return;
+    }, { label: 'save package' });
+    if (!done) return false;
     for (const k of await caches.keys()) {
       if (k.startsWith(`corduroy-pkg-${pkg.resort.id}-`) && k !== name) await caches.delete(k);
     }
     try { await navigator.storage?.persist?.(); } catch { /* fine */ }
-    // The trip, chat and day were fetched before the worker was in charge;
+    // The trips, chat and day were fetched before the worker was in charge;
     // fetch them again through it so a reload with no signal has them too.
-    if (!(await whenControlled())) return;
-    try { await primer?.(); } catch { return; }
-    if (!(await saveShell())) return;
-    if (fetched > 0) toast('Map saved. It works without signal now.');
-  })();
+    if (!(await whenControlled())) return false;
+    try { await primer?.(); } catch { return false; }
+    if (!(await saveShell())) return false;
+    state.savedPackages.add(pkgKey(pkg));
+    // Said when asked for, or the first time a map is kept on this device;
+    // later trips at other resorts are saved quietly.
+    let first = true;
+    try { first = !localStorage.getItem('corduroy.savedOnce'); localStorage.setItem('corduroy.savedOnce', '1'); } catch { /* fine */ }
+    if (opts.announce || (fetched > 0 && first)) toast('Map saved. It works without signal now.');
+    return true;
+  })().finally(() => {
+    inFlight.delete(name);
+    if (state.saving === pkgKey(pkg)) update({ saving: null });
+    else changed();
+  });
+  inFlight.set(name, job);
+  return job;
 }

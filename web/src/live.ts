@@ -6,19 +6,20 @@ import { getToken, onTokenChange } from './auth';
 import { LiveStream } from './stream';
 import { changed, mergeTrack, serverNow, state, update, type ChatItem } from './store';
 import { refitIfUntouched, showResort } from './map/map';
-import { cachePackage, setPrimer } from './offline';
+import { cachePackage, checkSaved, setPrimer } from './offline';
 import { keepTrying } from './retry';
 import { localDate, tripDays } from './time';
 
 export { localDate };
 
+/** Trips build themselves from ride days: newest first. */
+function newestFirst(trips: Trip[]): Trip[] {
+  return [...trips].sort((a, b) => b.end_date.localeCompare(a.end_date) || b.start_date.localeCompare(a.start_date));
+}
+
+/** The group's current trip if anyone rode today, else the most recent one. */
 function pickTrip(trips: Trip[]): Trip | null {
-  return (
-    trips.find((t) => t.status === 'current') ??
-    [...trips].filter((t) => t.status === 'upcoming').sort((a, b) => a.start_date.localeCompare(b.start_date))[0] ??
-    trips[0] ??
-    null
-  );
+  return trips.find((t) => t.status === 'current') ?? newestFirst(trips)[0] ?? null;
 }
 
 // The last trip list, so the map opens with no signal even where the
@@ -40,13 +41,17 @@ function refreshDays() {
   if (!trip) return;
   const today = todayOf(trip);
   state.today = today;
-  state.days = tripDays(trip.start_date, trip.end_date, today);
+  // Ride days only (rest days are left out). Someone riding today makes
+  // today a ride day even before the trip list says so.
+  const days = new Set(trip.days ?? tripDays(trip.start_date, trip.end_date, today));
+  if (trip.status === 'current') days.add(today);
+  state.days = [...days].sort();
 }
 
 let resortShown: string | null = null;
-async function useTrip(trip: Trip) {
+async function useTrip(trip: Trip, date?: string) {
   const same = state.trip?.id === trip.id;
-  update({ trip, phase: 'ready' });
+  update({ trip, phase: 'ready', lookResort: null });
   refreshDays();
   if (resortShown !== trip.resort.id) {
     const id = trip.resort.id;
@@ -57,15 +62,85 @@ async function useTrip(trip: Trip) {
       if (resortShown !== id) return;
       update({ pkg });
       await showResort(pkg);
-      cachePackage(pkg);
+      void cachePackage(pkg);
     }, { label: 'resort package', stillWanted: () => resortShown === id });
   }
-  if (!same || !state.date) {
-    // Today when it is a trip day, else the trip's last day so far.
+  if (date && date !== state.date) void showDay(date);
+  else if (!same || !state.date) {
+    // Today when someone rode today, else the trip's last ride day.
     const today = state.today!;
-    const date = state.days.includes(today) ? today : state.days[state.days.length - 1] ?? today;
-    void showDay(date);
+    const d = state.days.includes(today) ? today : state.days[state.days.length - 1] ?? today;
+    void showDay(d);
   }
+}
+
+/** Show a trip (and day) the viewer picked; the live stream won't switch away from it. */
+export function openTrip(t: Trip, date?: string) {
+  state.userPickedTrip = true;
+  if (state.trip?.id !== t.id) state.trip = null;
+  void useTrip(t, date);
+}
+
+// ---------------------------------------------------------------- trips list
+
+function setTrips(trips: Trip[]) {
+  saveTrips(trips);
+  state.trips = newestFirst(trips);
+  // Keep the shown trip's days fresh (a new ride day appears as people ride).
+  const shown = state.trip && state.trips.find((t) => t.id === state.trip!.id);
+  if (shown) { state.trip = shown; refreshDays(); }
+  changed();
+}
+
+let tripsTimer: number | null = null;
+/** Fetch the trip list again (a new ride day or a whole new trip may be there). */
+export function refreshTripsSoon(delay = 1500) {
+  if (tripsTimer !== null) return;
+  tripsTimer = window.setTimeout(async () => {
+    tripsTimer = null;
+    try {
+      const { trips } = await api.trips();
+      setTrips(trips);
+      const cur = state.trips.find((t) => t.status === 'current');
+      if (!state.trip) {
+        const t = pickTrip(state.trips);
+        if (t) void useTrip(t);
+      } else if (cur && cur.id !== state.trip.id && !state.userPickedTrip) {
+        // Riding started at another resort, or a new trip began: follow it.
+        state.trip = null;
+        void useTrip(cur);
+      }
+    } catch (e) {
+      console.warn('trips', e);
+    }
+  }, delay);
+}
+
+// ---------------------------------------------------------------- no trips yet
+
+/** Before any trip: show a resort to look around (the only one, or the picked one). */
+export async function lookAtResort(id: string) {
+  update({ lookResort: id });
+  try { localStorage.setItem('corduroy.lookResort', id); } catch { /* fine */ }
+  const pkg = await keepTrying(() => api.pkg(id), { label: 'resort package', stillWanted: () => state.lookResort === id && !state.trip });
+  if (!pkg || state.lookResort !== id || state.trip) return;
+  resortShown = id;
+  update({ pkg });
+  await showResort(pkg);
+  void checkSaved(pkg);
+}
+
+async function showEmptyState() {
+  update({ phase: 'no-trip' });
+  const res = await keepTrying(() => api.resorts(), { label: 'resorts', stillWanted: () => !state.trip });
+  if (!res || state.trip) return;
+  const resorts = [...res.resorts].sort((a, b) => a.name.localeCompare(b.name));
+  update({ resorts });
+  // The resort looked at last time (maybe saved for no signal), else the first.
+  let last: string | null = null;
+  try { last = localStorage.getItem('corduroy.lookResort'); } catch { /* fine */ }
+  const first = resorts.find((r) => r.id === last) ?? resorts[0];
+  if (first && !state.lookResort) void lookAtResort(first.id);
 }
 
 function upsertMedia(m: Media) {
@@ -177,6 +252,14 @@ export async function reloadDay() {
 
 /** Back to the right-hand end of today. */
 export function goLive() {
+  // Looking at another trip while one is on today: back to that one.
+  const cur = state.trips.find((t) => t.status === 'current');
+  if (cur && state.trip?.id !== cur.id) {
+    state.userPickedTrip = false;
+    state.trip = null;
+    void useTrip(cur);
+    return;
+  }
   if (state.today && state.date !== state.today && state.days.includes(state.today)) void showDay(state.today);
   else update({ viewTime: null });
 }
@@ -219,7 +302,11 @@ function onEvent(e: StreamEvent) {
       if (e.riders) { for (const r of e.riders) state.riders.set(r.id, r); }
       if (e.last_seen) { state.lastSeen.clear(); for (const ls of e.last_seen) state.lastSeen.set(ls.rider_id, ls); }
       snapshots++;
-      if (e.trip) void useTrip(e.trip);
+      // The group's current trip, unless the viewer picked another to look at.
+      if (e.trip && (!state.userPickedTrip || !state.trip || state.trip.id === e.trip.id)) {
+        if (!state.trips.some((t) => t.id === e.trip!.id)) refreshTripsSoon(0);
+        void useTrip(e.trip);
+      }
       // After a reconnect we may have missed pings, chat and photos.
       if (snapshots > 1) { topUpSoon(300); void loadNewMessages(); }
       changed();
@@ -267,6 +354,8 @@ function onEvent(e: StreamEvent) {
     }
     case 'day_updated': {
       if (state.trip && e.trip_id === state.trip.id && e.date === state.date) topUpSoon();
+      // A new ride day, or a whole new trip, may have appeared.
+      refreshTripsSoon();
       break;
     }
   }
@@ -343,7 +432,8 @@ export async function startLive() {
   // The stream's snapshot names the current trip; the trip list covers the
   // time before it arrives and days with no current trip.
   setPrimer(() => Promise.all([
-    api.trips().then((r) => saveTrips(r.trips)),
+    api.trips().then((r) => setTrips(r.trips)),
+    api.resorts(),
     api.messages(),
     api.group(),
     getToken() ? api.me() : null,
@@ -352,20 +442,19 @@ export async function startLive() {
   ]));
   const res = await keepTrying(() => api.trips(), {
     label: 'trips',
-    stillWanted: () => !state.trip,
     onFail: () => {
       if (state.trip) return;
       const saved = savedTrips();
       const t = saved && pickTrip(saved);
-      if (t) void useTrip(t);
+      if (t) { state.trips = newestFirst(saved); void useTrip(t); }
       else update({ phase: 'error' });
     },
   });
-  if (res) saveTrips(res.trips);
+  if (res) setTrips(res.trips);
   if (res && !state.trip) {
     const t = pickTrip(res.trips);
     if (t) await useTrip(t);
-    else update({ phase: 'no-trip' });
+    else void showEmptyState();
   }
 
   // Roll over to the next day at local midnight; refresh "x min ago" labels.

@@ -81,6 +81,26 @@ function tileOpts(file: PackageFile) {
   };
 }
 
+let showing = 0;
+let onTerrainData: ((e: maplibregl.MapSourceDataEvent) => void) | null = null;
+
+/** Take the shown resort off the map (another trip, or no trip at all). */
+export function clearResort() {
+  showing++;
+  if (onTerrainData) { map.off('sourcedata', onTerrainData); onTerrainData = null; }
+  if (hasTerrain || map.getTerrain()) map.setTerrain(null);
+  for (const id of ['hillshade', 'imagery']) if (map.getLayer(id)) map.removeLayer(id);
+  for (const id of ['terrain', 'imagery']) if (map.getSource(id)) map.removeSource(id);
+  hasTerrain = false;
+  map.setPaintProperty('boundary-fill', 'fill-opacity', 1);
+  map.setPaintProperty('bg', 'background-color', '#e8eaed');
+  const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+  for (const id of ['boundary', 'runs', 'lifts', 'stations']) (map.getSource(id) as GeoJSONSource | undefined)?.setData(empty);
+  resortBounds = null;
+  overviewBounds = null;
+  changed();
+}
+
 export async function showResort(pkg: ResortPackage) {
   await whenLoaded();
   const [boundary, runs, lifts] = await Promise.all([
@@ -88,6 +108,9 @@ export async function showResort(pkg: ResortPackage) {
     fetchGeo(pkg.files.runs.url),
     fetchGeo(pkg.files.lifts.url),
   ]);
+  // Switching resorts: drop the old one's terrain and imagery first.
+  if (resortBounds) clearResort();
+  const gen = ++showing;
   (map.getSource('boundary') as GeoJSONSource).setData(boundary);
   (map.getSource('runs') as GeoJSONSource).setData(runs);
   (map.getSource('lifts') as GeoJSONSource).setData(lifts);
@@ -125,8 +148,10 @@ export async function showResort(pkg: ResortPackage) {
       },
     }, 'boundary-glow');
     const enable3d = () => {
+      if (gen !== showing) return;
       if (hasTerrain || !map.isSourceLoaded('terrain')) return;
       map.off('sourcedata', onData);
+      onTerrainData = null;
       map.setTerrain({ source: 'terrain', exaggeration: 1.25 });
       map.setSky({ 'sky-color': '#cfe0f3', 'horizon-color': '#eef3f8', 'fog-color': '#eef1f5', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85, 'atmosphere-blend': 0.6 });
       hasTerrain = true;
@@ -136,6 +161,7 @@ export async function showResort(pkg: ResortPackage) {
       map.once('idle', () => { if (!userMoved) fitResort(true); });
     };
     const onData = (e: maplibregl.MapSourceDataEvent) => { if (e.sourceId === 'terrain') enable3d(); };
+    onTerrainData = onData;
     map.on('sourcedata', onData);
   }
 
@@ -144,7 +170,7 @@ export async function showResort(pkg: ResortPackage) {
   // whole boundary with its empty edges.
   const content = boundsOf({ type: 'FeatureCollection', features: [...runs.features, ...lifts.features] });
   overviewBounds = content;
-  fitResort(false);
+  fitResort(gen > 1);
 }
 
 /** Once the day's tracks arrive, frame them if the viewer hasn't moved the map. */

@@ -3,7 +3,9 @@
 // today is live.
 import { useRef, useState } from 'preact/hooks';
 import type { Rider } from '../api';
-import { goLive } from '../live';
+import { goLive, lookAtResort } from '../live';
+import { cachePackage, canSaveOffline, pkgKey } from '../offline';
+import { IconDownload } from './icons';
 import { focusOn } from '../map/map';
 import { dayRange, riderNow, ridingNowCount, type Look } from '../replay';
 import { isLive, state, update, viewT } from '../store';
@@ -113,8 +115,38 @@ function RiderStrip() {
   );
 }
 
+/** No trips yet: a calm word, a resort to look around, and saving it for no signal. */
+function EmptyCard() {
+  const s = state;
+  const pkg = s.pkg && s.pkg.resort.id === s.lookResort ? s.pkg : null;
+  const saved = !!pkg && s.savedPackages.has(pkgKey(pkg));
+  const saving = !!pkg && s.saving === pkgKey(pkg);
+  return (
+    <section class="card glass empty" aria-label="Nothing yet">
+      <div class="empty-body">
+        <p class="empty-text"><b>Nothing yet.</b> Tap START on your phone at the resort and it shows up here.</p>
+        {s.resorts.length > 1 && (
+          <div class="resort-chips" role="radiogroup" aria-label="Look around a resort">
+            {s.resorts.map((r) => (
+              <button key={r.id} role="radio" aria-checked={r.id === s.lookResort} class={`rchip${r.id === s.lookResort ? ' on' : ''}`} onClick={() => void lookAtResort(r.id)}>
+                {r.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {pkg && canSaveOffline() && (
+          <button class={`btn wide save-offline${saved ? ' done' : ''}`} disabled={saved || saving} onClick={() => void cachePackage(pkg, { announce: true })}>
+            <IconDownload size={18} /> {saved ? 'Map saved for no signal' : saving ? 'Saving map' : 'Save map for offline'}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function BottomCard() {
   const s = useStore();
+  if (s.phase === 'no-trip') return <EmptyCard />;
   if (s.phase !== 'ready' || !s.date) return <div class="card glass"><RiderStrip /></div>;
   const [lo, hi] = dayRange();
   const today = s.date === s.today;
@@ -131,7 +163,7 @@ export function BottomCard() {
           <button
             class={`live-btn${live ? '' : ' is-lit'}`}
             onClick={goLive}
-            disabled={live || !s.today || !s.days.includes(s.today)}
+            disabled={live || !((s.today && s.days.includes(s.today)) || s.trips.some((t) => t.status === 'current'))}
             aria-label={live ? 'Showing live' : 'Back to live'}
           >
             <i />LIVE
@@ -149,7 +181,8 @@ export function BottomCard() {
 export function RidingNow() {
   const s = useStore();
   const live = isLive() && s.date === s.today;
-  if (live || s.phase !== 'ready' || !s.today || !s.days.includes(s.today)) return null;
+  const rodeToday = (s.today && s.days.includes(s.today)) || s.trips.some((t) => t.status === 'current');
+  if (live || s.phase !== 'ready' || !rodeToday) return null;
   const n = ridingNowCount();
   return (
     <button class="banner glass" onClick={goLive}>

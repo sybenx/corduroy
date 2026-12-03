@@ -1,5 +1,5 @@
 // App state: one plain object, change listeners batched per animation frame.
-import type { DayStats, Event, LastSeen, Media, Me, Message, ResortPackage, Rider, Segment, Track, Trip } from './api';
+import type { DayStats, Event, LastSeen, Media, Me, Message, ResortPackage, ResortSummary, Rider, Segment, Track, Trip } from './api';
 import type { StreamStatus } from './stream';
 
 export interface RiderTrack {
@@ -22,6 +22,16 @@ export interface ChatItem extends Message {
 export interface State {
   phase: Phase;
   trip: Trip | null;
+  /** every trip of the group, newest first (trips build themselves from ride days) */
+  trips: Trip[];
+  /** the viewer picked the shown trip; the live stream doesn't switch it back */
+  userPickedTrip: boolean;
+  /** with no trips yet: the resorts to look around, and the one shown */
+  resorts: ResortSummary[];
+  lookResort: string | null;
+  /** resort package versions kept for offline use ("resortId:version") */
+  savedPackages: Set<string>;
+  saving: string | null;
   pkg: ResortPackage | null;
   /** the day being shown (resort-local date) */
   date: string | null;
@@ -68,6 +78,12 @@ function readNum(key: string): number {
 export const state: State = {
   phase: 'loading',
   trip: null,
+  trips: [],
+  userPickedTrip: false,
+  resorts: [],
+  lookResort: null,
+  savedPackages: new Set(),
+  saving: null,
   pkg: null,
   date: null,
   today: null,

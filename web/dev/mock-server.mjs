@@ -9,6 +9,8 @@
 //   MOCK_SCENARIO=3d                    # adds made-up terrain and imagery
 //   MOCK_PING_MS=2000                   # how often riding riders ping (real: 45 s)
 //   MOCK_STEP_MS=1000                   # track density (default one fix every 3 s)
+//   MOCK_TRIPS=none                     # no trips yet (the "Nothing yet" screen)
+//   MOCK_RESORTS=1                      # only Juniper Ridge (default: three resorts)
 //   MOCK_PROXY=http://host:port         # serve dist/, but pass /api and /packages to a real server
 import { createServer, request as httpRequest } from 'node:http';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
@@ -253,9 +255,39 @@ function addDays(date, n) {
   return d.toISOString().slice(0, 10);
 }
 const resort = { id: RESORT_ID, name: 'Juniper Ridge', timezone: TZ, lifts_close: '16:00', buffer_m: 200, package_version: 'dev-1' };
-function trip() {
+// Two more made-up resorts with only a boundary, elsewhere in the backcountry.
+const OTHER_RESORTS = process.env.MOCK_RESORTS === '1' ? [] : [
+  { id: '6f1c1b1e-1a2b-4c3d-8e9f-0000000000a2', name: 'Cedar Basin', timezone: TZ, lifts_close: '16:00', buffer_m: 200, package_version: 'dev-1', shift: [0.62, -0.21] },
+  { id: '6f1c1b1e-1a2b-4c3d-8e9f-0000000000a3', name: 'Silver Fork', timezone: TZ, lifts_close: '15:30', buffer_m: 200, package_version: 'dev-1', shift: [-0.48, 0.33] },
+];
+const RESORTS = [resort, ...OTHER_RESORTS.map(({ shift, ...r }) => r)];
+const resortById = (id) => RESORTS.find((r) => r.id === id);
+
+// Trips build themselves from ride days (contract 0.5): the simulated trip
+// (yesterday and today here) and an older one at Cedar Basin.
+const OLD_TRIP_ID = '6f1c1b1e-1a2b-4c3d-8e9f-0000000000b2';
+const TRIPS = process.env.MOCK_TRIPS === 'none' ? [] : (() => {
   const today = localDate(Date.now());
-  return { id: TRIP_ID, group_id: GROUP_ID, resort, start_date: addDays(today, -1), end_date: addDays(today, 3), status: 'current' };
+  const list = [{ id: TRIP_ID, resort_id: RESORT_ID, days: [addDays(today, -1), today] }];
+  if (OTHER_RESORTS.length) list.push({ id: OLD_TRIP_ID, resort_id: OTHER_RESORTS[0].id, days: [addDays(today, -10), addDays(today, -9)] });
+  return list;
+})();
+function tripOut(t) {
+  const today = localDate(Date.now());
+  return {
+    id: t.id, group_id: GROUP_ID, resort: resortById(t.resort_id), start_date: t.days[0], end_date: t.days[t.days.length - 1],
+    days: t.days, status: t.days.includes(today) ? 'current' : 'past',
+  };
+}
+/** The simulated trip (the one with tracks). */
+function trip() {
+  const t = TRIPS.find((x) => x.id === TRIP_ID);
+  return t ? tripOut(t) : null;
+}
+const currentTrip = () => TRIPS.map(tripOut).find((t) => t.status === 'current');
+function otherBoundary(r) {
+  const ring = BOUNDARY[0].map(([x, y]) => [+(x + r.shift[0]).toFixed(5), +(y + r.shift[1]).toFixed(5)]);
+  return JSON.stringify(fc([{ type: 'Feature', properties: { name: r.name }, geometry: { type: 'Polygon', coordinates: [ring] } }]));
 }
 const group = { id: GROUP_ID, name: 'The Test Crew', riders: RIDERS };
 
@@ -494,9 +526,10 @@ const server = createServer(async (req, res) => {
   }
   if (CONTROL.slowMs && p.startsWith('/api/') && p !== '/api/stream') await new Promise((r) => setTimeout(r, CONTROL.slowMs));
   try {
-    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.2.3' });
+    if (p === '/api/health') return json(res, 200, { ok: true, version: '0.5.1' });
     if (p === '/api/group') return json(res, 200, group);
-    if (p === '/api/trips') return json(res, 200, { trips: [trip()] });
+    if (p === '/api/trips') return json(res, 200, { trips: TRIPS.map(tripOut).sort((a, b) => b.end_date.localeCompare(a.end_date)) });
+    if (p === '/api/resorts') return json(res, 200, { resorts: RESORTS });
     if (p === '/api/me') {
       const who = riderFor(req);
       if (!who) return err(res, 401, 'unauthorized', 'no token');
@@ -521,6 +554,25 @@ const server = createServer(async (req, res) => {
         files, attribution: ['© OpenStreetMap contributors'],
       });
     }
+    let pm = p.match(/^\/api\/resorts\/([^/]+)\/package$/);
+    const other = pm && OTHER_RESORTS.find((r) => r.id === pm[1]);
+    if (other) {
+      const body = otherBoundary(other);
+      const empty = JSON.stringify(fc([]));
+      const f = (k, b) => ({ url: `/packages/${other.id}/${k}.geojson?v=dev-1`, bytes: Buffer.byteLength(b), sha256: createHash('sha256').update(b).digest('hex') });
+      return json(res, 200, {
+        resort: resortById(other.id), version: 'dev-1', built_at: START,
+        bbox: [-113.1318 + other.shift[0], 47.1849 + other.shift[1], -113.0742 + other.shift[0], 47.2165 + other.shift[1]], center: [-113.103 + other.shift[0], 47.2007 + other.shift[1]],
+        files: { boundary: f('boundary', body), runs: f('runs', empty), lifts: f('lifts', empty) }, attribution: [],
+      });
+    }
+    if (pm && pm[1] !== RESORT_ID) return err(res, 404, 'not_found', 'no such resort');
+    pm = p.match(/^\/packages\/([^/]+)\/(boundary|runs|lifts)\.geojson$/);
+    const otherPkg = pm && OTHER_RESORTS.find((r) => r.id === pm[1]);
+    if (otherPkg) {
+      res.writeHead(200, { 'content-type': 'application/geo+json' });
+      return res.end(pm[2] === 'boundary' ? otherBoundary(otherPkg) : JSON.stringify(fc([])));
+    }
     let m = p.match(/^\/packages\/([^/]+)\/(terrain|imagery)\.pmtiles$/);
     if (m && tiles && m[1] === RESORT_ID) return sendRange(req, res, tiles[m[2]]);
     m = p.match(/^\/packages\/([^/]+)\/(boundary|runs|lifts)\.geojson$/);
@@ -530,7 +582,12 @@ const server = createServer(async (req, res) => {
     }
     m = p.match(/^\/api\/trips\/([^/]+)\/days\/(\d{4}-\d{2}-\d{2})$/);
     if (m) {
-      if (m[1] !== TRIP_ID) return err(res, 404, 'not_found', 'no such trip');
+      const tr = TRIPS.find((x) => x.id === m[1]);
+      if (!tr) return err(res, 404, 'not_found', 'no such trip');
+      if (m[1] !== TRIP_ID) {
+        // An older trip with no simulated tracks: an empty day.
+        return json(res, 200, { trip: tripOut(tr), date: m[2], cursor: String(Date.now()), riders: RIDERS, tracks: [], segments: [], events: [], media: [], messages: [], stats: [], processed_until: Date.now(), media_zip_url: null });
+      }
       return json(res, 200, day(m[2], url.searchParams.get('since'), req));
     }
     m = p.match(/^\/api\/trips\/([^/]+)\/days\/(\d{4}-\d{2}-\d{2})\/media\.zip$/);
@@ -585,7 +642,8 @@ const server = createServer(async (req, res) => {
       const who = riderFor(req);
       if (!who) return err(res, 401, 'unauthorized', 'no token');
       return json(res, 200, {
-        rider_id: who, server_time: Date.now(), trip: trip(), boundary: boundaryGeo.features[0].geometry,
+        rider_id: who, server_time: Date.now(), ...(currentTrip() ? { trip: currentTrip() } : {}),
+        resorts: [{ resort, boundary: boundaryGeo.features[0].geometry }, ...OTHER_RESORTS.map((r) => ({ resort: resortById(r.id), boundary: JSON.parse(otherBoundary(r)).features[0].geometry }))],
         tunables: { fix_interval_ms: 1000, pause_after_still_s: 120, outside_stop_s: 300, outside_min_accuracy_m: 50, day_over_after_min: 90, live_interval_s: 45, stale_after_s: 180, battery_low_pct: 20, battery_low_fix_interval_ms: 30000, battery_stop_pct: 10, jump_min_airtime_ms: 250, batch_max_points: 3600, max_chunk_bytes: 8388608 },
       });
     }
@@ -610,7 +668,8 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/api/stream') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-      send(res, 'snapshot', { server_time: Date.now(), trip: trip(), riders: RIDERS, last_seen: simulated().map((r) => lastSeen(r.id)) });
+      const cur = currentTrip();
+      send(res, 'snapshot', { server_time: Date.now(), ...(cur ? { trip: cur } : {}), riders: RIDERS, last_seen: cur && cur.id === TRIP_ID ? simulated().map((r) => lastSeen(r.id)) : [] });
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return;

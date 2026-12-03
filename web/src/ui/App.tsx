@@ -63,9 +63,6 @@ function Controls() {
 
 function Notice() {
   const s = useStore();
-  if (s.phase === 'no-trip') {
-    return <div class="notice glass"><h2>No trip yet</h2><p>The map fills in as soon as a trip starts.</p></div>;
-  }
   if (s.phase === 'error') {
     return <div class="notice glass"><h2>Can't reach the map</h2><p>Check the connection. It will keep trying.</p></div>;
   }
