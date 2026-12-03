@@ -275,7 +275,7 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
                         starting -> "Finding where you are"
                         tracking && s.resortName.isNotBlank() -> "${if (s.state == TrackerState.PAUSED) "Paused" else "Recording"} at ${s.resortName}"
                         tracking -> "Recording"
-                        else -> "Records your day on its own"
+                        else -> ""
                     },
                     live = s.state == TrackerState.RIDING && !interrupted,
                     paused = s.state == TrackerState.PAUSED,
@@ -289,7 +289,7 @@ fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
                 }
                 BigButton(
                     label = "MAPS",
-                    sub = "Everyone on the mountain",
+                    sub = "",
                     live = false,
                     paused = false,
                     container = Mist,
@@ -353,7 +353,7 @@ private fun BigButton(
         modifier = modifier
             .clip(RoundedCornerShape(28.dp))
             .clickable(enabled = enabled, onClickLabel = a11y, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "$a11y. $sub" },
+            .semantics { contentDescription = if (sub.isEmpty()) a11y else "$a11y. $sub" },
         color = container,
         contentColor = content,
         shape = RoundedCornerShape(28.dp),
@@ -364,6 +364,7 @@ private fun BigButton(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(label, fontSize = 64.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+            if (sub.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (live || paused) {
@@ -371,6 +372,7 @@ private fun BigButton(
                     Spacer(Modifier.size(8.dp))
                 }
                 Text(sub, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             }
         }
     }
