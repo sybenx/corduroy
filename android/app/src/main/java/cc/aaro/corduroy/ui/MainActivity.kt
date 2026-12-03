@@ -118,7 +118,12 @@ fun App() {
             BackHandler { screen = "home" }
             key(mapPath) { MapScreen(path = mapPath, onClose = { screen = "home" }) }
         }
-        else -> HomeScreen(onMaps = { mapPath = "/"; screen = "map" }, onLeave = { screen = "join" })
+        "you" -> YouScreen(onBack = { screen = "home" }, onLeave = { screen = "join" })
+        else -> HomeScreen(
+            onMaps = { mapPath = "/"; screen = "map" },
+            onYou = { screen = "you" },
+            onJoinAgain = { screen = "join" },
+        )
     }
 }
 

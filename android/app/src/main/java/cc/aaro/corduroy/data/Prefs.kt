@@ -39,6 +39,19 @@ class Prefs(context: Context) {
         get() = p.getString("groupName", null)
         set(v) = p.edit().putString("groupName", v).apply()
 
+    var groupId: String?
+        get() = p.getString("groupId", null)
+        set(v) = p.edit().putString("groupId", v).apply()
+
+    var avatarUrl: String?
+        get() = p.getString("avatarUrl", null)
+        set(v) = p.edit().putString("avatarUrl", v).apply()
+
+    /** The group's palette as the join screen showed it, comma separated; null on phones that joined before it was kept. */
+    var palette: List<String>?
+        get() = p.getString("palette", null)?.split(',')?.filter { it.isNotBlank() }
+        set(v) = p.edit().putString("palette", v?.joinToString(",")).apply()
+
     /** Generated once and sent on every join attempt, so a retry never makes a second rider. */
     val deviceId: String
         get() = p.getString("deviceId", null) ?: UUID.randomUUID().toString().also {

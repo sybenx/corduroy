@@ -9,7 +9,13 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,17 +27,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,90 +47,88 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import cc.aaro.corduroy.BuildConfig
-import cc.aaro.corduroy.core.DayRules
 import cc.aaro.corduroy.core.TrackerState
 import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.data.TrackDb
 import cc.aaro.corduroy.log.DebugLog
-import cc.aaro.corduroy.media.MediaWatcher
 import cc.aaro.corduroy.tracker.Health
 import cc.aaro.corduroy.tracker.StatusHub
 import cc.aaro.corduroy.tracker.TrackerService
-import cc.aaro.corduroy.upload.Uploads
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class Checks(
-    val location: Boolean,
-    val always: Boolean,
-    val notify: Boolean,
-    val battery: Boolean,
-    val locationOn: Boolean,
-    val photos: Boolean,
-) {
+/** The near-black of the web map's Join button, and a light neutral, for the two big buttons. */
+val Ink = Color(0xFF1B1F26)
+val Mist = Color(0xFFECEEF1)
+val LiveRed = Color(0xFFE5484D)
+
+private data class Checks(val location: Boolean, val always: Boolean, val notify: Boolean, val battery: Boolean, val locationOn: Boolean) {
     val ready get() = location && always && notify && battery
-    val missing get() = listOf(!location, !always, !notify, !battery, !photos).count { it }
+    val missing get() = listOf(!location, !always, !notify, !battery).count { it }
 }
 
 private fun checks(c: Context) = Checks(
     Health.hasLocation(c), Health.hasBackground(c), Health.hasNotifications(c), Health.batteryExempt(c), Health.locationOn(c),
-    MediaWatcher.canRead(c),
 )
 
+fun timeText(t: Long): String = if (t <= 0) "not yet" else SimpleDateFormat("h:mm a", Locale.US).format(Date(t)).lowercase(Locale.US)
 
-
-private fun timeText(t: Long): String = if (t <= 0) "Not yet" else SimpleDateFormat("h:mm a", Locale.US).format(Date(t)).lowercase(Locale.US)
-
+/**
+ * The main screen: a small status line, then two big buttons that fill the
+ * phone: START (STOP while tracking, with a live dot and the resort) and
+ * MAPS. Everything else lives behind your name (the You screen).
+ */
 @SuppressLint("BatteryLife")
 @Composable
-fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
+fun HomeScreen(onMaps: () -> Unit, onYou: () -> Unit, onJoinAgain: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
     val session by StatusHub.session.collectAsState()
     val starting by StatusHub.starting.collectAsState()
     val message by StatusHub.message.collectAsState()
     val running by StatusHub.serviceRunning.collectAsState()
-    val configVersion by ConfigHub.version.collectAsState()
     var check by remember { mutableStateOf(checks(context)) }
     var pending by remember { mutableIntStateOf(0) }
-    var pendingPhotos by remember { mutableIntStateOf(0) }
     var setAside by remember { mutableIntStateOf(0) }
-    var confirmLeave by remember { mutableStateOf<String?>(null) }
     var lastUpload by remember { mutableLongStateOf(prefs.lastUploadAt) }
-    var lastLive by remember { mutableLongStateOf(prefs.lastLiveOkAt) }
     var battery by remember { mutableStateOf<Int?>(null) }
-    var cell by remember { mutableStateOf(prefs.cellUpload) }
     var confirmStop by remember { mutableStateOf(false) }
     var startAfterSetup by remember { mutableStateOf(false) }
-    var showMore by remember { mutableStateOf(false) }
     var needsJoin by remember { mutableStateOf(prefs.needsJoin) }
+    var name by remember { mutableStateOf(prefs.riderName ?: "") }
+    var color by remember { mutableStateOf(prefs.riderColor ?: "#888888") }
+    var avatar by remember { mutableStateOf(prefs.avatarUrl) }
     val s = session ?: prefs.session()
-    val config = remember(configVersion, s) { prefs.config() }
 
     LifecycleResumeEffect(Unit) {
         check = checks(context)
+        name = prefs.riderName ?: ""
+        color = prefs.riderColor ?: "#888888"
+        avatar = prefs.avatarUrl
         onPauseOrDispose { }
     }
     LaunchedEffect(Unit) {
         while (true) {
-            pending = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().pendingPointCount() }.getOrDefault(0) }
-            pendingPhotos = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().mediaPending() }.getOrDefault(0) }
-            setAside = withContext(Dispatchers.IO) { runCatching { TrackDb.get(context).dao().quarantinedCount() }.getOrDefault(0) }
+            val dao = TrackDb.get(context).dao()
+            pending = withContext(Dispatchers.IO) { runCatching { dao.pendingPointCount() }.getOrDefault(0) }
+            setAside = withContext(Dispatchers.IO) { runCatching { dao.quarantinedCount() }.getOrDefault(0) }
             lastUpload = prefs.lastUploadAt
-            lastLive = prefs.lastLiveOkAt
             battery = StatusHub.battery.value ?: batteryPercent(context)
             check = checks(context)
             needsJoin = prefs.needsJoin
@@ -148,14 +148,10 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     val background = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { next() }
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { next() }
     val batteryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { next() }
-    val photosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        next()
-        if (MediaWatcher.canRead(context) && TrackerService.instance != null) TrackerService.send(context, TrackerService.ACTION_RESUME)
-    }
     next = {
         check = checks(context)
         var launched = false
-        while (!launched && step[0] < 5) {
+        while (!launched && step[0] < 4) {
             step[0]++
             when (step[0]) {
                 1 -> if (!check.location) {
@@ -177,10 +173,6 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
                         )
                     }.isSuccess
                 }
-                5 -> if (!check.photos) {
-                    photosLauncher.launch(MediaWatcher.permissions())
-                    launched = true
-                }
             }
         }
         if (!launched) {
@@ -195,191 +187,114 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
         next()
     }
 
+    val tracking = s.state.active || starting
+    val interrupted = s.state.active && !running && !starting
+    val title = when {
+        starting -> "Starting"
+        interrupted -> "On hold"
+        s.state == TrackerState.RIDING -> "Recording"
+        s.state == TrackerState.PAUSED -> "Paused"
+        s.state == TrackerState.STOPPED -> "Stopped"
+        else -> "Ready"
+    }
+    val reason = when {
+        starting -> "Finding where you are..."
+        interrupted && !check.location -> "Corduroy can't see your location. Tap your name, then Set up."
+        interrupted -> "Your phone paused Corduroy. It picks up again in a moment."
+        s.state == TrackerState.OFF -> "Tap START at the mountain. It records all day on its own."
+        else -> s.reason
+    }
+
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Who and where
+            // You: picture and name (tap to edit), settings behind the gear.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(14.dp).background(parseColor(prefs.riderColor ?: "#888888"), CircleShape))
-                Spacer(Modifier.size(10.dp))
-                Text(prefs.riderName ?: "", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClickLabel = "Edit your profile", role = Role.Button) { onYou() }
+                        .padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RiderAvatar(name, color, avatar, 40.dp, prefs.server)
+                    Spacer(Modifier.size(10.dp))
+                    Text(name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Spacer(Modifier.weight(1f))
-                Text(prefs.groupName ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-            }
-            // No trip to set up: START works at any resort with a map. While tracking, say which one.
-            if (s.state.active && s.resortName.isNotBlank()) {
-                Text("At ${s.resortName}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (config == null) {
-                Text("Connect once to get the resort maps", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClickLabel = "Settings", role = Role.Button) { onYou() }
+                        .semantics { contentDescription = "Settings" },
+                    contentAlignment = Alignment.Center,
+                ) { Text("⚙", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
 
-            // State
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val interrupted = s.state.active && !running && !starting
-                    val title = when {
-                        starting -> "Starting"
-                        interrupted -> "On hold"
-                        s.state == TrackerState.RIDING -> "Recording"
-                        s.state == TrackerState.PAUSED -> "Paused"
-                        s.state == TrackerState.STOPPED -> "Stopped"
-                        else -> "Ready"
-                    }
-                    Text(title, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    val reason = when {
-                        starting -> "Finding where you are..."
-                        interrupted && !check.location -> "Corduroy can't see your location. Tap Set up."
-                        interrupted -> "Your phone paused Corduroy. It picks up again in a moment."
-                        s.state == TrackerState.OFF -> "Tap START at the mountain. It records all day on its own."
-                        else -> s.reason
-                    }
-                    Text(reason, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (s.state != TrackerState.OFF && !starting) {
-                        Text("Since ${timeText(s.since)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    }
-                    if (s.state == TrackerState.RIDING && s.lowPower) {
-                        Text("Battery saver on: records a bit less often so the phone lasts.", fontSize = 13.sp)
-                    }
+            // Status, small.
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    battery?.let { Text("Battery $it%", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                Text(reason, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val uploaded = "Track uploaded ${timeText(lastUpload)}" + if (pending > 0 && tracking) ", more on the way" else ""
+                Text(uploaded, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (setAside > 0) {
+                    Text("$setAside points couldn't upload. Corduroy tries again tomorrow.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
             if (needsJoin) {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Join again to keep sharing", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "The server doesn't recognize this phone anymore. Join again and tap your name. Everything recorded so far is kept.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button(onClick = onLeave, modifier = Modifier.fillMaxWidth()) { Text("Join again") }
-                    }
-                }
+                Notice("This phone needs to join again. Your recorded track is kept.", "Join again", onJoinAgain)
             }
-            message?.let {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
-                    Text(it, Modifier.fillMaxWidth().padding(14.dp), fontWeight = FontWeight.Medium)
-                }
-            }
-            if (!check.locationOn) {
-                Text("Location is off on this phone. Turn it on to record.", color = StopRed)
-            }
-
-            // START / STOP
-            if (s.state.active || starting) {
-                Button(
-                    onClick = { confirmStop = true },
-                    enabled = !starting,
-                    colors = ButtonDefaults.buttonColors(containerColor = StopRed, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(72.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) { Text("STOP", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-            } else {
-                Button(
-                    onClick = { if (check.location && check.notify) start() else runSetup(thenStart = true) },
-                    colors = ButtonDefaults.buttonColors(containerColor = GoGreen, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(72.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) { Text("START", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-            }
-
-            OutlinedButton(onClick = onMaps, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) {
-                Text("MAPS", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            }
-
-            // Setup card
+            message?.let { Notice(it, null, null) }
+            if (!check.locationOn) Notice("Location is off on this phone. Turn it on to record.", null, null)
             if (!check.ready) {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("So it records all day on its own", fontWeight = FontWeight.SemiBold)
-                        SetupLine("Location", check.location)
-                        if (Build.VERSION.SDK_INT >= 29) SetupLine("Location all the time", check.always)
-                        if (Build.VERSION.SDK_INT >= 33) SetupLine("Notifications", check.notify)
-                        SetupLine("Keep running in the background", check.battery)
-                        SetupLine("Share photos you take while skiing", check.photos)
-                        Button(onClick = { runSetup(thenStart = false) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Set up (${check.missing} ${if (check.missing == 1) "tap" else "taps"})")
-                        }
-                    }
-                }
+                Notice(
+                    "One-time setup so it records all day on its own (${check.missing} ${if (check.missing == 1) "tap" else "taps"}).",
+                    "Set up",
+                ) { runSetup(thenStart = false) }
             }
 
-            // Numbers
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoRow("Battery", battery?.let { "$it%" } ?: "-")
-                InfoRow("Map updated", timeText(lastLive))
-                InfoRow(
-                    "Track uploaded",
-                    timeText(lastUpload) + if (pending > 0) ", more on the way" else "",
+            // The two big buttons.
+            Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                BigButton(
+                    label = if (tracking) "STOP" else "START",
+                    sub = when {
+                        starting -> "Finding where you are"
+                        tracking && s.resortName.isNotBlank() -> "${if (s.state == TrackerState.PAUSED) "Paused" else "Recording"} at ${s.resortName}"
+                        tracking -> "Recording"
+                        else -> "Records your day on its own"
+                    },
+                    live = s.state == TrackerState.RIDING && !interrupted,
+                    paused = s.state == TrackerState.PAUSED,
+                    container = Ink,
+                    content = Color.White,
+                    enabled = !starting,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    a11y = if (tracking) "Stop recording" else "Start recording",
+                ) {
+                    if (tracking) confirmStop = true else if (check.location && check.notify) start() else runSetup(thenStart = true)
+                }
+                BigButton(
+                    label = "MAPS",
+                    sub = "Everyone on the mountain",
+                    live = false,
+                    paused = false,
+                    container = Mist,
+                    content = Ink,
+                    enabled = true,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    a11y = "Open the map",
+                    onClick = onMaps,
                 )
-                if (pendingPhotos > 0) InfoRow("Photos to share", "$pendingPhotos")
-                if (setAside > 0) {
-                    Text(
-                        "$setAside points couldn't upload. Corduroy keeps them and tries again tomorrow.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 13.sp,
-                    )
-                }
-                if (check.ready && !check.photos) {
-                    TextButton(onClick = { step[0] = 4; next() }) { Text("Share photos you take while skiing", fontSize = 14.sp) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Upload photos and videos over cell")
-                        Text(
-                            "Your track always uploads as you go." +
-                                if (cell) "" else " Full-size photos and videos wait for wifi.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                        )
-                    }
-                    Switch(checked = cell, onCheckedChange = {
-                        cell = it
-                        prefs.cellUpload = it
-                        DebugLog.log("Photos and videos over cell ${if (it) "on" else "off"}")
-                        Uploads.kickMediaOriginals(context, replace = true)
-                    })
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { shareLog(context, prefs) }) { Text("Share log", fontSize = 13.sp) }
-                TextButton(onClick = { showMore = !showMore }) { Text("More", fontSize = 13.sp) }
-            }
-            if (showMore) {
-                Text("Server: ${prefs.server}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Version ${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " (test build)" else ""}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!s.state.active) {
-                    TextButton(onClick = {
-                        val warn = cc.aaro.corduroy.core.LeaveRules.unsentWarning(pending, pendingPhotos, setAside)
-                        if (warn != null) {
-                            confirmLeave = warn
-                        } else {
-                            leaveGroup(context, prefs)
-                            onLeave()
-                        }
-                    }) { Text("Join as someone else", fontSize = 13.sp) }
-                }
             }
         }
-    }
-
-    confirmLeave?.let { warn ->
-        AlertDialog(
-            onDismissRequest = { confirmLeave = null },
-            title = { Text("Join as someone else?") },
-            text = { Text("$warn Connect to wifi first to keep it.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmLeave = null
-                    leaveGroup(context, prefs)
-                    onLeave()
-                }) { Text("Delete and continue") }
-            },
-            dismissButton = { TextButton(onClick = { confirmLeave = null }) { Text("Keep it") } },
-        )
     }
 
     if (confirmStop) {
@@ -398,61 +313,75 @@ fun HomeScreen(onMaps: () -> Unit, onLeave: () -> Unit) {
     }
 }
 
-private fun leaveGroup(context: Context, prefs: Prefs) {
-    DebugLog.log("Leaving the group on this phone")
-    Thread { runCatching { TrackDb.get(context).clearAllTables() } }.start()
-    prefs.forget()
-    StatusHub.session.value = null
+/** A short line with an optional action, for the few things that need attention. */
+@Composable
+private fun Notice(text: String, action: String?, onAction: (() -> Unit)?) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), fontSize = 14.sp)
+            if (action != null && onAction != null) {
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = onAction, colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Color.White)) {
+                    Text(action)
+                }
+            }
+        }
+    }
 }
 
+/** One of the two big buttons: a huge bold label, a small line under it, and a live dot when recording. */
 @Composable
-private fun SetupLine(label: String, ok: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (ok) "✓" else "•", fontWeight = FontWeight.Bold, color = if (ok) GoGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.size(10.dp))
-        Text(label, color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+private fun BigButton(
+    label: String,
+    sub: String,
+    live: Boolean,
+    paused: Boolean,
+    container: Color,
+    content: Color,
+    enabled: Boolean,
+    modifier: Modifier,
+    a11y: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(28.dp))
+            .clickable(enabled = enabled, onClickLabel = a11y, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "$a11y. $sub" },
+        color = container,
+        contentColor = content,
+        shape = RoundedCornerShape(28.dp),
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(20.dp).alpha(if (enabled) 1f else 0.6f),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(label, fontSize = 64.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (live || paused) {
+                    LiveDot(pulsing = live, color = if (live) LiveRed else Color(0xFFB0B7C3))
+                    Spacer(Modifier.size(8.dp))
+                }
+                Text(sub, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
 @Composable
-private fun InfoRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth()) {
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.weight(1f))
-        Text(value)
+private fun LiveDot(pulsing: Boolean, color: Color) {
+    val a = if (pulsing) {
+        val t = rememberInfiniteTransition(label = "live")
+        t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "live-alpha").value
+    } else {
+        1f
     }
+    Box(Modifier.size(14.dp).alpha(a).background(color, CircleShape))
 }
 
-private fun batteryPercent(context: Context): Int? {
+fun batteryPercent(context: Context): Int? {
     val bm = context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
     return bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
-}
-
-/** Shares the rolling log plus a short summary of the phone and settings. */
-private fun shareLog(context: Context, prefs: Prefs) {
-    val s = prefs.session()
-    val header = buildString {
-        appendLine("Corduroy ${BuildConfig.VERSION_NAME} (${if (BuildConfig.DEBUG) "debug" else "release"})")
-        appendLine("Phone: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-        appendLine("Server: ${prefs.server}")
-        appendLine("State: ${s.state} since ${Date(s.since)}; reason: ${s.reason}; low power ${s.lowPower}")
-        appendLine(
-            "Location ${Health.hasLocation(context)}, all the time ${Health.hasBackground(context)}, " +
-                "notifications ${Health.hasNotifications(context)}, battery exempt ${Health.batteryExempt(context)}, " +
-                "location on ${Health.locationOn(context)}",
-        )
-        appendLine("Cell upload ${prefs.cellUpload}; last upload ${Date(prefs.lastUploadAt)}; last live ${Date(prefs.lastLiveOkAt)}")
-        appendLine("Config: ${prefs.configJson?.take(600)}")
-        appendLine("----")
-    }
-    val dir = File(context.cacheDir, "share").apply { mkdirs() }
-    val f = File(dir, "corduroy-log.txt")
-    f.writeText(header + DebugLog.text())
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", f)
-    val send = Intent(Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(Intent.EXTRA_STREAM, uri)
-        .putExtra(Intent.EXTRA_SUBJECT, "Corduroy log")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(Intent.createChooser(send, "Share log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
