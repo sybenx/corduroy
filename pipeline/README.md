@@ -141,7 +141,8 @@ it within a minute. Run it from cron on the server's machine:
 ```
 
 One build runs at a time (`flock`). A failed build leaves the boundary-only
-map; delete the result file to try again.
+map. To try again, build it by hand (see Adding a resort) and bring it in
+with the server's `resort import --dir <package> --id <resort id>`.
 
 ## A test area from a private boundary file
 
