@@ -49,7 +49,7 @@ describe('ski area index', () => {
   });
 });
 
-describe('Skiing here? (0.9.0)', () => {
+describe('At <ski area>? (0.9.0)', () => {
   let t: T;
   beforeEach(async () => {
     t = await setup();

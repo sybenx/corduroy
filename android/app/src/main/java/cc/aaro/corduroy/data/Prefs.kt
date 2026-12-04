@@ -85,7 +85,7 @@ class Prefs(context: Context) {
         get() = p.getString("autoQuietDate", "") ?: ""
         set(v) = p.edit().putString("autoQuietDate", v).apply()
 
-    /** "Skiing here?" answered Not now: "<ski area id>/<local date>", so it stays quiet that day. */
+    /** "At <ski area>?" answered Not now: "<ski area id>/<local date>", so it stays quiet that day. */
     var trackHereDeclined: String
         get() = p.getString("trackHereDeclined", "") ?: ""
         set(v) = p.edit().putString("trackHereDeclined", v).apply()

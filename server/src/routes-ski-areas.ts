@@ -1,4 +1,4 @@
-// "Skiing here?" (contract 0.9.0): the ski area a phone is in, and a
+// "At <ski area>?" (contract 0.9.0): the ski area a phone is in, and a
 // resort made from it for everyone, tracking right away from its boundary
 // while the full map builds on the host (see mapbuilds.ts).
 import { existsSync } from 'node:fs';

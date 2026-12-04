@@ -189,7 +189,6 @@ fun App() {
         statusFor?.let { id ->
             key(id) { StatusScreen(resortId = id, onClose = { statusFor = null }) }
         }
-        TrackHerePrompt()
     }
 }
 

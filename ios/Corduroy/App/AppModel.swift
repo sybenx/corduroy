@@ -163,10 +163,12 @@ final class AppModel: ObservableObject {
 
     /// Sends what the Runs and lifts screen read from the resort's page (0.7.0). Returns whether
     /// the server took it.
-    // MARK: - Skiing here? (0.9.0)
+    // MARK: - At <ski area>? (0.9.0)
 
-    /// A ski area the phone is at that has no resort yet: the prompt shows while set.
+    /// A ski area the phone is at that has no resort yet: "At <name>?" shows on the home card while set.
     @Published var trackHere: APIClient.SkiArea?
+    @Published private(set) var addingTrackHere = false
+    @Published private(set) var trackHereFailed = false
 
     /// On open, outside every resort: is this a ski area with no resort yet?
     func checkTrackHere(at fix: Fix) async {
@@ -175,7 +177,7 @@ final class AppModel: ObservableObject {
             let r = try await api.skiAreaHere(lat: fix.lat, lon: fix.lon)
             guard r.resortId == nil, let a = r.skiArea else { return }
             if UserDefaults.standard.string(forKey: "trackHereDeclined") == "\(a.id)/\(Self.today())" { return }
-            log.add("config", "Skiing here? offered at \(a.name)")
+            log.add("config", "At <ski area>? offered at \(a.name)")
             trackHere = a
         } catch {
             log.add("config", "ski area lookup failed: \(error)")
@@ -183,21 +185,27 @@ final class AppModel: ObservableObject {
     }
 
     func declineTrackHere() {
+        trackHereFailed = false
         if let a = trackHere { UserDefaults.standard.set("\(a.id)/\(Self.today())", forKey: "trackHereDeclined") }
         trackHere = nil
     }
 
-    /// Yes: makes the resort for everyone and fetches the settings that now hold it. True when added.
+    /// Add: makes the resort for everyone and fetches the settings that now hold it. True when added.
+    /// On failure the card stays, so trying again is one tap.
     func acceptTrackHere() async -> Bool {
-        guard let a = trackHere, let api = api() else { return false }
-        trackHere = nil
+        guard let a = trackHere, let api = api(), !addingTrackHere else { return false }
+        addingTrackHere = true
+        trackHereFailed = false
+        defer { addingTrackHere = false }
         do {
             _ = try await api.addSkiAreaResort(id: a.id)
             log.add("config", "added \(a.name)")
+            trackHere = nil
             _ = await refreshConfig(reason: "added \(a.name)")
             return true
         } catch {
             log.add("config", "adding \(a.name) failed: \(error)")
+            trackHereFailed = true
             return false
         }
     }

@@ -40,7 +40,7 @@ export interface Config {
   backupHour: number;
   /** New photos and videos are refused below this much free space in <data>. */
   minFreeBytes: number;
-  /** OpenSkiMap's ski_areas.geojson, for "Skiing here?" (0.9.0). Null: never download (tests). */
+  /** OpenSkiMap's ski_areas.geojson, for "At <ski area>?" (0.9.0). Null: never download (tests). */
   skiAreasUrl: string | null;
 }
 
