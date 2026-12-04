@@ -13,6 +13,16 @@ import java.security.MessageDigest
 object UpdateRules {
     const val CHECK_EVERY_HOURS = 6L
 
+    /** Opening the app (from recent apps too) asks again, at most this often. */
+    const val CHECK_ON_OPEN_MIN = 15L
+
+    /**
+     * The app came to the front: ask the server now? Yes if it hasn't asked
+     * for [CHECK_ON_OPEN_MIN] minutes, never asked, or the clock went back.
+     */
+    fun checkOnOpen(nowMs: Long, lastCheckMs: Long): Boolean =
+        lastCheckMs <= 0 || nowMs < lastCheckMs || nowMs - lastCheckMs >= CHECK_ON_OPEN_MIN * 60_000
+
     data class Release(val versionCode: Long, val versionName: String, val url: String, val bytes: Long, val sha256: String)
 
     enum class Status { UNKNOWN, UP_TO_DATE, UPDATING, WAITING_FOR_STOP, WAITING_FOR_CLOSE, NEEDS_TAP, FAILED }

@@ -117,15 +117,11 @@ it waits for the stop, plus two minutes for the last uploads. With the app
 on screen it waits until the rider leaves it. `appInfo().update_line` says
 which ("Updates to 0.4.1 when you stop recording").
 
-**Known problem (2026-12-03, not fixed yet):** "on launch" means only when
-`MainActivity` is created (`Updater.start` in `onCreate`). Tapping the icon
-while the app is still in recent apps only resumes it, so no check runs, and
-a new release can sit unseen for up to 6 hours. Seen when 0.4.0 went out:
-published 3:25 pm, the phone was opened at 3:36 and 3:57 from recents with no
-check; the first fresh open at 4:20 found it, the rider swiped the app away 3 s
-into the download, and WorkManager retried and installed at 4:22. Planned fix:
-also check when the app comes back to the front (`onResume`), at most every
-15 minutes or so. Ships with the next release, not as a release of its own.
+Opening the app also asks: `MainActivity.onCreate` runs `Updater.start`, and
+`onResume` asks again when the last ask is at least 15 minutes old
+(`UpdateRules.checkOnOpen`), so opening it from recent apps finds a new
+release too. Nothing runs between opens. (Before 0.4.1 only `onCreate` asked,
+so a phone that kept the app in recents could miss a release for 6 hours.)
 
 To publish, copy the signed release APK as `corduroy.apk` into the server's
 apk folder next to `android.json` (`{"version_code": 12, "version_name":

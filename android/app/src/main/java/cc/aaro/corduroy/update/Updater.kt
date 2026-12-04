@@ -118,6 +118,7 @@ object Updater {
     /** On launch: check now, and every 6 hours after. [again]: a new server address, ask it now. */
     fun start(context: Context, again: Boolean = false) {
         val wm = WorkManager.getInstance(context)
+        store(context).edit().putLong("openCheckAt", System.currentTimeMillis()).apply()
         wm.enqueueUniquePeriodicWork(
             WORK_PERIODIC,
             ExistingPeriodicWorkPolicy.KEEP,
@@ -473,6 +474,21 @@ object Updater {
     /** A screen came up: back from the switch, carry on. */
     fun onResume(context: Context) {
         foreground = true
+        // Opening the app from recent apps doesn't run onCreate (start), so ask
+        // here too, at most every CHECK_ON_OPEN_MIN minutes. Nothing runs in between.
+        val now = System.currentTimeMillis()
+        if (UpdateRules.checkOnOpen(now, store(context).getLong("openCheckAt", 0))) {
+            store(context).edit().putLong("openCheckAt", now).apply()
+            DebugLog.log("App opened: asking the server for an update")
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                WORK_NOW,
+                ExistingWorkPolicy.KEEP,
+                OneTimeWorkRequestBuilder<UpdateWorker>()
+                    .setConstraints(anyNetwork)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+                    .build(),
+            )
+        }
         if (askedForPermission && context.packageManager.canRequestPackageInstalls()) {
             askedForPermission = false
             installInBackground(context)

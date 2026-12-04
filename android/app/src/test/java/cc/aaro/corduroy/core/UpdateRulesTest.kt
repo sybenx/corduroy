@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateRulesTest {
+    @Test
+    fun openingTheAppAsksAtMostEvery15Minutes() {
+        val t = 1_800_000_000_000L
+        val min = 60_000L
+        assertTrue(UpdateRules.checkOnOpen(t, 0)) // never asked
+        assertFalse(UpdateRules.checkOnOpen(t + 14 * min, t))
+        assertTrue(UpdateRules.checkOnOpen(t + 15 * min, t))
+        assertTrue(UpdateRules.checkOnOpen(t + 6 * 60 * min, t))
+        assertTrue(UpdateRules.checkOnOpen(t - min, t)) // the clock went back
+    }
+
     private val abcSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
     private fun release(code: Long, sha: String = abcSha, bytes: Long = 3) = Release(code, "0.3.3", "/corduroy.apk", bytes, sha)
