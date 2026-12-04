@@ -451,6 +451,19 @@ function onEvent(e: StreamEvent) {
       if (e.resort_id && e.resort_id === state.pkg?.resort.id) void loadStatus(e.resort_id);
       break;
     }
+    case 'resort': {
+      // 0.9.0: a resort added from a ski area, or its full map is in: the list, and the map if it is the one shown.
+      void loadResorts();
+      const id = e.resort_id;
+      if (id && id === state.pkg?.resort.id) {
+        void api.pkg(id).then(async (pkg) => {
+          if (state.pkg?.resort.id !== id || pkg.resort.package_version === state.pkg.resort.package_version) return;
+          update({ pkg });
+          await showResort(pkg);
+        }).catch((err) => console.warn('resort package', err));
+      }
+      break;
+    }
     case 'day_updated': {
       if (state.trip && e.trip_id === state.trip.id && e.date === state.date) topUpSoon();
       // A new ride day, or a whole new trip, may have appeared.

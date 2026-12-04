@@ -539,6 +539,27 @@ final class TrackerMachineTests: XCTestCase {
         XCTAssertEqual(h.m.gpsMode, .off)
     }
 
+    func testWaitAfterLeavingWaitsForTheWayBackUp() {
+        let h = Harness()
+        h.start()
+        h.advance(1); h.feedHere(north: 0, east: 900)
+        XCTAssertFalse(h.m.waitAfterLeaving(now: h.now), "only right after a boundary stop")
+        for i in 1...400 {
+            h.advance(1)
+            h.tick()
+            h.feedHere(east: 1600 + Double(i) * 10)
+            if h.m.state == .stopped { break }
+        }
+        XCTAssertEqual(h.m.s.stopReason, .boundary)
+        h.clear()
+        XCTAssertTrue(h.m.waitAfterLeaving(now: h.now))
+        h.collect()
+        XCTAssertEqual(h.m.state, .waiting)
+        XCTAssertEqual(h.pings.last?.state, .waiting)
+        XCTAssertTrue(h.events.isEmpty, "the stop already went out; waiting goes by ping only")
+        XCTAssertFalse(h.m.waitAfterLeaving(now: h.now))
+    }
+
     func testOneBadFixDoesNothing() {
         let h = Harness()
         h.start()

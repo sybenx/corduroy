@@ -378,8 +378,12 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         when {
             // Reached a resort while waiting: photos, uploads and checks as for any START.
             from == TrackerState.WAITING && now.active -> afterActive()
-            // A drive-by: back to waiting.
-            from.active && now == TrackerState.WAITING -> media.stop()
+            // A drive-by, or left the resort with auto start on: back to waiting. The points so far go up now.
+            (from.active || from == TrackerState.STOPPED) && now == TrackerState.WAITING -> {
+                media.stop()
+                Uploads.kickPoints(this)
+                Uploads.kickEvents(this)
+            }
         }
     }
 
@@ -823,6 +827,13 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             runCatching { dao.insertEvent(row) }.onFailure { DebugLog.log("DB event write failed: $it") }
             Uploads.kickEvents(this@TrackerService)
         }
+    }
+
+    override fun waitAfterLeaving(): Boolean {
+        val again = AutoTrack.enabled(this) && !AutoTrack.quietToday(this)
+        // Ended by leaving the area around the resort, like any auto start's wait.
+        if (again) prefs.autoWaiting = true
+        return again
     }
 
     override fun notifyStopped(reason: StopReason, title: String, text: String) {

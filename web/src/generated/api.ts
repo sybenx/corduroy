@@ -201,6 +201,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ski-areas/here": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The ski area at a spot, and the resort already made from it (0.9.0).
+         * @description For "At <ski area>?" on the map: when the app opens outside every resort the
+         *     server has, it asks what ski area the phone is in. The server looks
+         *     in its ski area index (from OpenSkiMap, which is built from
+         *     OpenStreetMap; downloaded in bulk, no live map API) for a downhill
+         *     area wherever a resort made from it would auto start: inside its
+         *     boundary, or within its 500 m buffer plus the group's
+         *     `auto_start_margin_m` (Tunables), so the ticket booth, the base
+         *     village and the parking lots count. A point-only area's boundary
+         *     is a circle of `near_m`. When several match, one containing the
+         *     spot wins (the smallest), else the nearest boundary. `ski_area`
+         *     is null outside every one, or
+         *     when the server has no index yet. `resort_id` is set when one of the
+         *     server's resorts (boundary plus buffer) already holds the spot, so
+         *     there is nothing to add.
+         */
+        get: operations["skiAreaHere"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ski-areas/{id}/resort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A `SkiArea.id` from the index. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a resort from a ski area, for everyone (0.9.0).
+         * @description "At <ski area>?" answered Add. Any rider may add one. The server
+         *     makes the resort at once from the ski area's boundary (a point-only
+         *     area gets a circle of `near_m`), its timezone from where it is,
+         *     lifts closing 16:00 and a 500 m buffer, so tracking there works
+         *     right away, and puts it in every tracker config (so every phone's
+         *     auto start covers it). The full map (runs, lifts, terrain, photos)
+         *     is built in the background; `map_building` stays true on the
+         *     resort until it is in, then `package_version` changes and a
+         *     `resort` stream event goes out. Asking again for the same ski area
+         *     returns the same resort (200).
+         */
+        post: operations["addSkiAreaResort"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/live": {
         parameters: {
             query?: never;
@@ -858,6 +923,23 @@ export interface components {
              */
             status_url?: string | null;
             package_version: string;
+            /** @description 0.9.0: made from a ski area and its full map is still being built (boundary only so far). Absent when false. */
+            map_building?: boolean;
+            /** @description 0.9.0: the ski area (`SkiArea.id`) it was made from, if any. */
+            ski_area_id?: string;
+        };
+        /** @description A downhill ski area in the server's index (0.9.0). */
+        SkiArea: {
+            /** @description Stable id from the index (OpenSkiMap). */
+            id: string;
+            name: string;
+        };
+        SkiAreaHere: {
+            ski_area: components["schemas"]["SkiArea"] | null;
+            /** @description A resort of this server that already holds the spot. */
+            resort_id: string | null;
+            /** @description How close a point-only ski area must be to count. */
+            near_m: number;
         };
         Trip: {
             id: components["schemas"]["Id"];
@@ -1660,13 +1742,16 @@ export interface components {
          *     - `rider`: `rider`. A rider joined or changed name, color or avatar.
          *     - `resort_status`: `resort_id`. Someone shared new run and lift
          *       status; fetch `/api/resorts/{id}/status`.
+         *     - `resort` (0.9.0): `resort_id`. A resort was added from a ski area,
+         *       or its map finished building; fetch `/api/resorts` (and the
+         *       tracker config) again.
          *     - `day_updated`: `trip_id`, `date`, `rider_id`. Late data (a detailed
          *       batch, an original, a FIT import, reprocessed segments) changed that
          *       day; fetch it again with your `cursor`.
          */
         StreamEvent: {
             /** @enum {string} */
-            type: "snapshot" | "ping" | "event" | "media" | "media_removed" | "message" | "rider" | "day_updated" | "resort_status";
+            type: "snapshot" | "ping" | "event" | "media" | "media_removed" | "message" | "rider" | "day_updated" | "resort_status" | "resort";
             server_time?: components["schemas"]["TimeMs"];
             trip?: components["schemas"]["Trip"];
             riders?: components["schemas"]["Rider"][];
@@ -2269,6 +2354,65 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    skiAreaHere: {
+        parameters: {
+            query: {
+                lat: number;
+                lon: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkiAreaHere"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["Invalid"];
+        };
+    };
+    addSkiAreaResort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A `SkiArea.id` from the index. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Already made from this ski area. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackerResort"];
+                };
+            };
+            /** @description Made. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackerResort"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
         };
     };
     postLive: {

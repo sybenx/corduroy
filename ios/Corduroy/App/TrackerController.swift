@@ -317,6 +317,10 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     /// The phone's local date on which the rider stopped by hand: no auto start again that day.
+    /// Recording will start by itself on reaching a mountain: auto start is on, allowed, and not
+    /// quieted by a STOP today. The home screen drops Start skiing while it is.
+    var autoStarts: Bool { autoArmed && !autoQuietToday }
+
     private var autoQuietToday: Bool { defaults.string(forKey: "autoQuietDate") == Self.localDate() }
 
     /// Waiting only because a resort region started it: leaving that region ends the wait.
@@ -542,6 +546,7 @@ final class TrackerController: NSObject, ObservableObject {
     // MARK: - The loop
 
     private func process(_ reason: String) {
+        var waitAgain = false
         let outputs = machine.drain()
         var transitioned = false
         for o in outputs {
@@ -556,9 +561,13 @@ final class TrackerController: NSObject, ObservableObject {
                 uploader.queue(event: e)
             case .notifyStop(let r, let at):
                 let waited = lastTransitionFrom == .waiting
+                // Left the resort with auto start on: wait for the way back up (below).
+                if r == .boundary && autoArmed && !autoQuietToday,
+                   let end = machine.waitingEnd(dayOf: nowMs()), end > nowMs() { waitAgain = true }
                 notifier.trackingEnded(r, waiting: waited,
                                        body: Texts.stopNotice(r, at: at, waited: waited, battery: machine.s.note?.battery,
-                                                              resort: machine.s.sessionResort?.resort, clock: machine.clock))
+                                                              resort: machine.s.sessionResort?.resort, clock: machine.clock,
+                                                              waitsAgain: waitAgain))
             case .transition(let from, let to, let note):
                 transitioned = true
                 lastTransitionFrom = from
@@ -582,6 +591,12 @@ final class TrackerController: NSObject, ObservableObject {
             if UIApplication.shared.applicationState == .background {
                 uploader.handOffToBackground(reason: "tracking stopped")
             }
+        }
+        // After a boundary stop with auto start on: the region around the resort won't fire while
+        // the phone is still inside it, so wait now, ended like any auto start's by leaving it.
+        if waitAgain, machine.waitAfterLeaving(now: nowMs()) {
+            autoWaiting = true
+            process("waiting again")
         }
     }
 
