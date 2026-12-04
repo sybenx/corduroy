@@ -212,6 +212,11 @@ struct YouView: View {
 
     private var switches: some View {
         VStack(alignment: .leading, spacing: 16) {
+            SwitchRow(title: "Track automatically",
+                      hint: tracker.authStatus == .authorizedAlways
+                          ? "Recording starts by itself when you get to a mountain. Turn off to use Start instead."
+                          : "Needs location set to Always. Until then, tap Start at the mountain.",
+                      isOn: Binding(get: { tracker.autoTrack }, set: { tracker.autoTrack = $0 }), id: "auto-track")
             SwitchRow(title: "Share photos you take while skiing", hint: sharingHint,
                       isOn: Binding(get: { model.sharePhotos }, set: { on in
                           model.sharePhotos = on

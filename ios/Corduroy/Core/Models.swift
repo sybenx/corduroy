@@ -99,6 +99,8 @@ struct Tunables: Codable, Equatable {
     var waitingCheckS: Int?
     var driveByClimbM: Double?
     var driveByDwellS: Int?
+    // Optional in the contract (0.8.6): auto start.
+    var autoStartMarginM: Double?
     // Optional in the contract (0.3.3): the jump detector's thresholds.
     var jumpFreefallG: Double?
     var jumpContactG: Double?
@@ -130,6 +132,7 @@ struct Tunables: Codable, Equatable {
         case waitingCheckS = "waiting_check_s"
         case driveByClimbM = "drive_by_climb_m"
         case driveByDwellS = "drive_by_dwell_s"
+        case autoStartMarginM = "auto_start_margin_m"
         case jumpFreefallG = "jump_freefall_g"
         case jumpContactG = "jump_contact_g"
         case jumpMaxAirtimeMs = "jump_max_airtime_ms"
@@ -150,6 +153,7 @@ enum TunableDefaults {
     static let waitingCheckS = 300
     static let driveByClimbM = 100.0
     static let driveByDwellS = 900
+    static let autoStartMarginM = 3000.0
     static let jumpFreefallG = 0.35
     static let jumpContactG = 0.6
     static let jumpMaxAirtimeMs = 4000
@@ -168,6 +172,7 @@ extension Tunables {
     var waitingCheck: Int { max(1, waitingCheckS ?? TunableDefaults.waitingCheckS) }
     var driveByClimb: Double { max(0, driveByClimbM ?? TunableDefaults.driveByClimbM) }
     var driveByDwell: Int { max(0, driveByDwellS ?? TunableDefaults.driveByDwellS) }
+    var autoStartMargin: Double { max(0, autoStartMarginM ?? TunableDefaults.autoStartMarginM) }
 
     /// What the jump detector needs, from the server where it says so.
     var jumpSettings: JumpDetector.Settings {

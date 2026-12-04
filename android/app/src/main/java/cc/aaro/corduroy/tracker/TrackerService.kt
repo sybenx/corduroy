@@ -79,6 +79,12 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
 
         /** STOP, Stop for today, or Cancel while waiting (or while START is still finding the rider). */
         const val ACTION_STOP = "cc.aaro.corduroy.action.STOP"
+
+        /** Auto start (contract 0.8.6): a resort geofence was entered. START, but silent when refused. */
+        const val ACTION_AUTO_START = "cc.aaro.corduroy.action.AUTO_START"
+
+        /** Auto start: the geofence that started a wait was left before reaching the resort. Ends the wait. */
+        const val ACTION_AUTO_END = "cc.aaro.corduroy.action.AUTO_END"
         const val ACTION_TICK = "cc.aaro.corduroy.action.TICK"
         const val ACTION_RESUME = "cc.aaro.corduroy.action.RESUME"
         const val ACTION_DEBUG_MOTION = "cc.aaro.corduroy.debug.MOTION"
@@ -211,6 +217,16 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         when (action) {
             ACTION_START -> handleStart(anyway = false)
             ACTION_START_ANYWAY -> handleStart(anyway = true)
+            ACTION_AUTO_START -> handleStart(anyway = false, auto = true)
+            ACTION_AUTO_END -> {
+                ensureMachine()
+                prefs.autoWaiting = false
+                when {
+                    starting -> cancelStart()
+                    machine.session.state == TrackerState.WAITING -> machine.stopByUser()
+                    !machine.session.state.running -> finishNow()
+                }
+            }
             ACTION_STOP -> {
                 ensureMachine()
                 when {
@@ -391,10 +407,16 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
      * resort's day is over; anywhere else it records at the resort the rider
      * is at, or waits for one (contract 0.8.0).
      */
-    private fun handleStart(anyway: Boolean) {
+    private fun handleStart(anyway: Boolean, auto: Boolean = false) {
         ensureMachine()
+        if (!auto && !machine.session.state.running) prefs.autoWaiting = false
         if (anyway) machine.allowLowBattery()
         if (machine.session.state.running || starting) return
+        if (auto && !AutoTrack.enabled(this)) {
+            DebugLog.log("Auto start ignored: turned off or not joined")
+            finishNow()
+            return
+        }
         starting = true
         val gen = ++startGen
         main.removeCallbacks(ticker)
@@ -410,19 +432,19 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
             main.post {
                 if (gen != startGen || !starting) return@post
                 machine.startRefusal(cfg)?.let {
-                    DebugLog.log("START refused: ${it.why}")
-                    refused(it)
+                    DebugLog.log("${if (auto) "Auto start" else "START"} refused: ${it.why}")
+                    if (auto) quietRefusal() else refused(it)
                     return@post
                 }
                 if (!Health.locationOn(this@TrackerService)) {
                     // No position to be had: wait. The map shows location is off; checks look again once it's on.
                     DebugLog.log("START with location off: waiting for it")
-                    startResult(machine.start(cfg, null))
+                    startResult(machine.start(cfg, null, auto), auto)
                     return@post
                 }
-                DebugLog.log("START: finding the phone's position")
+                DebugLog.log("${if (auto) "Auto start" else "START"}: finding the phone's position")
                 val budget = (cfg?.tunables?.startFixTimeoutS ?: 20) * 1000L
-                locateAndStart(cfg, fresh = false, deadline = System.currentTimeMillis() + budget, gen = gen)
+                locateAndStart(cfg, fresh = false, deadline = System.currentTimeMillis() + budget, gen = gen, auto = auto)
             }
         }
     }
@@ -432,7 +454,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
      * "outside", look again with a fresh fix before waiting: the rider may
      * have just arrived. Both looks together stay within start_fix_timeout_s.
      */
-    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean, deadline: Long, gen: Int) {
+    private fun locateAndStart(cfg: TrackerConfig?, fresh: Boolean, deadline: Long, gen: Int, auto: Boolean = false) {
         val left = max(3000L, deadline - System.currentTimeMillis())
         location.current(left, if (fresh) 0 else 20_000) { loc ->
             main.post {
@@ -441,17 +463,18 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 if (fix != null) DebugLog.log("START ${if (fresh) "fresh" else "recent"} fix: acc ${fix.acc?.toInt()} m")
                 val outside = fix != null && cfg != null && machine.pickResort(cfg, fix) == null
                 if (!fresh && outside && deadline - System.currentTimeMillis() > 3000) {
-                    locateAndStart(cfg, fresh = true, deadline = deadline, gen = gen)
+                    locateAndStart(cfg, fresh = true, deadline = deadline, gen = gen, auto = auto)
                     return@post
                 }
-                startResult(machine.start(cfg, fix))
+                startResult(machine.start(cfg, fix, auto), auto)
             }
         }
     }
 
-    private fun startResult(r: StartResult) {
+    private fun startResult(r: StartResult, auto: Boolean = false) {
+        if (auto) prefs.autoWaiting = r == StartResult.Waiting
         when (r) {
-            is StartResult.Refused -> refused(r)
+            is StartResult.Refused -> if (auto) quietRefusal() else refused(r)
             StartResult.Started, StartResult.Waiting -> {
                 starting = false
                 StatusHub.starting.value = false
@@ -477,6 +500,13 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
         } else {
             Toast.makeText(this, r.why, Toast.LENGTH_LONG).show()
         }
+        if (!machine.session.state.running) finishNow()
+    }
+
+    /** An auto start that can't go ahead (battery, day over): nothing shown, the rider can still press START. */
+    private fun quietRefusal() {
+        starting = false
+        StatusHub.starting.value = false
         if (!machine.session.state.running) finishNow()
     }
 
@@ -673,6 +703,7 @@ class TrackerService : Service(), TrackerPorts, BatterySource {
                 val cfg = Json.parseConfig(r.body)
                 if (ConfigRules.mayPersist(prefs.session().state.running, cfg)) {
                     prefs.configJson = r.body
+                    AutoTrack.sync(this)
                 } else {
                     DebugLog.log("New settings have no usable trip or area; keeping today's on disk too")
                 }
@@ -908,6 +939,8 @@ class BootReceiver : BroadcastReceiver() {
         DebugLog.init(context)
         val s = Prefs(context).session()
         DebugLog.log("Phone event: ${intent.action?.substringAfterLast('.')}; tracker was ${s.state}")
+        // Android drops geofences at reboot: put them back (contract 0.8.6).
+        AutoTrack.sync(context)
         if (!s.state.running) return
         TrackerService.sendFromBackground(context, TrackerService.ACTION_RESUME)
     }

@@ -330,8 +330,12 @@ class TrackerMachine(
      * start_fix_timeout_s. Inside an open resort it rides; anywhere else
      * (outside every resort, no fix, no settings yet, or only at a resort
      * whose day is over) it waits for one (contract 0.8.0).
+     *
+     * An [auto] start (contract 0.8.6, a geofence did it, not a tap) inside
+     * an open resort counts as begun from Waiting, as a rough-fix START does,
+     * so the drive-by rule covers a pass on a nearby road.
      */
-    fun start(cfg: TrackerConfig?, fix: Fix?): StartResult {
+    fun start(cfg: TrackerConfig?, fix: Fix?, auto: Boolean = false): StartResult {
         val now = clock.now()
         if (session.state.active) return StartResult.Started
         if (session.state == TrackerState.WAITING) return StartResult.Waiting
@@ -346,7 +350,7 @@ class TrackerMachine(
             if (now < plan.dayOverAt) {
                 // 0.8.5: inside only thanks to a rough fix's slack (its center is outside) counts as begun from Waiting.
                 val rough = !isGood(fix, cfg.tunables) && (r.pastEdgeM(fix.lat, fix.lon) ?: Double.MAX_VALUE) > 0
-                beginRiding(r, plan, fix, now, arrived = false, roughStart = rough)
+                beginRiding(r, plan, fix, now, arrived = false, roughStart = rough || auto, auto = auto)
                 return StartResult.Started
             }
         }
@@ -367,7 +371,7 @@ class TrackerMachine(
      * ([arrived]). A [roughStart] (0.8.5) counts as begun from Waiting too,
      * and the server hears of it as a `waiting` ping first (see [holdStart]).
      */
-    private fun beginRiding(r: ResortInfo, plan: DayPlan, fix: Fix, now: Long, arrived: Boolean, roughStart: Boolean = false) {
+    private fun beginRiding(r: ResortInfo, plan: DayPlan, fix: Fix, now: Long, arrived: Boolean, roughStart: Boolean = false, auto: Boolean = false) {
         val prev = session
         val okDate = batteryOkAcross(prev.batteryOkDate, riderDate(now), resortDate(r, now) ?: plan.skiDay.toString())
         resort = r
@@ -378,7 +382,7 @@ class TrackerMachine(
         val keepIt = past <= 0 && recordable(fix)
         session = Session(
             state = TrackerState.RIDING,
-            reason = if (arrived) "Arrived at ${r.name}" else "Started",
+            reason = if (arrived || auto) "Arrived at ${r.name}" else "Started",
             since = now,
             startedAt = now,
             resortId = r.id,
@@ -405,6 +409,7 @@ class TrackerMachine(
         ports.log(
             when {
                 arrived -> "Reached ${r.name} while waiting; day over at $over"
+                auto -> "Auto start at ${r.name}, counted as from waiting; day over at $over"
                 roughStart -> "START at ${r.name} on a rough fix (${fix.acc?.toInt()} m), counted as from waiting; day over at $over"
                 else -> "START at ${r.name}; day over at $over"
             },

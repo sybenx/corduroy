@@ -1124,6 +1124,18 @@ export interface components {
          *       new goes on the wire: the phone sends the usual `state` event and
          *       live ping for the new state; the map sees the low `batt` and
          *       `low_power` as always.
+         *     - **Auto start (0.8.6):** a phone that has joined starts the
+         *       tracker by itself; nobody has to remember START. It keeps a
+         *       platform geofence around each resort: a circle holding its
+         *       boundary plus buffer, widened by `auto_start_margin_m`, nearest
+         *       resorts first where the platform caps the count (iOS 20, Android
+         *       100). Entering one while the tracker is off runs START, except
+         *       that inside an open resort it counts as begun from Waiting (as a
+         *       rough-fix START does), so the Drive-by rule covers a pass on a
+         *       nearby road. A refused auto start (battery, day over) does
+         *       nothing and says nothing; the rider can still press START. The
+         *       rider may turn auto start off on the phone ("Track automatically",
+         *       on by default). Nothing new goes on the wire.
          *     - **Watchdog:** if the tracker goes quiet for `watchdog_s`, the phone
          *       tells the rider tracking stopped. A waiting tracker counts as quiet
          *       when a waiting check is more than `watchdog_s` late.
@@ -1232,6 +1244,11 @@ export interface components {
              * @default 100
              */
             drive_by_climb_m: number;
+            /**
+             * @description How far past a resort's boundary plus buffer its auto start geofence reaches (0.8.6, see Auto start above).
+             * @default 3000
+             */
+            auto_start_margin_m: number;
             /**
              * @description Time inside the session resort's boundary plus buffer, Riding and Paused added up, after which a session begun from Waiting is no longer a drive-by (0.8.5, see Drive-by above).
              * @default 900

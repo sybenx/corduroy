@@ -39,6 +39,18 @@ class Area(val polygons: List<List<List<DoubleArray>>>) {
         ringContains(poly[0], lat, lon) && poly.drop(1).none { hole -> ringContains(hole, lat, lon) }
     }
 
+    /**
+     * A circle holding every vertex, for a platform geofence: centered on the
+     * middle of the vertices' bounding box. Returns lat, lon, radius in m.
+     */
+    fun enclosingCircle(): Triple<Double, Double, Double> {
+        val pts = polygons.flatMap { poly -> poly.flatMap { it } }
+        val lat = (pts.minOf { it[1] } + pts.maxOf { it[1] }) / 2
+        val lon = (pts.minOf { it[0] } + pts.maxOf { it[0] }) / 2
+        val r = pts.maxOf { distanceM(lat, lon, it[1], it[0]) }
+        return Triple(lat, lon, r)
+    }
+
     /** 0 when inside, else meters to the nearest edge of the boundary. */
     fun distanceOutsideM(lat: Double, lon: Double): Double {
         if (contains(lat, lon)) return 0.0

@@ -65,6 +65,7 @@ import cc.aaro.corduroy.data.Prefs
 import cc.aaro.corduroy.data.TrackDb
 import cc.aaro.corduroy.log.DebugLog
 import cc.aaro.corduroy.push.Push
+import cc.aaro.corduroy.tracker.AutoTrack
 import cc.aaro.corduroy.tracker.Health
 import cc.aaro.corduroy.tracker.StatusHub
 import cc.aaro.corduroy.tracker.TrackerService
@@ -164,6 +165,7 @@ fun MapScreen(onOpenSetup: (SetupRequest) -> Unit, onOpenStatus: (String) -> Uni
                 withTimeoutOrNull(5_000) { while (TrackerService.instance != null) delay(100) }
             }
             leaveGroup(context, prefs)
+            AutoTrack.sync(context) // signed out: no geofences
             web?.let { w ->
                 told.clearHistory = true
                 tell(w) // clearToken
@@ -186,6 +188,8 @@ fun MapScreen(onOpenSetup: (SetupRequest) -> Unit, onOpenStatus: (String) -> Uni
             override fun stop() {
                 val s = StatusHub.session.value ?: prefs.session()
                 if (s.state.running || StatusHub.starting.value) {
+                    // Stopped by hand: no auto start again today (contract 0.8.6).
+                    AutoTrack.stoppedByHand(context)
                     runCatching { TrackerService.send(context, TrackerService.ACTION_STOP) }
                         .onFailure { DebugLog.log("Stop didn't reach the tracker: ${it.javaClass.simpleName}") }
                 } else {
@@ -259,6 +263,13 @@ fun MapScreen(onOpenSetup: (SetupRequest) -> Unit, onOpenStatus: (String) -> Uni
                     )
                     if (warn == null) signOutNow() else signOutAsk = warn
                 }
+            }
+
+            override fun setAutoTrack(on: Boolean) {
+                if (prefs.autoTrack == on) return
+                prefs.autoTrack = on
+                DebugLog.log("Track automatically ${if (on) "on" else "off"}")
+                AutoTrack.sync(app)
             }
 
             override fun setCellUpload(on: Boolean) {
@@ -444,6 +455,7 @@ class AppBridge(private val app: Context, private val prefs: Prefs, private val 
         fun joined(token: String, riderId: String)
         fun signOut()
         fun setCellUpload(on: Boolean)
+        fun setAutoTrack(on: Boolean)
         fun allowPhotos()
         fun shareLog()
         fun installUpdate()
@@ -515,6 +527,7 @@ class AppBridge(private val app: Context, private val prefs: Prefs, private val 
                 updateName = u.newName,
                 photosAllowed = SetupChecks.photos(app),
                 cellUpload = prefs.cellUpload,
+                autoTrack = prefs.autoTrack,
                 server = prefs.server,
                 unsentPoints = unsent,
                 setAsidePoints = setAside,
@@ -526,6 +539,12 @@ class AppBridge(private val app: Context, private val prefs: Prefs, private val 
     fun setCellUpload(on: String?) {
         val v = Bridge.flag(on) ?: return
         act("setCellUpload") { it.setCellUpload(v) }
+    }
+
+    @JavascriptInterface
+    fun setAutoTrack(on: String?) {
+        val v = Bridge.flag(on) ?: return
+        act("setAutoTrack") { it.setAutoTrack(v) }
     }
 
     @JavascriptInterface

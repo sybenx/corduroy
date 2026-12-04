@@ -13,6 +13,8 @@ import java.util.UUID
  * commit() for the session, so a crash right after a transition keeps it.
  */
 class Prefs(context: Context) {
+    /** For work that follows a settings change (geofences). */
+    val appContext: Context = context.applicationContext
     private val p: SharedPreferences = context.getSharedPreferences("corduroy", Context.MODE_PRIVATE)
 
     var server: String
@@ -73,6 +75,21 @@ class Prefs(context: Context) {
         set(v) = p.edit().putString("pushToken", v).apply()
 
     /** Heartbeat of a running tracker, for the watchdog. */
+    /** Auto start (contract 0.8.6): recording starts by itself on reaching a mountain. On by default. */
+    var autoTrack: Boolean
+        get() = p.getBoolean("autoTrack", true)
+        set(v) = p.edit().putBoolean("autoTrack", v).apply()
+
+    /** The phone's local date (YYYY-MM-DD) on which the rider stopped by hand: no auto start again that day. */
+    var autoQuietDate: String
+        get() = p.getString("autoQuietDate", "") ?: ""
+        set(v) = p.edit().putString("autoQuietDate", v).apply()
+
+    /** The tracker is Waiting because a geofence started it (not a tap): leaving that geofence ends it. */
+    var autoWaiting: Boolean
+        get() = p.getBoolean("autoWaiting", false)
+        set(v) = p.edit().putBoolean("autoWaiting", v).apply()
+
     var lastAliveAt: Long
         get() = p.getLong("lastAliveAt", 0)
         set(v) = p.edit().putLong("lastAliveAt", v).apply()

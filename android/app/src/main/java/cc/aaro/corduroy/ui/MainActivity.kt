@@ -108,6 +108,9 @@ class MainActivity : ComponentActivity() {
         Uploads.kickMedia(this)
         cc.aaro.corduroy.push.Push.register(this)
         cc.aaro.corduroy.tracker.WatchdogWorker.schedule(this)
+        // Auto start (contract 0.8.6): geofences around every resort, kept in step.
+        cc.aaro.corduroy.tracker.AutoTrack.schedule(this)
+        cc.aaro.corduroy.tracker.AutoTrack.sync(this, fromOpen = true)
         // A day that was cut short by the phone (killed, rebooted, permission back)
         // picks up again the moment the app is opened.
         val s = prefs.session()
@@ -143,6 +146,7 @@ object ConfigHub {
                     if (cc.aaro.corduroy.core.ConfigRules.mayPersist(prefs.session().state.running, cfg)) {
                         prefs.configJson = r.body
                         version.value++
+                        cc.aaro.corduroy.tracker.AutoTrack.sync(prefs.appContext)
                     } else {
                         DebugLog.log("New settings have no usable trip or area; keeping today's")
                     }

@@ -1,4 +1,5 @@
 import { openStatusPage } from '../live';
+import { inApp } from '../nativeApp';
 import { isLive, update } from '../store';
 import { dayName, rangeLabel } from '../time';
 import { useStore } from './common';
@@ -28,20 +29,20 @@ export function TopBar() {
   else if (s.phase === 'no-trip') sub = 'Nothing yet';
   else if (!s.trip && s.lookResort) sub = 'Looking around';
   else if (s.phase === 'loading') sub = 'Loading map';
-  // What's open today, one tap from the map (also in the mountain menu).
+  // What's open today, and Update lifts (opens the resort's page; the app reads it and shares it) at the top.
   const pkg = s.pkg;
   const st = s.resortStatus && s.resortStatus.resort_id === pkg?.resort.id ? s.resortStatus : null;
-  const url = pkg && !st ? statusUrl() : null;
-  let open: { text: string; go: () => void } | null = null;
+  const url = pkg ? statusUrl() : null;
+  let counts: { text: string; go: () => void } | null = null;
   if (st && (st.runs.length || st.lifts.length)) {
     const runs = st.runs.length ? `${st.runs.filter((r) => r.open).length} of ${st.runs.length} runs open` : '';
     const lifts = st.lifts.length ? `${st.lifts.filter((l) => l.status === 'open').length} of ${st.lifts.length} lifts` : '';
-    open = { text: [runs, lifts].filter(Boolean).join(' · '), go: () => update({ panel: s.panel === 'status' ? null : 'status' }) };
-  } else if (pkg && url) {
-    open = { text: "See what's open today", go: () => openStatusPage(pkg.resort.id, url) };
+    counts = { text: [runs, lifts].filter(Boolean).join(' · '), go: () => update({ panel: s.panel === 'status' ? null : 'status' }) };
   }
+  const refresh = pkg && url ? { text: inApp() ? 'Update lifts' : 'Lift status', go: () => openStatusPage(pkg.resort.id, url) } : null;
+  const second = counts || refresh;
   return (
-    <header class={open ? 'topbar glass two' : 'topbar glass'}>
+    <header class={second ? 'topbar glass two' : 'topbar glass'}>
       <div class="topbar-row">
       <button class="topbar-text" disabled={!canPick} onClick={() => update({ panel: s.panel === 'days' ? null : 'days' })}
         aria-haspopup="dialog" aria-expanded={s.panel === 'days'} aria-label="Pick a day">
@@ -54,12 +55,22 @@ export function TopBar() {
       {pill && <span class={pill.cls}><i />{pill.text}</span>}
       <TopBarActions />
       </div>
-      {open && (
-        <button class="topbar-open" onClick={open.go}>
-          <IconLift size={15} />
-          <span>{open.text}</span>
-          <IconChevron size={13} dir="right" />
-        </button>
+      {second && (
+        <div class="topbar-row topbar-lifts">
+          {counts && (
+            <button class="topbar-open" onClick={counts.go}>
+              <IconLift size={15} />
+              <span>{counts.text}</span>
+              <IconChevron size={13} dir="right" />
+            </button>
+          )}
+          {refresh && (
+            <button class={counts ? 'topbar-update' : 'topbar-update solo'} onClick={refresh.go}>
+              {!counts && <IconLift size={15} />}
+              <span>{refresh.text}</span>
+            </button>
+          )}
+        </div>
       )}
     </header>
   );

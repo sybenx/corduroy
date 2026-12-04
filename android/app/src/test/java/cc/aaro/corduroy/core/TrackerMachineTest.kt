@@ -264,6 +264,20 @@ class TrackerMachineTest {
         assertEquals(listOf(TrackerState.RIDING), ports3.events.map { it.state })
     }
 
+    @Test fun anAutoStartInsideCountsAsFromWaiting() {
+        // 0.8.6: a geofence started it, so a pass on a nearby road stays a drive-by.
+        assertEquals(StartResult.Started, m.start(config, fix(), auto = true))
+        assertEquals(TrackerState.RIDING, m.session.state)
+        assertTrue(m.session.fromWaiting)
+        assertTrue(m.session.reason.startsWith("Arrived at"))
+        // On the wire it arrives the way a waiting tracker does: a waiting ping, then riding.
+        assertEquals(TrackerState.WAITING, ports.lives.first().state)
+        assertEquals(TrackerState.RIDING, ports.events.single().state)
+        // Outside every resort it waits, like START.
+        val m2 = TrackerMachine(clock, battery, FakePorts())
+        assertEquals(StartResult.Waiting, m2.start(config, fix(lon = EAST_EDGE + 0.019), auto = true))
+    }
+
     @Test fun aRoughFixStartRidesOnTheWireOnlyOnceTheWaitingPingIsAnswered() {
         ports.holdAnswers = true
         assertEquals(StartResult.Started, m.start(config, fix(lon = EAST_EDGE + 0.0076, acc = 150.0)))

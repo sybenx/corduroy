@@ -225,7 +225,7 @@ describe('tracker config', () => {
       batch_max_points: 3600, max_chunk_bytes: 8388608, trip_gap_days: 3,
       paused_stale_after_s: 900, move_radius_m: 30, move_speed_mps: 1.5, good_fix_accuracy_m: 20,
       record_max_accuracy_m: 100, paused_check_min_s: 30, paused_check_max_s: 300, gps_window_s: 30,
-      start_fix_timeout_s: 20, watchdog_s: 600, waiting_check_s: 300, drive_by_climb_m: 100, drive_by_dwell_s: 900,
+      start_fix_timeout_s: 20, watchdog_s: 600, waiting_check_s: 300, drive_by_climb_m: 100, drive_by_dwell_s: 900, auto_start_margin_m: 3000,
     });
   });
 

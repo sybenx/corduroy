@@ -76,6 +76,11 @@
             android:name=".tracker.AlarmReceiver"
             android:exported="false" />
 
+        <!-- Auto start (contract 0.8.6): resort geofences. -->
+        <receiver
+            android:name=".tracker.GeofenceReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".update.UpdateReceiver"
             android:exported="false" />

@@ -82,6 +82,7 @@ object Json {
             waitingCheckS = o.optLong("waiting_check_s", d.waitingCheckS).coerceAtLeast(15),
             driveByClimbM = o.optDouble("drive_by_climb_m", d.driveByClimbM).takeIf { it.isFinite() } ?: d.driveByClimbM,
             driveByDwellS = o.optLong("drive_by_dwell_s", d.driveByDwellS).coerceAtLeast(0),
+            autoStartMarginM = o.optDouble("auto_start_margin_m", d.autoStartMarginM).takeIf { it.isFinite() && it >= 0 } ?: d.autoStartMarginM,
             watchdogS = o.optLong("watchdog_s", d.watchdogS).coerceAtLeast(60),
         )
     }
