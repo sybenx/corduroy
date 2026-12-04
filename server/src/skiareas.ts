@@ -8,7 +8,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { GeoJsonPolygon } from './contract.js';
 import { bbox, haversine, inside } from './geo.js';
 
-export const DEFAULT_SKI_AREAS_URL = 'https://tiles.skimap.org/geojson/ski_areas.geojson';
+export const DEFAULT_SKI_AREAS_URL = 'https://tiles.openskimap.org/geojson/ski_areas.geojson';
 /** A ski area known only by a point counts within this distance; a resort made from one gets a circle this wide. */
 export const NEAR_M = 1500;
 const REFRESH_MS = 7 * 24 * 3600_000;
