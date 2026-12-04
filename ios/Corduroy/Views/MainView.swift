@@ -127,6 +127,25 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
             }
+            if let page = statusPage {
+                // Update lifts: the resort's page, read and shared with everyone (0.7.0).
+                Button {
+                    openStatus = page
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "cablecar")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Update lifts").hesh(13, .semibold)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 32)
+                    .background(Capsule().fill(Hesh.green))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("runs-and-lifts")
+                .accessibilityLabel("Update lifts at \(page.resort.name)")
+            }
             Button {
                 showYou = true
             } label: {
@@ -261,11 +280,6 @@ struct MainView: View {
         VStack(spacing: 0) {
             linkRow(icon: "map", title: "Open the map", subtitle: "See where everyone is right now", id: "maps",
                     action: openMap)
-            if let page = statusPage {
-                Rectangle().fill(Hesh.line).frame(height: 1).padding(.leading, 62)
-                linkRow(icon: "cablecar", title: "Runs and lifts", subtitle: "What's open at \(page.resort.name)",
-                        id: "runs-and-lifts") { openStatus = page }
-            }
         }
         .padding(.vertical, 4)
         .glass()
