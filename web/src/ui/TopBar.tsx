@@ -1,8 +1,10 @@
+import { openStatusPage } from '../live';
 import { isLive, update } from '../store';
 import { dayName, rangeLabel } from '../time';
 import { useStore } from './common';
 import { TopBarActions } from './EntryScreens';
-import { IconChevron } from './icons';
+import { IconChevron, IconLift } from './icons';
+import { statusUrl } from './RunsLifts';
 
 /**
  * The top bar: resort and day (opens the day picker), a Live/Paused/Offline
@@ -26,8 +28,21 @@ export function TopBar() {
   else if (s.phase === 'no-trip') sub = 'Nothing yet';
   else if (!s.trip && s.lookResort) sub = 'Looking around';
   else if (s.phase === 'loading') sub = 'Loading map';
+  // What's open today, one tap from the map (also in the mountain menu).
+  const pkg = s.pkg;
+  const st = s.resortStatus && s.resortStatus.resort_id === pkg?.resort.id ? s.resortStatus : null;
+  const url = pkg && !st ? statusUrl() : null;
+  let open: { text: string; go: () => void } | null = null;
+  if (st && (st.runs.length || st.lifts.length)) {
+    const runs = st.runs.length ? `${st.runs.filter((r) => r.open).length} of ${st.runs.length} runs open` : '';
+    const lifts = st.lifts.length ? `${st.lifts.filter((l) => l.status === 'open').length} of ${st.lifts.length} lifts` : '';
+    open = { text: [runs, lifts].filter(Boolean).join(' · '), go: () => update({ panel: s.panel === 'status' ? null : 'status' }) };
+  } else if (pkg && url) {
+    open = { text: "See what's open today", go: () => openStatusPage(pkg.resort.id, url) };
+  }
   return (
-    <header class="topbar glass">
+    <header class={open ? 'topbar glass two' : 'topbar glass'}>
+      <div class="topbar-row">
       <button class="topbar-text" disabled={!canPick} onClick={() => update({ panel: s.panel === 'days' ? null : 'days' })}
         aria-haspopup="dialog" aria-expanded={s.panel === 'days'} aria-label="Pick a day">
         <span class="topbar-title">{name || ' '}</span>
@@ -38,6 +53,14 @@ export function TopBar() {
       </button>
       {pill && <span class={pill.cls}><i />{pill.text}</span>}
       <TopBarActions />
+      </div>
+      {open && (
+        <button class="topbar-open" onClick={open.go}>
+          <IconLift size={15} />
+          <span>{open.text}</span>
+          <IconChevron size={13} dir="right" />
+        </button>
+      )}
     </header>
   );
 }
