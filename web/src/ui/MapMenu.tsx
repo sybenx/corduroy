@@ -1,5 +1,5 @@
 // The mountain button's menu (MapMenu): how much is open, Hide closed runs,
-// Snow or Satellite, 3D, the map saved for no signal, the whole mountain.
+// Snow, Trail map or Satellite, 3D, the map saved for no signal, the whole mountain.
 import { openStatusPage } from '../live';
 import { fitResort, map, set3d, terrainAvailable } from '../map/map';
 import { setLook } from '../map/snow';
@@ -38,7 +38,7 @@ export function MapMenu() {
   const url = statusUrl();
   const saved = !!pkg && s.savedPackages.has(pkgKey(pkg));
   const saving = !!pkg && s.saving === pkgKey(pkg);
-  const pick = (look: 'snow' | 'satellite') => setLook(map, s.pkg, look);
+  const pick = (look: 'snow' | 'flat' | 'satellite') => setLook(map, s.pkg, look);
   return (
     <>
       <div class="scrim clear" onClick={close} />
@@ -67,6 +67,9 @@ export function MapMenu() {
         <div class="looks" role="radiogroup" aria-label="Map look">
           <button role="radio" aria-checked={s.lookShown === 'snow'} class={`look look-snow${s.lookShown === 'snow' ? ' on' : ''}`} onClick={() => pick('snow')}>
             <i aria-hidden="true" /><span>Snow</span>
+          </button>
+          <button role="radio" aria-checked={s.lookShown === 'flat'} class={`look look-flat${s.lookShown === 'flat' ? ' on' : ''}`} onClick={() => pick('flat')}>
+            <i aria-hidden="true" /><span>Trail map</span>
           </button>
           <button role="radio" aria-checked={s.lookShown === 'satellite'} disabled={!hasImagery} class={`look look-sat${s.lookShown === 'satellite' ? ' on' : ''}`} onClick={() => pick('satellite')}>
             <i aria-hidden="true" /><span>Satellite</span>

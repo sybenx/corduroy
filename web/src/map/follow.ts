@@ -2,8 +2,8 @@
 // map, a rider card's Follow, or Follow me). Dragging the map stops it.
 import maplibregl from 'maplibre-gl';
 import { riderNow } from '../replay';
-import { state, update } from '../store';
-import { focusOn, map, uiPadding } from './map';
+import { isLive, state, update } from '../store';
+import { atResort, fitRotated, focusOn, lookUphillFrom, map, uiPadding, viewerMoved } from './map';
 
 /** Follow these riders: the map keeps them in view as they move. */
 export function follow(ids: string[]) {
@@ -31,6 +31,11 @@ export function applyFollow(first = false) {
   if (key === last && !first) return;
   last = key;
   if (pts.length === 1) {
+    // Follow me, at the resort: look up the slope you're on.
+    if (first && state.followIds[0] === state.me?.rider.id && atResort(pts[0][0], pts[0][1])) {
+      void lookUphillFrom(pts[0][0], pts[0][1], 14.5);
+      return;
+    }
     focusOn(pts[0][0], pts[0][1], first ? 14.5 : undefined, first ? 800 : 900);
     return;
   }
@@ -44,7 +49,43 @@ export function applyFollow(first = false) {
   const fits = Math.abs(ne.x - sw.x) < map.getContainer().clientWidth - pad.left - pad.right - 60
     && Math.abs(sw.y - ne.y) < map.getContainer().clientHeight - pad.top - pad.bottom - 60;
   if (fits) focusOn(c.lng, c.lat, undefined, first ? 800 : 900);
-  else map.fitBounds(b, { padding: pad, maxZoom: 15.5, duration: 900, freezeElevation: true });
+  else fitRotated(pts, map.getBearing(), { maxZoom: 15.5, duration: 900 });
+}
+
+/** Where the viewer is: their own dot when they're out riding now, else the
+ *  browser's location when this site may already read it (never asks). */
+async function viewerPosition(): Promise<{ lon: number; lat: number } | null> {
+  const me = state.me?.rider.id;
+  if (me && isLive() && state.date === state.today) {
+    const n = riderNow(me);
+    if (n.pos && (n.look === 'riding' || n.look === 'paused')) return n.pos;
+  }
+  try {
+    if (!navigator.geolocation || !navigator.permissions) return null;
+    const p = await navigator.permissions.query({ name: 'geolocation' });
+    if (p.state !== 'granted') return null;
+    return await new Promise((resolve) => navigator.geolocation.getCurrentPosition(
+      (g) => resolve({ lon: g.coords.longitude, lat: g.coords.latitude }),
+      () => resolve(null),
+      { maximumAge: 120_000, timeout: 5000 },
+    ));
+  } catch {
+    return null;
+  }
+}
+
+let openedOn: string | null = null;
+
+/** Opening the map at the resort you're at: on you, looking up your slope.
+ *  Once per resort shown, and never after the viewer moved the map. */
+export async function openOnViewer() {
+  const id = state.pkg?.resort.id;
+  if (!id || openedOn === id || viewerMoved() || state.following) return;
+  const pos = await viewerPosition();
+  if (!pos || state.pkg?.resort.id !== id || openedOn === id || viewerMoved() || state.following) return;
+  if (!atResort(pos.lon, pos.lat)) return;
+  openedOn = id;
+  await lookUphillFrom(pos.lon, pos.lat, 15);
 }
 
 /** A selected rider hidden behind the cards (their card just opened, say) slides into view. */

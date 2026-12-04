@@ -7,6 +7,7 @@ import { LiveStream } from './stream';
 import { changed, mergeTrack, serverNow, state, update, type ChatItem } from './store';
 import { map, refitIfUntouched, showResort } from './map/map';
 import { applyStatus } from './map/status';
+import { openOnViewer } from './map/follow';
 import { autoSavePackage, checkSaved, setPrimer } from './offline';
 import { keepTrying } from './retry';
 import { openStatusInApp } from './nativeApp';
@@ -66,6 +67,7 @@ async function useTrip(trip: Trip, date?: string) {
       update({ pkg });
       void loadStatus(id);
       await showResort(pkg);
+      void openOnViewer();
       void autoSavePackage(pkg);
     }, { label: 'resort package', stillWanted: () => resortShown === id });
   }
@@ -133,6 +135,7 @@ export async function lookAtResort(id: string) {
   update({ pkg });
   void loadStatus(id);
   await showResort(pkg);
+  void openOnViewer();
   void checkSaved(pkg);
 }
 
@@ -296,6 +299,7 @@ export async function showDay(date: string) {
       if (!d || req !== dayReq) return;
       applyDay(d, true);
       refitIfUntouched();
+      void openOnViewer();
       if (!isToday) {
         // A past day opens at the end of its last track.
         let end = 0;

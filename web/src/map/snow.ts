@@ -1,11 +1,13 @@
-// The two looks of the mountain: Satellite (the package's imagery) and Snow
-// (no imagery: white snow, strong hillshade lit from the northwest, and
-// contour lines), plus 3D on or off. Remembered per device.
+// The looks of the mountain: Satellite (the package's imagery), Snow (no
+// imagery: white snow, strong hillshade lit from the northwest, and contour
+// lines) and Trail map ('flat': white snow, the woods, runs and lifts with
+// arrows down the runs and up the lifts, no shading), plus 3D on or off.
+// Remembered per device.
 import maplibregl, { type Map as MLMap } from 'maplibre-gl';
 import type { ResortPackage } from '../api';
 import { changed, state } from '../store';
 
-export type MapLook = 'snow' | 'satellite';
+export type MapLook = 'snow' | 'flat' | 'satellite';
 
 const LOOK_KEY = 'corduroy.mapLook';
 const D3_KEY = 'corduroy.3d';
@@ -61,10 +63,27 @@ function addProtocol() {
   });
 }
 
+let demReady = false;
+
+/** Heights in meters at points, read from the shown package's elevation tiles
+ *  at zoom `z` (or the nearest lower zoom it has). NaN where it has none.
+ *  Rejects when the package has no elevation tiles. */
+export function heightsAt(pts: [number, number][], z: number): Promise<Float32Array> {
+  if (!demReady) return Promise.reject(new Error('no terrain'));
+  const id = nextId++;
+  const flat = new Float64Array(pts.length * 2);
+  pts.forEach((p, i) => { flat[i * 2] = p[0]; flat[i * 2 + 1] = p[1]; });
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve: (buf) => resolve(new Float32Array(buf)), reject });
+    contourWorker().postMessage({ type: 'heights', id, z, pts: flat }, [flat.buffer]);
+  });
+}
+
 /** Contour source and layers from this package's elevation tiles. */
 export function addContours(map: MLMap, demUrl: string, encoding: 'mapbox' | 'terrarium', maxzoom: number) {
   addProtocol();
   contourWorker().postMessage({ type: 'init', url: demUrl, encoding });
+  demReady = true;
   map.addSource('contours', { type: 'vector', tiles: ['snowcontour://{z}/{x}/{y}'], maxzoom: Math.min(15, maxzoom + 2), minzoom: 10 });
   const color = '#5f7391';
   map.addLayer({
@@ -97,6 +116,7 @@ export function addContours(map: MLMap, demUrl: string, encoding: 'mapbox' | 'te
 // ---------------------------------------------------------------- trees
 
 const TREE_LAYERS = ['trees-tint', 'trees', 'trees-edge'];
+const ARROW_LAYERS = ['runs-arrows', 'lifts-arrows'];
 
 /** Woods for the Snow look, as on a printed trail map: a faint grey-green
  *  tint, a fine stipple and a light edge, under the contours and runs. */
@@ -134,6 +154,7 @@ export function removeTrees(map: MLMap) {
 }
 
 export function resetContours() {
+  demReady = false;
   for (const [id, p] of pending) { p.reject(new Error('reset')); pending.delete(id); }
 }
 
@@ -142,27 +163,33 @@ export function resetContours() {
 /** Paint the map for the chosen look. Safe to call any time after the resort loads. */
 export function applyLook(map: MLMap, pkg: ResortPackage | null) {
   const hasImagery = !!pkg?.files.imagery && !!map.getLayer('imagery');
-  const look: MapLook = !hasImagery ? 'snow' : state.mapLook;
+  const look: MapLook = !hasImagery && state.mapLook === 'satellite' ? 'snow' : state.mapLook;
+  // Snow and Trail map share the white snow and the woods; Trail map leaves
+  // the shading and contours out and shows which way runs and lifts go.
+  const white = look !== 'satellite';
   const snow = look === 'snow';
   const vis = (id: string, on: boolean) => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
-  vis('imagery', !snow);
+  vis('imagery', !white);
   vis('contours', snow);
   vis('contours-label', snow);
-  for (const id of TREE_LAYERS) vis(id, snow);
+  for (const id of TREE_LAYERS) vis(id, white);
+  for (const id of ARROW_LAYERS) vis(id, look === 'flat');
   // Snow: everything white, the shape drawn by light and shadow.
-  map.setPaintProperty('bg', 'background-color', snow ? '#f2f5f8' : hasImagery ? '#d9dcd6' : '#e8eaed');
-  map.setPaintProperty('boundary-fill', 'fill-color', snow ? '#fbfcfd' : '#f8f9fa');
-  map.setPaintProperty('boundary-fill', 'fill-opacity', snow ? (map.getLayer('hillshade') ? 0.35 : 1) : hasImagery ? 0 : 1);
+  map.setPaintProperty('bg', 'background-color', white ? '#f2f5f8' : hasImagery ? '#d9dcd6' : '#e8eaed');
+  map.setPaintProperty('boundary-fill', 'fill-color', white ? '#fbfcfd' : '#f8f9fa');
+  map.setPaintProperty('boundary-fill', 'fill-opacity', white ? (map.getLayer('hillshade') ? 0.35 : 1) : hasImagery ? 0 : 1);
   if (map.getLayer('hillshade')) {
-    map.setPaintProperty('hillshade', 'hillshade-exaggeration', snow ? 0.75 : hasImagery ? 0.2 : 0.45);
+    // Trail map: no shading. The layer stays (at nothing) so the heights
+    // keep loading for 3D.
+    map.setPaintProperty('hillshade', 'hillshade-exaggeration', look === 'flat' ? 0 : snow ? 0.75 : hasImagery ? 0.2 : 0.45);
     map.setPaintProperty('hillshade', 'hillshade-illumination-direction', 315);
     map.setPaintProperty('hillshade', 'hillshade-shadow-color', snow ? '#6f84a3' : '#4a5466');
     map.setPaintProperty('hillshade', 'hillshade-highlight-color', '#ffffff');
     map.setPaintProperty('hillshade', 'hillshade-accent-color', snow ? '#9fb0c8' : '#8090a8');
   }
   // Runs read a touch stronger on white.
-  // Closed runs (run status) stay faint in both looks.
-  const runOpacity = ['case', ['==', ['get', 'closed'], true], 0.3, snow ? 0.9 : 0.75] as never;
+  // Closed runs (run status) stay faint in every look.
+  const runOpacity = ['case', ['==', ['get', 'closed'], true], 0.3, white ? 0.9 : 0.75] as never;
   // Only when it changes: a data-driven paint change re-parses the runs.
   for (const id of ['runs', 'runs-freeride']) {
     if (JSON.stringify(map.getPaintProperty(id, 'line-opacity')) !== JSON.stringify(runOpacity)) map.setPaintProperty(id, 'line-opacity', runOpacity);
