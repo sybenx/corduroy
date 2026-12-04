@@ -43,6 +43,7 @@ object Bridge {
         server: String,
         unsentPoints: Int,
         setAsidePoints: Int,
+        autoTrack: Boolean = true,
     ): JSONObject = JSONObject().apply {
         put("v", 1)
         put("version_name", versionName)
@@ -51,6 +52,7 @@ object Bridge {
         put("update_needs_tap", update == UpdateRules.Status.NEEDS_TAP)
         put("photos_allowed", photosAllowed)
         put("cell_upload", cellUpload)
+        put("auto_track", autoTrack)
         put("server", server)
         put("unsent_points", unsentPoints.coerceAtLeast(0))
         put("set_aside_points", setAsidePoints.coerceAtLeast(0))

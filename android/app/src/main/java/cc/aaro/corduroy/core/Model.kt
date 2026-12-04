@@ -98,6 +98,8 @@ data class Tunables(
     val driveByClimbM: Double = 100.0,
     /** Contract 0.8.5: this long inside the session resort (Riding and Paused added up) and a session begun from Waiting is no drive-by. */
     val driveByDwellS: Long = 900,
+    /** Auto start (contract 0.8.6): how far past boundary plus buffer each resort's geofence reaches, m. */
+    val autoStartMarginM: Double = 3000.0,
     val watchdogS: Long = 600,
 )
 

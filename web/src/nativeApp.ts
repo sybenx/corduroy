@@ -14,6 +14,7 @@
 //   CorduroyApp.signOut()
 //   CorduroyApp.appInfo(): string          JSON AppInfo (below), for the app's rows in You
 //   CorduroyApp.setCellUpload(on)          "true" / "false" (every argument is a string)
+//   CorduroyApp.setAutoTrack(on)           optional: start recording on reaching a mountain (0.8.6)
 //   CorduroyApp.allowPhotos(), shareLog(), installUpdate()
 //   CorduroyApp.deviceId(), deviceName()   optional: a join from the app is the app's device
 //   CorduroyApp.share(text)                optional: the system share sheet
@@ -52,6 +53,8 @@ export interface AppInfo {
   photos_allowed?: boolean;
   /** Full-size photos and videos may go over cell data. */
   cell_upload?: boolean;
+  /** Recording starts by itself on reaching a mountain (contract 0.8.6). Absent in older apps. */
+  auto_track?: boolean;
   server?: string;
   unsent_points?: number;
   set_aside_points?: number;
@@ -60,6 +63,7 @@ export interface AppInfo {
 interface NativeApp {
   appInfo?(): string;
   setCellUpload?(on: string): void;
+  setAutoTrack?(on: string): void;
   deviceId?(): string;
   deviceName?(): string;
   share?(text: string): void;
@@ -193,6 +197,7 @@ export function appInfo(): AppInfo | null {
   } catch (e) { console.warn('appInfo', e); return null; }
 }
 export const setCellUpload = (on: boolean) => call('setCellUpload', on ? 'true' : 'false');
+export const setAutoTrack = (on: boolean) => call('setAutoTrack', on ? 'true' : 'false');
 export const allowPhotos = () => call('allowPhotos');
 export const shareLog = () => call('shareLog');
 export const installUpdate = () => call('installUpdate');
@@ -210,6 +215,7 @@ export function appDevice(): { id: string; name: string } | null {
 export const appShare = share;
 export const appChangeServer = changeServer;
 export const appSetCellUpload = setCellUpload;
+export const appSetAutoTrack = setAutoTrack;
 export const appAllowPhotos = allowPhotos;
 export const appShareLog = shareLog;
 export const appInstallUpdate = installUpdate;

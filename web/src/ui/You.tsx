@@ -11,7 +11,7 @@ import { avatarOf, state, toast, update } from '../store';
 import { Avatar, useEscape, useStore } from './common';
 import { fmt } from './format';
 import {
-  appAllowPhotos, appChangeServer, appInfo, appInstallUpdate, appOpenSetup, appSetCellUpload, appShareLog, appSignOut,
+  appAllowPhotos, appChangeServer, appInfo, appInstallUpdate, appOpenSetup, appSetAutoTrack, appSetCellUpload, appShareLog, appSignOut,
   canChangeServer, inApp, onTrackerState, type AppInfo, type TrackerUiState,
 } from './entryBridge';
 import { copyText, IcBack, IcBell, IcCamera, IcDownload, IcNext, IcPeople, IcPin, IcShare, riderError, Row, shrink, Swatches, Switch } from './entryParts';
@@ -262,6 +262,10 @@ export function You({ onStop }: { onStop?: () => void }) {
           </div>
 
           <div class="en-switches">
+            {info && info.auto_track !== undefined && (
+              <Switch title="Track automatically" detail="Recording starts by itself when you get to a mountain. Turn off to use Start instead."
+                checked={info.auto_track} onChange={(on) => inTheApp(() => appSetAutoTrack(on), { auto_track: on })} />
+            )}
             {info && (
               <Switch title="Share photos you take while skiing" detail={info.photos_allowed ? 'They pop up on the map where you took them.' : 'Allow Hesh to see new photos and they pop up on the map where you took them.'}
                 checked={!!info.photos_allowed}
