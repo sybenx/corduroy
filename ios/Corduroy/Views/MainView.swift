@@ -74,6 +74,19 @@ struct MainView: View {
             .environment(\.colorScheme, .light)
             .preferredColorScheme(.light)
         }
+        // "Track your run?" (0.9.0): at a ski area with no resort yet.
+        .alert("Track your run?", isPresented: Binding(get: { model.trackHere != nil }, set: { if !$0 && model.trackHere != nil { model.declineTrackHere() } }),
+               presenting: model.trackHere) { _ in
+            Button("Track") {
+                Task { if await model.acceptTrackHere() { tracker.startTapped() } }
+            }
+            Button("Not now", role: .cancel) { model.declineTrackHere() }
+        } message: { area in
+            Text(area.name)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            lookForSkiArea()
+        }
         .onChange(of: s.lowPower) { on in
             if !on { seenBatterySaver = false }
         }
@@ -102,6 +115,15 @@ struct MainView: View {
     private var statusPage: StatusPage.Target? {
         StatusPage.pick(resorts: model.config?.resorts ?? [], session: s.sessionResort,
                         tracking: recording, near: tracker.lastKnownFix)
+    }
+
+    /// Outside every resort and not tracking: ask the server whether this is a ski area with no resort yet.
+    private func lookForSkiArea() {
+        guard !active, !tracker.isActive, let fix = tracker.lastKnownFix,
+              Date().timeIntervalSince1970 * 1000 - Double(fix.t) < 30 * 60 * 1000 else { return }
+        let resorts = model.config?.resorts ?? []
+        if resorts.contains(where: { (Boundary(geoJSON: $0.boundary, bufferM: $0.resort.bufferM)?.contains(fix)) ?? false }) { return }
+        Task { await model.checkTrackHere(at: fix) }
     }
 
     private func openMap() {

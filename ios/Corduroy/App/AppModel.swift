@@ -163,6 +163,52 @@ final class AppModel: ObservableObject {
 
     /// Sends what the Runs and lifts screen read from the resort's page (0.7.0). Returns whether
     /// the server took it.
+    // MARK: - Track your run? (0.9.0)
+
+    /// A ski area the phone is at that has no resort yet: the prompt shows while set.
+    @Published var trackHere: APIClient.SkiArea?
+
+    /// On open, outside every resort: is this a ski area with no resort yet?
+    func checkTrackHere(at fix: Fix) async {
+        guard let api = api(), trackHere == nil else { return }
+        do {
+            let r = try await api.skiAreaHere(lat: fix.lat, lon: fix.lon)
+            guard r.resortId == nil, let a = r.skiArea else { return }
+            if UserDefaults.standard.string(forKey: "trackHereDeclined") == "\(a.id)/\(Self.today())" { return }
+            log.add("config", "Track your run? offered at \(a.name)")
+            trackHere = a
+        } catch {
+            log.add("config", "ski area lookup failed: \(error)")
+        }
+    }
+
+    func declineTrackHere() {
+        if let a = trackHere { UserDefaults.standard.set("\(a.id)/\(Self.today())", forKey: "trackHereDeclined") }
+        trackHere = nil
+    }
+
+    /// Yes: makes the resort for everyone and fetches the settings that now hold it. True when added.
+    func acceptTrackHere() async -> Bool {
+        guard let a = trackHere, let api = api() else { return false }
+        trackHere = nil
+        do {
+            _ = try await api.addSkiAreaResort(id: a.id)
+            log.add("config", "added \(a.name)")
+            _ = await refreshConfig(reason: "added \(a.name)")
+            return true
+        } catch {
+            log.add("config", "adding \(a.name) failed: \(error)")
+            return false
+        }
+    }
+
+    private static func today() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
     func shareResortStatus(resortId: String, _ status: ResortStatusIn) async -> Bool {
         guard let api = api() else { return false }
         let what = "\(status.lifts.count) lifts and \(status.runs.count) runs as of \(status.sourceTime)"
