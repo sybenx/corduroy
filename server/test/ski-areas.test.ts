@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join as pjoin } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { circle, compact } from '../src/skiareas.js';
+import { circle, compact, SkiAreaIndex } from '../src/skiareas.js';
 import { DEFAULT_PALETTE } from '../src/store.js';
 import { IN, join, setup, type T } from './helpers.js';
 
@@ -30,9 +30,26 @@ describe('ski area index', () => {
     expect(ring[0]).toEqual(ring[ring.length - 1]);
     expect(ring.length).toBeGreaterThan(20);
   });
+
+  it('reaches past the boundary to the base: the nearest boundary, a containing area first', () => {
+    const idx = new SkiAreaIndex('/nonexistent', null);
+    idx.set(compact(FEED));
+    // About 1 km south of Powder's edge (the base, the ticket booth): only with reach.
+    expect(idx.at(41.351, -111.78)?.id).toBeUndefined();
+    expect(idx.at(41.351, -111.78, 3500)?.id).toBe('osm-powder');
+    // About 5 km south: past the reach.
+    expect(idx.at(41.315, -111.78, 3500)).toBeNull();
+    // A point-only area's boundary is a circle of 1500 m: 4.4 km off is 2.9 km past it.
+    expect(idx.at(42.008, -111.544, 3500)?.id).toBe('pt-beaver');
+    expect(idx.at(42.008, -111.544, 2000)).toBeNull();
+    expect(idx.at(42.03, -111.544, 3500)).toBeNull();
+    // Inside Powder and within reach of Beaver's circle too: the containing area wins.
+    idx.set(compact({ type: 'FeatureCollection', features: [...FEED.features, { type: 'Feature', properties: { id: 'pt-near', name: 'Near', activities: ['downhill'] }, geometry: { type: 'Point', coordinates: [-111.78, 41.395] } }] }));
+    expect(idx.at(41.399, -111.78, 3500)?.id).toBe('osm-powder');
+  });
 });
 
-describe('Track your run? (0.9.0)', () => {
+describe('Skiing here? (0.9.0)', () => {
   let t: T;
   beforeEach(async () => {
     t = await setup();
@@ -46,6 +63,8 @@ describe('Track your run? (0.9.0)', () => {
     expect((await at(41.38, -111.78)).json()).toEqual({ ski_area: { id: 'osm-powder', name: 'Powder Mountain' }, resort_id: null, near_m: 1500 });
     // Near a point-only area counts; far from everything is nothing.
     expect((await at(41.97, -111.55)).json().ski_area?.id).toBe('pt-beaver');
+    // The base and ticket booth, about 1 km outside the boundary, count (buffer plus auto start margin).
+    expect((await at(41.351, -111.78)).json().ski_area?.id).toBe('osm-powder');
     expect((await at(40, -100)).json().ski_area).toBeNull();
     // Inside one of the server's resorts.
     expect((await at(IN.lat, IN.lon)).json().resort_id).toBe(t.resort.id);

@@ -1,4 +1,4 @@
-// "Track your run?" (contract 0.9.0): the ski area a phone is in, and a
+// "Skiing here?" (contract 0.9.0): the ski area a phone is in, and a
 // resort made from it for everyone, tracking right away from its boundary
 // while the full map builds on the host (see mapbuilds.ts).
 import { existsSync } from 'node:fs';
@@ -27,7 +27,7 @@ export async function registerSkiAreaRoutes(app: FastifyInstance, ctx: Ctx, h: H
 
   await app.register(async (api) => {
     api.get('/api/ski-areas/here', async (req) => {
-      h.auth(req);
+      const auth = h.auth(req);
       const q = req.query as { lat?: string; lon?: string };
       const lat = Number(q.lat), lon = Number(q.lon);
       if (!(q.lat && q.lon && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) {
@@ -36,7 +36,8 @@ export async function registerSkiAreaRoutes(app: FastifyInstance, ctx: Ctx, h: H
       const resort = mapped().find((r) => {
         try { return insideWithBuffer(lon, lat, JSON.parse(r.boundary) as GeoJsonPolygon, r.buffer_m); } catch { return false; }
       });
-      const a = index.at(lat, lon);
+      // Wherever a resort made from it would auto start: the base, the ticket booth, the lots.
+      const a = index.at(lat, lon, DEFAULT_BUFFER_M + Number(store.tunables(auth.group).auto_start_margin_m ?? 0));
       return { ski_area: a ? { id: a.id, name: a.name } : null, resort_id: resort?.id ?? null, near_m: NEAR_M };
     });
 

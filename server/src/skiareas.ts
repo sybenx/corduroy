@@ -1,15 +1,15 @@
 // The ski area index (contract 0.9.0): every downhill ski area in the world,
-// from OpenSkiMap's bulk download (built from OpenStreetMap), so "Track your
-// run?" can name the mountain a phone is on and make a resort from it. No
+// from OpenSkiMap's bulk download (built from OpenStreetMap), so "Skiing
+// here?" can name the mountain a phone is on and make a resort from it. No
 // live map API: one file, fetched now and then, cut down to what lookups need.
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyBaseLogger } from 'fastify';
 import type { GeoJsonPolygon } from './contract.js';
-import { bbox, haversine, inside } from './geo.js';
+import { bbox, distanceToEdge, haversine, inside } from './geo.js';
 
 export const DEFAULT_SKI_AREAS_URL = 'https://tiles.openskimap.org/geojson/ski_areas.geojson';
-/** A ski area known only by a point counts within this distance; a resort made from one gets a circle this wide. */
+/** A resort made from a ski area known only by a point gets a circle this wide (its boundary for lookups too). */
 export const NEAR_M = 1500;
 const REFRESH_MS = 7 * 24 * 3600_000;
 
@@ -89,21 +89,32 @@ export class SkiAreaIndex {
 
   get(id: string): SkiAreaEntry | undefined { return this.byId.get(id); }
 
-  /** The ski area holding the spot: a polygon containing it (the smallest), else the nearest point-only area within NEAR_M. */
-  at(lat: number, lon: number): SkiAreaEntry | null {
+  /**
+   * The ski area for the spot: a polygon containing it (the smallest), else
+   * the one with the nearest boundary within [reachM] of it (a point-only
+   * area's boundary is a circle of NEAR_M). The reach is a resort's buffer
+   * plus the auto start margin, so the base village and ticket booth count.
+   */
+  at(lat: number, lon: number, reachM = 0): SkiAreaEntry | null {
     let best: SkiAreaEntry | null = null;
     let bestArea = Infinity;
     let near: SkiAreaEntry | null = null;
-    let nearD = NEAR_M;
+    let nearD = reachM;
+    const dLat = reachM / 111_000;
+    const dLon = dLat / Math.max(0.1, Math.cos((lat * Math.PI) / 180));
     for (const a of this.areas) {
       const [w, s, e, n] = a.bbox;
-      if (lon < w || lon > e || lat < s || lat > n) continue;
+      if (lon < w - dLon || lon > e + dLon || lat < s - dLat || lat > n + dLat) continue;
       if (a.geometry) {
-        if (!inside(lon, lat, a.geometry)) continue;
-        const area = (e - w) * (n - s);
-        if (area < bestArea) { best = a; bestArea = area; }
+        if (inside(lon, lat, a.geometry)) {
+          const area = (e - w) * (n - s);
+          if (area < bestArea) { best = a; bestArea = area; }
+        } else if (!best) {
+          const d = distanceToEdge(lon, lat, a.geometry);
+          if (d <= nearD) { near = a; nearD = d; }
+        }
       } else {
-        const d = haversine(lat, lon, a.center[1], a.center[0]);
+        const d = Math.max(0, haversine(lat, lon, a.center[1], a.center[0]) - NEAR_M);
         if (d <= nearD) { near = a; nearD = d; }
       }
     }
