@@ -51,13 +51,43 @@ Pages:
   resort has "Save map for offline", since there is no trip yet to save it
   automatically.
 
-- **Snow or Satellite**: the mountain button opens a small chooser: Snow
-  (no photos; white snow, hillshade lit from the northwest, contour lines
-  made in a web worker from the package's own Terrain-RGB tiles with
-  maplibre-contour, 20 m / 100 m or 50 ft / 250 ft up close, labels on the
-  bigger ones), Satellite (the package's photos), 3D on or off, and "Show
-  the whole mountain". Remembered on this device. Packages with no photos
-  open in Snow. Contours come from the saved terrain, so they draw with no
+- **Snow, Trail map or Satellite**: the mountain button opens a small
+  chooser: Snow (no photos; white snow, hillshade lit from the northwest,
+  contour lines made in a web worker from the package's own Terrain-RGB
+  tiles with maplibre-contour, 20 m / 100 m or 50 ft / 250 ft up close,
+  labels on the bigger ones), Trail map (white snow, the woods, runs and
+  lifts, no shading or contours, and small arrows in each run's color
+  pointing downhill and up each lift, from zoom 13 for runs and 12.5 for
+  lifts), Satellite (the package's photos), 3D on or off (with any look),
+  and "Show the whole mountain". Remembered on this device; Satellite stays
+  the default. Packages with no photos open in Snow.
+  `node dev/look-trail.mjs <server> [out-dir] "Vail" [lon,lat ...]` takes
+  read-only screenshots of a real resort in Trail map, and checks the arrows
+  against MapLibre's own terrain heights.
+- **Which way is downhill** (`src/map/facing.ts`): OSM lines are drawn either
+  way, so once the package's elevation tiles are in, the contour worker reads
+  the height at both ends of every run and lift (zoom 12, about 15 m per
+  pixel) and the page turns runs to run downhill and lifts to run up (ends
+  within 4 m of each other: no arrows). Packages with no terrain get no
+  arrows.
+- **The default view looks up the mountain**, like a printed trail map: base
+  at the bottom of the screen, peaks at the top. The base is the middle of
+  the lowest lift bottoms (within 90 m of the lowest one; lifts climbing at
+  least 40 m); the high ground is the middle of the highest quarter of run
+  and lift tops; the bearing runs from one to the other. It needs two such
+  lifts and at least 150 m of climb over 400 m, else the view stays north
+  up (test areas, small hills). The runs and lifts are framed at that
+  bearing (not a north-up box), in 3D with the usual tilt. Kept per resort
+  and package version on the device, so the next open faces the right way at
+  once; the first open turns once the heights are in. The compass still
+  turns the map to north; "Show the whole mountain" goes back to the view
+  from the base. Rotating stays free.
+- **From where you are**: when you're out riding at the resort (your own
+  dot, live), the map opens on you and Follow me centers on you, both turned
+  up the slope you're on (the fall line from the heights 40 m around you;
+  gentler than 4 degrees and it keeps the resort's facing), keeping the 3D
+  tilt. In a browser that already lets this site read its location, the
+  map opens there the same way; it never asks. Contours come from the saved terrain, so they draw with no
   signal. `node dev/look-snow.mjs <server> "Vail"` takes read-only
   screenshots of a real resort in Snow (only GETs pass through).
   When the package has a `trees` file, Snow draws the woods like a printed

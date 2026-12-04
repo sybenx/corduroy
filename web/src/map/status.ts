@@ -54,6 +54,14 @@ export function setBase(resortId: string, runs: GeoJSON.FeatureCollection, lifts
   return decorate(current?.status ?? null);
 }
 
+/** Draw the runs and lifts again as they are now (turned downhill, say), with the status they have. */
+export function redrawBase(map: MLMap, resortId: string) {
+  if (!baseRuns || !baseLifts || resortId !== baseResort) return;
+  const { runs, lifts } = decorate(current?.resortId === resortId ? current.status : null);
+  (map.getSource('runs') as GeoJSONSource | undefined)?.setData(runs);
+  (map.getSource('lifts') as GeoJSONSource | undefined)?.setData(lifts);
+}
+
 export function clearBase() {
   baseRuns = null;
   baseLifts = null;

@@ -1,6 +1,6 @@
 // Map look. A clean neutral base so the map reads well with only a boundary;
 // imagery and terrain sit underneath when the resort package has them.
-import type { StyleSpecification, ExpressionSpecification } from 'maplibre-gl';
+import type { StyleSpecification, ExpressionSpecification, Map as MLMap } from 'maplibre-gl';
 
 export const C = {
   bg: '#e8eaed',
@@ -48,6 +48,44 @@ const IS_AREA = f(['match', ['geometry-type'], ['Polygon', 'MultiPolygon'], true
 // Downhill when untagged; nordic, sled and the like get a quieter look.
 const DOWNHILL = f(['any', ['!', ['has', 'piste:type']], ['==', ['get', 'piste:type'], 'downhill']]);
 const FREERIDE = f(['==', DIFF, 'freeride']);
+// Arrows along runs (downhill) and lifts (uphill) for the Trail map look: one
+// small arrowhead per color, white-edged, drawn once at load (see createMap).
+// The lines are turned to run downhill and up the lift first (map/facing.ts),
+// which marks them `oriented`.
+const ARROW_COLORS: Record<string, string> = {
+  green: DIFFICULTY_COLOR.easy, blue: DIFFICULTY_COLOR.intermediate, black: DIFFICULTY_COLOR.advanced,
+  orange: DIFFICULTY_COLOR.freeride, red: DIFFICULTY_COLOR.extreme, grey: UNKNOWN, closed: '#a4abb5', lift: C.lift,
+};
+const ARROW_PX = 3; // drawn at 3x, so they stay sharp when sized up with zoom
+
+export function arrowImages(map: MLMap) {
+  for (const [name, color] of Object.entries(ARROW_COLORS)) {
+    const id = `arrow-${name}`;
+    if (map.hasImage(id)) continue;
+    // An arrowhead pointing along the line (+x), 14 x 14 px with its edge.
+    const n = 14 * ARROW_PX, c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d')!;
+    g.scale(ARROW_PX, ARROW_PX);
+    g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(12.2, 7);
+    g.lineTo(2.6, 2.2);
+    g.lineTo(5.2, 7);
+    g.lineTo(2.6, 11.8);
+    g.closePath();
+    g.strokeStyle = 'rgba(255,255,255,0.95)';
+    g.lineWidth = 2.6;
+    g.stroke();
+    g.fillStyle = color;
+    g.fill();
+    map.addImage(id, g.getImageData(0, 0, n, n), { pixelRatio: ARROW_PX });
+  }
+}
+
+const ORIENTED = f(['==', ['get', 'oriented'], true]);
+const RUN_ARROW = f(['case', CLOSED, 'arrow-closed', ['match', DIFF, ['novice', 'easy'], 'arrow-green', 'intermediate', 'arrow-blue', ['advanced', 'expert'], 'arrow-black', 'freeride', 'arrow-orange', 'extreme', 'arrow-red', 'arrow-grey']]);
+
 const LABEL_COLOR = f(['match', DIFF, ['novice', 'easy'], '#147a3f', 'intermediate', '#1a4fb0', ['freeride'], '#a35800', ['advanced', 'expert'], '#1b1f26', '#4a515c']);
 
 export function baseStyle(glyphs: string): StyleSpecification {
@@ -159,6 +197,42 @@ export function baseStyle(glyphs: string): StyleSpecification {
         id: 'stations', type: 'circle', source: 'stations',
         minzoom: 12,
         paint: { 'circle-color': '#ffffff', 'circle-stroke-color': C.lift, 'circle-stroke-width': 1.6, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 2.5, 16, 4.5] },
+      },
+      // Which way runs and lifts go (Trail map look only): sparse arrowheads
+      // in the run's color, more of them and bigger as you zoom in. Under the
+      // labels, which win where they meet.
+      {
+        id: 'runs-arrows', type: 'symbol', source: 'runs',
+        minzoom: 13,
+        filter: f(['all', IS_LINE, DOWNHILL, ORIENTED]),
+        layout: {
+          visibility: 'none',
+          'symbol-placement': 'line',
+          'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 13, 150, 15, 190, 17, 240] as unknown as ExpressionSpecification,
+          'icon-image': RUN_ARROW,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.8, 15, 1.05, 17, 1.3] as unknown as ExpressionSpecification,
+          'icon-rotation-alignment': 'map',
+          'icon-pitch-alignment': 'map',
+          'icon-keep-upright': false,
+          'icon-padding': 2,
+        },
+        paint: { 'icon-opacity': ['case', CLOSED, 0.75, 0.95] as unknown as ExpressionSpecification },
+      },
+      {
+        id: 'lifts-arrows', type: 'symbol', source: 'lifts',
+        minzoom: 12.5,
+        filter: ORIENTED,
+        layout: {
+          visibility: 'none',
+          'symbol-placement': 'line',
+          'symbol-spacing': ['interpolate', ['linear'], ['zoom'], 12.5, 220, 15, 280, 17, 340] as unknown as ExpressionSpecification,
+          'icon-image': ['case', LIFT_CLOSED, 'arrow-closed', 'arrow-lift'] as unknown as ExpressionSpecification,
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 12.5, 0.8, 15, 1.05, 17, 1.3] as unknown as ExpressionSpecification,
+          'icon-rotation-alignment': 'map',
+          'icon-pitch-alignment': 'map',
+          'icon-keep-upright': false,
+          'icon-padding': 2,
+        },
       },
       // Rider tracks, cut into one-minute pieces so replay only swaps filters:
       // pieces after the replay time are faint, the piece under it is drawn

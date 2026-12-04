@@ -4,9 +4,10 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import type { ResortPackage } from '../api';
 import { absUrl } from '../api';
 import { changed, state } from '../store';
-import { baseStyle } from './style';
+import { arrowImages, baseStyle } from './style';
 import { addContours, addTrees, applyLook, remember3d, removeTrees, resetContours, treeImage } from './snow';
-import { clearBase, setBase } from './status';
+import { clearBase, redrawBase, setBase } from './status';
+import { type Facing, orientTrails, savedFacing, saveFacing, uphillAt } from './facing';
 import { loadAccess } from './trails';
 
 let protocolAdded = false;
@@ -37,9 +38,9 @@ export function createMap(container: HTMLElement): MLMap {
   // The woods stipple goes in before any data: adding an image later reloads
   // every tile that might use images, and a reload landing while new runs are
   // still parsing leaves MapLibre unable to query them.
-  styleReady = new Promise((r) => (m.loaded() ? r() : m.once('load', () => { treeImage(m); r(); })));
+  styleReady = new Promise((r) => (m.loaded() ? r() : m.once('load', () => { treeImage(m); arrowImages(m); r(); })));
   map.touchZoomRotate.enableRotation();
-  map.on('movestart', (e) => { if ((e as { originalEvent?: Event }).originalEvent) userMoved = true; });
+  map.on('movestart', (e) => { if ((e as { originalEvent?: Event }).originalEvent) { userMoved = true; userMoves++; } });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
   (window as unknown as { corduroyMap: MLMap }).corduroyMap = map; // handy for debugging and tests
   return map;
@@ -72,6 +73,15 @@ export let hasTerrain = false;
 /** The package has heights, so 3D and contours are possible. */
 export let terrainAvailable = false;
 let userMoved = false;
+/** Counts the viewer's own moves (drags, pinches, turns). */
+let userMoves = 0;
+/** The viewer has moved the map since the resort opened. */
+export const viewerMoved = () => userMoved;
+/** Which way the shown resort faces (null: north up), and the run and lift points the overview frames. */
+let facing: Facing | null = null;
+let contentPts: [number, number][] = [];
+/** What the camera was last put on by the app: the whole resort, or one spot (you). */
+let held: 'overview' | 'spot' = 'overview';
 
 function boundsOf(fc: FC): maplibregl.LngLatBounds | null {
   const b = new maplibregl.LngLatBounds();
@@ -116,6 +126,9 @@ export function clearResort() {
   for (const id of ['boundary', 'runs', 'lifts', 'stations']) (map.getSource(id) as GeoJSONSource | undefined)?.setData(empty);
   resortBounds = null;
   overviewBounds = null;
+  facing = null;
+  contentPts = [];
+  held = 'overview';
   changed();
 }
 
@@ -204,8 +217,12 @@ export async function showResort(pkg: ResortPackage) {
       if (!state.want3d) { changed(); return; }
       turnTerrainOn();
       // Tilt into 3D once the heights under the camera are in, unless the
-      // viewer has already moved the map.
-      map.once('idle', () => { if (!userMoved) fitResort(true); });
+      // viewer has already moved the map. Over one spot (you), just tilt.
+      map.once('idle', () => {
+        if (userMoved || gen !== showing) return;
+        if (held === 'spot') { if (hasTerrain) map.easeTo({ pitch: 55, duration: 700, freezeElevation: true }); }
+        else fitResort(true);
+      });
     };
     const onData = (e: maplibregl.MapSourceDataEvent) => { if (e.sourceId === 'terrain') enable3d(); };
     onTerrainData = onData;
@@ -220,7 +237,34 @@ export async function showResort(pkg: ResortPackage) {
   // whole boundary with its empty edges.
   const content = boundsOf({ type: 'FeatureCollection', features: [...runs.features, ...lifts.features] });
   overviewBounds = content;
+  contentPts = pointsOf([...runs.features, ...lifts.features]);
+  // Which way is downhill: runs and lifts turned to point the right way (the
+  // Trail map's arrows), and the way the resort faces for the default view.
+  // Known from the last visit when the package hasn't changed.
+  facing = pkg.files.terrain ? savedFacing(pkg.resort.id, pkg.resort.package_version) : null;
+  if (pkg.files.terrain) {
+    const before = facing?.bearing ?? null;
+    orientTrails(runs, lifts).then((f) => {
+      if (gen !== showing) return;
+      redrawBase(map, pkg.resort.id);
+      facing = f;
+      saveFacing(pkg.resort.id, pkg.resort.package_version, f);
+      // First visit: turn to face up the mountain, unless the viewer moved.
+      if (!userMoved && held === 'overview' && (f?.bearing ?? null) !== before) fitResort(true);
+    }).catch((e) => console.warn('heights', e));
+  }
   fitResort(gen > 1);
+}
+
+/** Every coordinate of these features (the overview frames them). */
+function pointsOf(features: GeoJSON.Feature[]): [number, number][] {
+  const out: [number, number][] = [];
+  const walk = (c: unknown): void => {
+    if (Array.isArray(c) && typeof c[0] === 'number') out.push([c[0], c[1] as number]);
+    else if (Array.isArray(c)) c.forEach(walk);
+  };
+  for (const f of features) if (f.geometry && 'coordinates' in f.geometry) walk(f.geometry.coordinates);
+  return out;
 }
 
 /** Once the day's tracks arrive, frame them if the viewer hasn't moved the map. */
@@ -240,6 +284,13 @@ export function uiPadding() {
 }
 
 export function fitResort(animate = true) {
+  held = 'overview';
+  // Looking up the mountain, from its base, when the heights say which way
+  // that is: the runs and lifts framed at that bearing.
+  if (overviewBounds && facing && contentPts.length > 1) {
+    fitRotated(contentPts, facing.bearing, { pitch: hasTerrain ? 50 : 0, duration: animate ? 900 : 0, maxZoom: 16 });
+    return;
+  }
   // Runs and lifts when the package has them; otherwise where people rode
   // today (a test area); otherwise the whole boundary.
   let all = overviewBounds;
@@ -266,17 +317,73 @@ export function fitPoints(points: [number, number][]) {
     focusOn(points[0][0], points[0][1], 15, 800);
     return;
   }
-  const b = new maplibregl.LngLatBounds();
-  points.forEach((p) => b.extend(p));
-  map.fitBounds(b, { padding: uiPadding(), maxZoom: 16, duration: 900, freezeElevation: true });
+  fitRotated(points, map.getBearing(), { maxZoom: 16, duration: 900 });
+}
+
+/**
+ * Frame points with the map turned to `bearing`, clear of the floating UI.
+ * fitBounds can only frame a north-up box, which at other bearings leaves
+ * the content small; this frames the points themselves.
+ */
+export function fitRotated(points: [number, number][], bearing: number, o: { maxZoom: number; duration: number; pitch?: number }) {
+  const pad = uiPadding();
+  const c = map.getContainer();
+  const availW = c.clientWidth - pad.left - pad.right, availH = c.clientHeight - pad.top - pad.bottom;
+  const b = (bearing * Math.PI) / 180;
+  const cos = Math.cos(-b), sin = Math.sin(-b);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of points) {
+    const m = maplibregl.MercatorCoordinate.fromLngLat(p);
+    const x = m.x * cos - m.y * sin, y = m.x * sin + m.y * cos;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (!(availW > 0 && availH > 0 && x1 >= x0)) return;
+  // World size is 512 px at zoom 0.
+  const fit = Math.min(availW / Math.max((x1 - x0) * 512, 1e-9), availH / Math.max((y1 - y0) * 512, 1e-9));
+  const zoom = Math.min(Math.log2(fit), o.maxZoom);
+  const scale = 512 * 2 ** zoom;
+  // The middle, turned back, then moved so it sits in the middle of the free area.
+  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+  const cx = mx * Math.cos(b) - my * Math.sin(b), cy = mx * Math.sin(b) + my * Math.cos(b);
+  const ox = (pad.left - pad.right) / 2, oy = (pad.top - pad.bottom) / 2;
+  const rx = ox * Math.cos(b) - oy * Math.sin(b), ry = ox * Math.sin(b) + oy * Math.cos(b);
+  const center = new maplibregl.MercatorCoordinate(cx - rx / scale, cy - ry / scale).toLngLat();
+  map.easeTo({ center, zoom, bearing, ...(o.pitch != null ? { pitch: o.pitch } : {}), duration: o.duration, freezeElevation: true });
+}
+
+/** Near the shown resort (inside its boundary's box, give or take 300 m). */
+export function atResort(lon: number, lat: number): boolean {
+  if (!resortBounds) return false;
+  const dLat = 300 / 111_320, dLon = dLat / Math.cos((lat * Math.PI) / 180);
+  return lon >= resortBounds.getWest() - dLon && lon <= resortBounds.getEast() + dLon
+    && lat >= resortBounds.getSouth() - dLat && lat <= resortBounds.getNorth() + dLat;
+}
+
+/**
+ * Center on a spot at the resort (you) and look up the slope there: the fall
+ * line from the heights under it, else the way the whole resort faces. The
+ * pitch stays as it is (3D stays tilted).
+ */
+export async function lookUphillFrom(lon: number, lat: number, minZoom: number) {
+  held = 'spot';
+  const gen = showing;
+  // There at once (facing the way the resort does), then turned up the
+  // slope once its heights are in, unless the viewer has moved the map.
+  // The turn may cut the first move short, so both aim for the same zoom.
+  const moves = userMoves;
+  const zoom = Math.max(map.getZoom(), minZoom);
+  focusOn(lon, lat, zoom, 800, facing?.bearing ?? undefined);
+  const up = await uphillAt(lon, lat);
+  if (gen !== showing || up == null || held !== 'spot' || userMoves !== moves) return;
+  focusOn(lon, lat, zoom, 700, up);
 }
 
 /** Center on a spot, keeping it clear of the floating UI. */
-export function focusOn(lon: number, lat: number, minZoom?: number, duration = 700) {
+export function focusOn(lon: number, lat: number, minZoom?: number, duration = 700, bearing?: number) {
   // An offset rather than camera padding, which would stick to the map.
   // freezeElevation on every camera move: without it MapLibre leaves the
   // ground height frozen after an ease, and with 3D terrain the next move
   // can put the camera under the mountain.
   const p = uiPadding();
-  map.easeTo({ center: [lon, lat], zoom: minZoom ? Math.max(map.getZoom(), minZoom) : undefined, offset: [(p.left - p.right) / 2, (p.top - p.bottom) / 2], duration, freezeElevation: true });
+  map.easeTo({ center: [lon, lat], zoom: minZoom ? Math.max(map.getZoom(), minZoom) : undefined, ...(bearing != null ? { bearing } : {}), offset: [(p.left - p.right) / 2, (p.top - p.bottom) / 2], duration, freezeElevation: true });
 }

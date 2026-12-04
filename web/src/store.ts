@@ -55,9 +55,10 @@ export interface State {
   /** resort package versions kept for offline use ("resortId:version") */
   savedPackages: Set<string>;
   saving: string | null;
-  /** the mountain's look: picked, and shown (Snow when there is no imagery) */
-  mapLook: 'snow' | 'satellite';
-  lookShown: 'snow' | 'satellite';
+  /** the mountain's look: picked, and shown (Snow when there is no imagery).
+   *  'flat' is the Trail map: snow, woods, runs and lifts, no shading. */
+  mapLook: 'snow' | 'flat' | 'satellite';
+  lookShown: 'snow' | 'flat' | 'satellite';
   /** 3D terrain wanted (when the package has terrain) */
   want3d: boolean;
   /** the shown resort's run and lift status, as last shared (contract 0.7) */
@@ -134,7 +135,7 @@ export const state: State = {
   saving: null,
   offerSave: null,
   resortStatus: null,
-  mapLook: (() => { try { return localStorage.getItem('corduroy.mapLook') === 'snow' ? 'snow' : 'satellite'; } catch { return 'satellite'; } })(),
+  mapLook: (() => { try { const v = localStorage.getItem('corduroy.mapLook'); return v === 'snow' || v === 'flat' ? v : 'satellite'; } catch { return 'satellite'; } })(),
   lookShown: 'satellite',
   want3d: (() => { try { return localStorage.getItem('corduroy.3d') !== '0'; } catch { return true; } })(),
   pkg: null,
