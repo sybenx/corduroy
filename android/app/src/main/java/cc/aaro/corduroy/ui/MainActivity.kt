@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
         cc.aaro.corduroy.tracker.WatchdogWorker.schedule(this)
         // Auto start (contract 0.8.6): geofences around every resort, kept in step.
         cc.aaro.corduroy.tracker.AutoTrack.schedule(this)
-        cc.aaro.corduroy.tracker.AutoTrack.sync(this)
+        cc.aaro.corduroy.tracker.AutoTrack.sync(this, fromOpen = true)
         // A day that was cut short by the phone (killed, rebooted, permission back)
         // picks up again the moment the app is opened.
         val s = prefs.session()

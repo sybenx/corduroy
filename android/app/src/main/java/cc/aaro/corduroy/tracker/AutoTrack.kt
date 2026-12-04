@@ -60,9 +60,14 @@ object AutoTrack {
         return PendingIntent.getBroadcast(c, 41, Intent(c, GeofenceReceiver::class.java), flags)
     }
 
-    /** Register the geofences for the current settings, or remove them all when auto start can't or shouldn't run. */
+    /**
+     * Register the geofences for the current settings, or remove them all when auto start can't or
+     * shouldn't run. Only when the app was just opened ([fromOpen]) does being inside one already
+     * count as entering it: after a stop by the boundary rule the phone is still inside the wider
+     * geofence, and that must not start a new wait at once.
+     */
     @SuppressLint("MissingPermission")
-    fun sync(c: Context) {
+    fun sync(c: Context, fromOpen: Boolean = false) {
         val app = c.applicationContext
         val client = LocationServices.getGeofencingClient(app)
         val pi = pending(app)
@@ -96,7 +101,7 @@ object AutoTrack {
                         .build()
                 }
                 val req = GeofencingRequest.Builder()
-                    .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
+                    .setInitialTrigger(if (fromOpen) GeofencingRequest.INITIAL_TRIGGER_ENTER else 0)
                     .addGeofences(fences)
                     .build()
                 try {
