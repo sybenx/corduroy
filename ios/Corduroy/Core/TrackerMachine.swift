@@ -518,19 +518,22 @@ struct TrackerMachine {
     }
 
     /// START with the fix the app found, or nil when none came in time. Returns why not, or nil when
-    /// the tracker is on: Riding inside a resort, else Waiting for one (0.8.0).
+    /// the tracker is on: Riding inside a resort, else Waiting for one (0.8.0). An `auto` start
+    /// (0.8.6: a resort geofence did it, not a tap) inside a resort counts as begun from Waiting, as a
+    /// rough-fix START does, so a pass on a nearby road stays a drive-by.
     @discardableResult
-    mutating func start(fix: Fix?, now: Int64) -> StartRefusal? {
+    mutating func start(fix: Fix?, now: Int64, auto: Bool = false) -> StartRefusal? {
         if let r = precheck(now: now) { return r }
         if let fix {
             switch arrival(fix, now: now, rough: true) {
             case .ride(let resort, let dayOver):
-                let rough = insideOnlyByItsError(fix, resort)
+                let rough = insideOnlyByItsError(fix, resort) || auto
                 if rough {
                     // 0.8.5: a rough-fix START may be a car driving past, so it counts as begun from
                     // Waiting. Its waiting ping goes first and alone, the usual start of riding after it.
-                    emit(.log("START on a ±\(Int(fix.acc ?? -1)) m fix that may be inside \(resort.resort.name): "
-                              + "recording as if arriving from waiting"))
+                    emit(.log(auto ? "Auto start at \(resort.resort.name): recording as if arriving from waiting"
+                                   : "START on a ±\(Int(fix.acc ?? -1)) m fix that may be inside \(resort.resort.name): "
+                                   + "recording as if arriving from waiting"))
                     emit(.leadPing(LivePing(t: now, batt: min(100, max(0, s.battery?.level ?? 100)), state: .waiting,
                                             lowPower: lowPower(for: s.battery))))
                 }

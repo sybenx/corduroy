@@ -124,6 +124,12 @@ final class TrackerController: NSObject, ObservableObject {
     private let maxResortRegions = 19
     private var resortRegionIDs: Set<String> = []
     private var resortRegionsFor: Int?
+    /// The app was just launched or opened: the next resort regions also ask iOS whether the phone
+    /// is already inside one (auto start, 0.8.6). Not after a stop, or leaving by the boundary rule
+    /// would start a new wait at once.
+    private var askRegionState = false
+    /// An auto start is on its way (entry and state answers can both arrive for one crossing).
+    private var autoStarting = false
     private var configGeneration = 0
     /// A START fix older than this is not trusted.
     private let startFixMaxAgeMs: Int64 = 15_000
@@ -178,14 +184,20 @@ final class TrackerController: NSObject, ObservableObject {
         }
         if !machine.isActive {
             // Not on (or the restore just stopped it, say for day over): nothing may stay
-            // registered from the last run, or iOS keeps waking the app for nothing.
+            // registered from the last run, or iOS keeps waking the app for nothing. The resort
+            // regions stay while auto start is armed (0.8.6): they are how it starts.
             manager.stopMonitoringSignificantLocationChanges()
-            for r in manager.monitoredRegions { manager.stopMonitoring(for: r) }
+            for r in manager.monitoredRegions where !(autoArmed && r.identifier.hasPrefix(resortRegionPrefix)) {
+                manager.stopMonitoring(for: r)
+            }
             regionCenter = nil
-            resortRegionIDs = []
+            if !autoArmed { resortRegionIDs = [] }
+            resortRegionsFor = nil  // worked out again for this run
+            askRegionState = true
             slcOn = false
             endSessions()
             notifier.disarmWatchdog()
+            applyHardware()  // resort regions for auto start
         }
         refreshBattery()
         refreshLocationServices()
@@ -254,6 +266,11 @@ final class TrackerController: NSObject, ObservableObject {
         motionStatus = CMMotionActivityManager.authorizationStatus()
         Task { await notifier.refreshStatus() }
         Task { await model.refreshConfig(reason: "back on screen") }
+        if !machine.isActive {
+            askRegionState = true
+            resortRegionsFor = nil
+            applyHardware()
+        }
         uploader.flush(reason: "back on screen", force: true)
         refreshLocationServices()
         if machine.isActive { notifier.clearClosedNotices() }
@@ -285,16 +302,75 @@ final class TrackerController: NSObject, ObservableObject {
         Task { await runStart() }
     }
 
+    // MARK: - Auto start (0.8.6)
+
+    /// "Track automatically" (You): on by default.
+    var autoTrack: Bool {
+        get { defaults.object(forKey: "autoTrack") as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: "autoTrack")
+            log.add("tracker", "track automatically \(newValue ? "on" : "off")")
+            objectWillChange.send()
+            resortRegionsFor = nil
+            applyHardware()
+        }
+    }
+
+    /// The phone's local date on which the rider stopped by hand: no auto start again that day.
+    private var autoQuietToday: Bool { defaults.string(forKey: "autoQuietDate") == Self.localDate() }
+
+    /// Waiting only because a resort region started it: leaving that region ends the wait.
+    private var autoWaiting: Bool {
+        get { defaults.bool(forKey: "autoWaiting") }
+        set { defaults.set(newValue, forKey: "autoWaiting") }
+    }
+
+    /// Joined, turned on, and allowed to be woken by a region (Always).
+    private var autoArmed: Bool {
+        autoTrack && model.identity != nil && manager.authorizationStatus == .authorizedAlways
+            && CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)
+    }
+
+    private static func localDate() -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    /// A resort region was entered (or found inside) while the tracker is off: START by itself.
+    private func autoStart(_ resortName: String) {
+        guard autoArmed, !machine.isActive, !starting, !autoStarting else { return }
+        if autoQuietToday {
+            log.add("tracker", "near \(resortName), but stopped by hand today: no auto start")
+            return
+        }
+        log.add("tracker", "auto start: near \(resortName)")
+        autoStarting = true
+        beginSessions()  // a background wake: keep running while finding the phone
+        let task = UIApplication.shared.beginBackgroundTask(withName: "auto start")
+        Task {
+            await runStart(auto: true)
+            autoStarting = false
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+        }
+    }
+
     /// STOP while recording, Cancel while waiting.
     func stopTapped() {
         guard machine.isActive else { return }
+        // Stopped by hand: no auto start again today (0.8.6).
+        defaults.set(Self.localDate(), forKey: "autoQuietDate")
+        autoWaiting = false
         machine.stop(now: nowMs())
         process("STOP")
     }
 
     func clearProblem() { problem = nil }
 
-    private func runStart() async {
+    private func runStart(auto: Bool = false) async {
+        if !auto { autoWaiting = false }
         starting = true
         problem = nil
         startMessage = "Getting ready…"
@@ -305,7 +381,7 @@ final class TrackerController: NSObject, ObservableObject {
             applyHardware()
             publish()
         }
-        log.add("tracker", "START tapped")
+        log.add("tracker", auto ? "auto start" : "START tapped")
         if model.config == nil {
             await model.refreshConfig(reason: "START")
         } else {
@@ -320,6 +396,12 @@ final class TrackerController: NSObject, ObservableObject {
         if let c = model.config { machine.setConfig(c, now: nowMs()) }
         refreshBattery()
         if let r = machine.precheck(now: nowMs()) {
+            if auto {
+                // Refused auto starts say nothing: the rider can still press Start.
+                log.add("tracker", "auto start refused: \(r)")
+                if !machine.isActive { endSessions() }
+                return
+            }
             return refuse(r)
         }
         startMessage = nil
@@ -352,14 +434,21 @@ final class TrackerController: NSObject, ObservableObject {
         let timeout = TimeInterval(machine.tunables?.startFixTimeout ?? TunableDefaults.startFixTimeoutS)
         let fix = await startFixWait.wait(timeout: timeout) { [weak self] in self?.startBest }
         collectingStartFix = false
-        if let r = machine.start(fix: fix, now: nowMs()) {
+        if let r = machine.start(fix: fix, now: nowMs(), auto: auto) {
+            if auto {
+                log.add("tracker", "auto start refused: \(r)")
+                if !machine.isActive { endSessions() }
+                return
+            }
             return refuse(r)
         }
+        if auto { autoWaiting = machine.state == .waiting }
         log.add("tracker", "START: \(machine.state.rawValue) (fix \(fix.map { "±\(Int($0.acc ?? -1)) m" } ?? "none in time"))")
         process("START")
         #if DEBUG
         if defaults.bool(forKey: "CorduroyTestQuiet") { return }  // screenshots in a headless simulator
         #endif
+        if auto { return }  // no prompts from a background wake
         Task { await askRemainingPermissions() }
     }
 
@@ -770,12 +859,15 @@ final class TrackerController: NSObject, ObservableObject {
         }
     }
 
-    /// While Waiting with Always: a geofence around each of the nearest resorts. Entering one checks
-    /// right away, and relaunches Hesh if iOS had ended it. Worked out again only when the state, the
-    /// permission or the config changes, not on every fix.
+    /// While Waiting with Always, and while off with auto start armed (0.8.6): a geofence around
+    /// each of the nearest resorts, widened by auto_start_margin_m. Entering one checks right away
+    /// (Waiting) or starts the tracker (off), and relaunches Hesh if iOS had ended it. Worked out
+    /// again only when the state, the permission or the config changes, not on every fix.
     private func updateResortRegions(always: Bool) {
-        let wanted = machine.state == .waiting && always && CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)
-        let key = wanted ? configGeneration : nil
+        let idleArmed = !machine.isActive && autoArmed
+        let wanted = (machine.state == .waiting || idleArmed) && always
+            && CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)
+        let key = wanted ? configGeneration * 2 + (idleArmed ? 1 : 0) : nil
         guard key != resortRegionsFor || (!wanted && !resortRegionIDs.isEmpty) else { return }
         resortRegionsFor = key
         var want: [CLCircularRegion] = []
@@ -785,7 +877,8 @@ final class TrackerController: NSObject, ObservableObject {
             let circles = resorts.compactMap { r -> (id: String, center: CLLocationCoordinate2D, radius: Double)? in
                 guard let b = Boundary(geoJSON: r.boundary, bufferM: r.resort.bufferM) else { return nil }
                 let c = b.enclosingCircle()
-                return (r.resort.id, CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon), min(c.radiusM, maxR))
+                let margin = machine.config?.tunables.autoStartMargin ?? TunableDefaults.autoStartMarginM
+                return (r.resort.id, CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon), min(c.radiusM + margin, maxR))
             }
             func gap(_ c: (id: String, center: CLLocationCoordinate2D, radius: Double)) -> Double {
                 guard let here else { return 0 }
@@ -794,13 +887,18 @@ final class TrackerController: NSObject, ObservableObject {
             want = circles.sorted { gap($0) < gap($1) }.prefix(maxResortRegions).map { c in
                 let r = CLCircularRegion(center: c.center, radius: c.radius, identifier: resortRegionPrefix + c.id)
                 r.notifyOnEntry = true
-                r.notifyOnExit = false
+                r.notifyOnExit = true  // leaving ends a wait that a region started (0.8.6)
                 return r
             }
         }
         let ids = Set(want.map(\.identifier))
         for r in manager.monitoredRegions where r.identifier.hasPrefix(resortRegionPrefix) { manager.stopMonitoring(for: r) }
-        for r in want { manager.startMonitoring(for: r) }
+        for r in want {
+            manager.startMonitoring(for: r)
+            // Already inside when the app was opened: iOS sends no entry, so ask (didDetermineState).
+            if idleArmed && askRegionState { manager.requestState(for: r) }
+        }
+        if !want.isEmpty { askRegionState = false }
         if ids != resortRegionIDs { log.add("gps", want.isEmpty ? "resort areas off" : "watching the areas around \(want.count) resorts") }
         resortRegionIDs = ids
     }
@@ -971,7 +1069,10 @@ final class TrackerController: NSObject, ObservableObject {
         }
         if st != .notDetermined { authWait.resumeAll(()) }
         refreshLocationServices()
-        guard machine.isActive else { return }
+        guard machine.isActive else {
+            applyHardware()  // auto start's resort regions follow the permission
+            return
+        }
         let allowed = st == .authorizedAlways || st == .authorizedWhenInUse
         if st != prevSt {
             if st == .denied || st == .restricted {
@@ -1043,6 +1144,15 @@ final class TrackerController: NSObject, ObservableObject {
     }
 
     private func regionExited(_ region: CLRegion) {
+        if region.identifier.hasPrefix(resortRegionPrefix) {
+            // A wait that a region started, and now away again: let it go.
+            guard machine.state == .waiting, autoWaiting else { return }
+            log.add("tracker", "left the area around a resort while waiting: ending the wait")
+            autoWaiting = false
+            machine.stop(now: nowMs())
+            process("auto end")
+            return
+        }
         guard region.identifier == regionID else { return }
         log.add("gps", "left the pause spot region")
         machine.cue(.regionExit, now: nowMs())
@@ -1052,7 +1162,12 @@ final class TrackerController: NSObject, ObservableObject {
     private func regionEntered(_ region: CLRegion) {
         guard region.identifier.hasPrefix(resortRegionPrefix) else { return }
         let id = String(region.identifier.dropFirst(resortRegionPrefix.count))
-        log.add("gps", "entered the area around \(machine.config?.resorts.first { $0.resort.id == id }?.resort.name ?? "a resort")")
+        let name = machine.config?.resorts.first { $0.resort.id == id }?.resort.name ?? "a resort"
+        log.add("gps", "entered the area around \(name)")
+        if !machine.isActive {
+            autoStart(name)
+            return
+        }
         machine.cue(.resortArea, now: nowMs())
         process("resort area")
     }
@@ -1104,6 +1219,16 @@ extension TrackerController: CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
         onMain { [weak self] in self?.regionEntered(region) }
+    }
+
+    /// The answer to requestState: inside a resort region when it was registered (auto start, 0.8.6).
+    nonisolated func locationManager(_ manager: CLLocationManager, didDetermineState state: CLRegionState,
+                                     for region: CLRegion) {
+        guard state == .inside else { return }
+        onMain { [weak self] in
+            guard let self, !self.machine.isActive else { return }
+            self.regionEntered(region)
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?,
