@@ -163,7 +163,7 @@ final class AppModel: ObservableObject {
 
     /// Sends what the Runs and lifts screen read from the resort's page (0.7.0). Returns whether
     /// the server took it.
-    // MARK: - Track your run? (0.9.0)
+    // MARK: - Skiing here? (0.9.0)
 
     /// A ski area the phone is at that has no resort yet: the prompt shows while set.
     @Published var trackHere: APIClient.SkiArea?
@@ -175,7 +175,7 @@ final class AppModel: ObservableObject {
             let r = try await api.skiAreaHere(lat: fix.lat, lon: fix.lon)
             guard r.resortId == nil, let a = r.skiArea else { return }
             if UserDefaults.standard.string(forKey: "trackHereDeclined") == "\(a.id)/\(Self.today())" { return }
-            log.add("config", "Track your run? offered at \(a.name)")
+            log.add("config", "Skiing here? offered at \(a.name)")
             trackHere = a
         } catch {
             log.add("config", "ski area lookup failed: \(error)")

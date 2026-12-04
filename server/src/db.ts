@@ -312,7 +312,7 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (rider_id, trip_id, day, src)
   );
   `,
-  // 11: contract 0.9.0. Resorts made from a ski area ("Track your run?"),
+  // 11: contract 0.9.0. Resorts made from a ski area ("Skiing here?"),
   // with their full map still building.
   `
   ALTER TABLE resorts ADD COLUMN ski_area_id TEXT;

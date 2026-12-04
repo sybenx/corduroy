@@ -129,7 +129,7 @@ Terrain and imagery are US-only (3DEP, NAIP). Elsewhere, build with
 
 ## Builds the server asks for
 
-A resort added from the app ("Track your run?") starts with only its boundary.
+A resort added from the app ("Skiing here?") starts with only its boundary.
 The server leaves a config for its full map in
 `<data>/map-builds/requests/` (with `"geofabrik_region": "auto"`, terrain and
 imagery only inside the US). `build-requests.sh` builds each one into

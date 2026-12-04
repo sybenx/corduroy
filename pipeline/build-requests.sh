@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the full maps the server asked for (contract 0.9.0: resorts made from
-# a ski area with "Track your run?"). Run it from cron on the machine that has
+# a ski area with "Skiing here?"). Run it from cron on the machine that has
 # the server's data folder and Docker, every few minutes:
 #
 #   */5 * * * * CORDUROY_DATA=/path/to/data /path/to/hesh/pipeline/build-requests.sh >> /tmp/hesh-builds.log 2>&1

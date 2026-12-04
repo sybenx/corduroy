@@ -22,7 +22,7 @@ import java.time.LocalDate
 import kotlin.concurrent.thread
 
 /**
- * "Track your run?" (contract 0.9.0). Opening the app at a ski area the
+ * "Skiing here?" (contract 0.9.0). Opening the app at a ski area the
  * server has no resort for (Powder Mountain, say) offers to track there.
  * Yes makes the resort on the server, for everyone (it tracks at once from
  * the area's boundary; the full map follows), then starts as Start does.
@@ -54,7 +54,7 @@ object TrackHere {
                     val id = a.optString("id").ifBlank { return@thread }
                     if (prefs.trackHereDeclined == "$id/${LocalDate.now()}") return@thread
                     if (prefs.session().state.running) return@thread
-                    DebugLog.log("Track your run? offered at ${a.optString("name")}")
+                    DebugLog.log("Skiing here? offered at ${a.optString("name")}")
                     offer.value = Offer(id, a.optString("name"))
                 } catch (e: Exception) {
                     DebugLog.log("Ski area lookup failed: ${Api.problem(e)}")
@@ -103,7 +103,7 @@ fun TrackHerePrompt() {
     val offer = o ?: return
     AlertDialog(
         onDismissRequest = { TrackHere.decline(context, offer) },
-        title = { Text("Track your run?") },
+        title = { Text("Skiing here?") },
         text = { Text(offer.name, style = MaterialTheme.typography.bodySmall) },
         confirmButton = { TextButton(onClick = { TrackHere.accept(context, offer) }) { Text("Track") } },
         dismissButton = { TextButton(onClick = { TrackHere.decline(context, offer) }) { Text("Not now") } },

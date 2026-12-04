@@ -160,7 +160,7 @@ struct APIClient {
         _ = try await send(r)
     }
 
-    // MARK: - Track your run? (0.9.0)
+    // MARK: - Skiing here? (0.9.0)
 
     struct SkiArea: Codable, Equatable { var id: String; var name: String }
     struct SkiAreaHere: Codable {

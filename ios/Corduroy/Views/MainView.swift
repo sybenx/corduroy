@@ -74,8 +74,8 @@ struct MainView: View {
             .environment(\.colorScheme, .light)
             .preferredColorScheme(.light)
         }
-        // "Track your run?" (0.9.0): at a ski area with no resort yet.
-        .alert("Track your run?", isPresented: Binding(get: { model.trackHere != nil }, set: { if !$0 && model.trackHere != nil { model.declineTrackHere() } }),
+        // "Skiing here?" (0.9.0): at a ski area with no resort yet.
+        .alert("Skiing here?", isPresented: Binding(get: { model.trackHere != nil }, set: { if !$0 && model.trackHere != nil { model.declineTrackHere() } }),
                presenting: model.trackHere) { _ in
             Button("Track") {
                 Task { if await model.acceptTrackHere() { tracker.startTapped() } }

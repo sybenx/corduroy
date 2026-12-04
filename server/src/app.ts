@@ -535,7 +535,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<{ 
   await registerTripRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
   // Group settings for organizers.
   await registerOrganizerRoutes(app, ctx, { auth, optionalAuth, groupParam, check });
-  // "Track your run?": resorts from the ski area index, full maps built on the host (0.9.0).
+  // "Skiing here?": resorts from the ski area index, full maps built on the host (0.9.0).
   const skiAreas = new SkiAreaIndex(cfg.dataDir, cfg.skiAreasUrl, app.log);
   const mapBuilds = new MapBuilds(cfg.dataDir, store, cfg.packagesDir, hub, app.log);
   ctx.skiAreas = skiAreas;
