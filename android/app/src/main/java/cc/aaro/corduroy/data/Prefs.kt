@@ -85,6 +85,11 @@ class Prefs(context: Context) {
         get() = p.getString("autoQuietDate", "") ?: ""
         set(v) = p.edit().putString("autoQuietDate", v).apply()
 
+    /** "Track your run?" answered Not now: "<ski area id>/<local date>", so it stays quiet that day. */
+    var trackHereDeclined: String
+        get() = p.getString("trackHereDeclined", "") ?: ""
+        set(v) = p.edit().putString("trackHereDeclined", v).apply()
+
     /** The tracker is Waiting because a geofence started it (not a tap): leaving that geofence ends it. */
     var autoWaiting: Boolean
         get() = p.getBoolean("autoWaiting", false)
