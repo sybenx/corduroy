@@ -345,7 +345,7 @@ paths:
       operationId: skiAreaHere
       summary: The ski area at a spot, and the resort already made from it (0.9.0).
       description: |
-        For "Skiing here?": when the app opens outside every resort the
+        For "At <ski area>?" on the map: when the app opens outside every resort the
         server has, it asks what ski area the phone is in. The server looks
         in its ski area index (from OpenSkiMap, which is built from
         OpenStreetMap; downloaded in bulk, no live map API) for a downhill
@@ -384,7 +384,7 @@ paths:
       operationId: addSkiAreaResort
       summary: Make a resort from a ski area, for everyone (0.9.0).
       description: |
-        "Skiing here?" answered yes. Any rider may add one. The server
+        "At <ski area>?" answered Add. Any rider may add one. The server
         makes the resort at once from the ski area's boundary (a point-only
         area gets a circle of `near_m`), its timezone from where it is,
         lifts closing 16:00 and a 500 m buffer, so tracking there works

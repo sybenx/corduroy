@@ -575,7 +575,7 @@
         ],
         "operationId": "skiAreaHere",
         "summary": "The ski area at a spot, and the resort already made from it (0.9.0).",
-        "description": "For \"Skiing here?\": when the app opens outside every resort the\nserver has, it asks what ski area the phone is in. The server looks\nin its ski area index (from OpenSkiMap, which is built from\nOpenStreetMap; downloaded in bulk, no live map API) for a downhill\narea wherever a resort made from it would auto start: inside its\nboundary, or within its 500 m buffer plus the group's\n`auto_start_margin_m` (Tunables), so the ticket booth, the base\nvillage and the parking lots count. A point-only area's boundary\nis a circle of `near_m`. When several match, one containing the\nspot wins (the smallest), else the nearest boundary. `ski_area`\nis null outside every one, or\nwhen the server has no index yet. `resort_id` is set when one of the\nserver's resorts (boundary plus buffer) already holds the spot, so\nthere is nothing to add.\n",
+        "description": "For \"At <ski area>?\" on the map: when the app opens outside every resort the\nserver has, it asks what ski area the phone is in. The server looks\nin its ski area index (from OpenSkiMap, which is built from\nOpenStreetMap; downloaded in bulk, no live map API) for a downhill\narea wherever a resort made from it would auto start: inside its\nboundary, or within its 500 m buffer plus the group's\n`auto_start_margin_m` (Tunables), so the ticket booth, the base\nvillage and the parking lots count. A point-only area's boundary\nis a circle of `near_m`. When several match, one containing the\nspot wins (the smallest), else the nearest boundary. `ski_area`\nis null outside every one, or\nwhen the server has no index yet. `resort_id` is set when one of the\nserver's resorts (boundary plus buffer) already holds the spot, so\nthere is nothing to add.\n",
         "security": [
           {
             "riderToken": []
@@ -642,7 +642,7 @@
         ],
         "operationId": "addSkiAreaResort",
         "summary": "Make a resort from a ski area, for everyone (0.9.0).",
-        "description": "\"Skiing here?\" answered yes. Any rider may add one. The server\nmakes the resort at once from the ski area's boundary (a point-only\narea gets a circle of `near_m`), its timezone from where it is,\nlifts closing 16:00 and a 500 m buffer, so tracking there works\nright away, and puts it in every tracker config (so every phone's\nauto start covers it). The full map (runs, lifts, terrain, photos)\nis built in the background; `map_building` stays true on the\nresort until it is in, then `package_version` changes and a\n`resort` stream event goes out. Asking again for the same ski area\nreturns the same resort (200).\n",
+        "description": "\"At <ski area>?\" answered Add. Any rider may add one. The server\nmakes the resort at once from the ski area's boundary (a point-only\narea gets a circle of `near_m`), its timezone from where it is,\nlifts closing 16:00 and a 500 m buffer, so tracking there works\nright away, and puts it in every tracker config (so every phone's\nauto start covers it). The full map (runs, lifts, terrain, photos)\nis built in the background; `map_building` stays true on the\nresort until it is in, then `package_version` changes and a\n`resort` stream event goes out. Asking again for the same ski area\nreturns the same resort (200).\n",
         "security": [
           {
             "riderToken": []
