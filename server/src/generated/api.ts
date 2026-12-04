@@ -210,12 +210,17 @@ export interface paths {
         };
         /**
          * The ski area at a spot, and the resort already made from it (0.9.0).
-         * @description For "Track your run?": when the app opens outside every resort the
+         * @description For "Skiing here?": when the app opens outside every resort the
          *     server has, it asks what ski area the phone is in. The server looks
          *     in its ski area index (from OpenSkiMap, which is built from
          *     OpenStreetMap; downloaded in bulk, no live map API) for a downhill
-         *     area containing the spot, or one whose only position is a point
-         *     within `near_m` of it. `ski_area` is null outside every one, or
+         *     area wherever a resort made from it would auto start: inside its
+         *     boundary, or within its 500 m buffer plus the group's
+         *     `auto_start_margin_m` (Tunables), so the ticket booth, the base
+         *     village and the parking lots count. A point-only area's boundary
+         *     is a circle of `near_m`. When several match, one containing the
+         *     spot wins (the smallest), else the nearest boundary. `ski_area`
+         *     is null outside every one, or
          *     when the server has no index yet. `resort_id` is set when one of the
          *     server's resorts (boundary plus buffer) already holds the spot, so
          *     there is nothing to add.
@@ -243,7 +248,7 @@ export interface paths {
         put?: never;
         /**
          * Make a resort from a ski area, for everyone (0.9.0).
-         * @description "Track your run?" answered yes. Any rider may add one. The server
+         * @description "Skiing here?" answered yes. Any rider may add one. The server
          *     makes the resort at once from the ski area's boundary (a point-only
          *     area gets a circle of `near_m`), its timezone from where it is,
          *     lifts closing 16:00 and a 500 m buffer, so tracking there works
